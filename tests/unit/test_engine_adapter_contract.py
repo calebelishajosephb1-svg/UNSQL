@@ -86,6 +86,7 @@ class MockConcreteAdapter(EngineAdapter):
         step_id: str | None = None,
         read_only: bool = False,
         timeout_ms: int | None = None,
+        raise_on_error: bool = False,
     ) -> ExecutionResult:
         return ExecutionResult(
             step_id=step_id or "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV",

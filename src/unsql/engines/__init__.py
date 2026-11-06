@@ -11,6 +11,8 @@ from unsql.engines.capabilities import (
     EngineCapabilities,
     ParameterStyle,
 )
+from unsql.engines.introspection import introspect_sqlite
+from unsql.engines.sqlite import SqliteEngineAdapter
 
 __all__ = [
     "MYSQL_CAPABILITIES",
@@ -21,4 +23,6 @@ __all__ = [
     "EngineCapabilities",
     "EngineHealth",
     "ParameterStyle",
+    "SqliteEngineAdapter",
+    "introspect_sqlite",
 ]

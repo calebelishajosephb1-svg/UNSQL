@@ -71,7 +71,7 @@ class EngineAdapter(ABC):
         """Extract complete schema snapshot and compute canonical fingerprint (D-75)."""
 
     @abstractmethod
-    def execute_unit(
+    def execute_unit(  # noqa: PLR0913
         self,
         sql: str,
         params: Any = None,
@@ -79,6 +79,7 @@ class EngineAdapter(ABC):
         step_id: str | None = None,
         read_only: bool = False,
         timeout_ms: int | None = None,
+        raise_on_error: bool = False,
     ) -> ExecutionResult:
         """Execute a single parameterized SQL unit with duration, bounds, and outcome tracking."""
 
