@@ -22,6 +22,7 @@ from typing import Any, Literal
 from unsql.domain.contracts import (
     Actor,
     AnalyzedStatement,
+    ConnectionContext,
     ExecutionResult,
     PolicyDecision,
     Postcondition,
@@ -132,6 +133,16 @@ class ExecutionGateway:
     @property
     def connection_id(self) -> str:
         return self._adapter.context.connection_id
+
+    @property
+    def context(self) -> ConnectionContext:
+        """Return the underlying engine adapter connection context."""
+        return self._adapter.context
+
+    @property
+    def adapter(self) -> EngineAdapter:
+        """Return the underlying engine adapter."""
+        return self._adapter
 
     def set_baseline_snapshot(self, snapshot: SchemaSnapshot) -> None:
         """Set baseline schema snapshot for pre-execution drift checking (D-75)."""

@@ -23,7 +23,7 @@ _MIN_CLARIFICATION_WORDS = 2
 _CONN_PATTERNS = (
     re.compile(r"\bconnection refused\b", re.IGNORECASE),
     re.compile(r"\bpassword authentication failed\b", re.IGNORECASE),
-    re.compile(r"\bhow (?:do i|to) connect to\b", re.IGNORECASE),
+    re.compile(r"\bhow (?:do i|to) connect\b", re.IGNORECASE),
     re.compile(r"\bhelp me connect\b", re.IGNORECASE),
     re.compile(r"\bcould not connect to server\b", re.IGNORECASE),
     re.compile(r"\bport \d{4,5}\b", re.IGNORECASE),
@@ -32,7 +32,7 @@ _CONN_PATTERNS = (
 # Educational and conceptual question patterns
 _EDU_PATTERNS = (
     re.compile(r"^what is (?:a|an) (?:foreign key|index|b-tree|view|cte|trigger)\b", re.IGNORECASE),
-    re.compile(r"^explain the difference between\b", re.IGNORECASE),
+    re.compile(r"^explain (?:what|how|why|the difference between|the concept)\b", re.IGNORECASE),
     re.compile(r"^how does (?:b-tree|indexing|mvcc|acid|wal)\b", re.IGNORECASE),
     re.compile(
         r"^what are (?:window functions|common table expressions|foreign keys)\b", re.IGNORECASE

@@ -19,9 +19,11 @@ from unsql.domain.contracts import (
     TurnResult,
 )
 from unsql.domain.ids import TurnID
+from unsql.engines.guidance import generate_connection_guidance
 from unsql.events.bus import Event, EventBus
 from unsql.policy.modes import ExecutionMode
 from unsql.providers.base import ProviderAdapter
+from unsql.providers.contracts import ChatMessage, GenerationRequest, MessageRole
 from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.grounding import GroundingManager
 from unsql.runtime.planner import SingleStepPlanner
@@ -47,6 +49,7 @@ class SessionOrchestrator:
         event_bus: EventBus | None = None,
         session_id: str = "ses_00000000000000000000000000",
         default_provider: ProviderAdapter | None = None,
+        provider: ProviderAdapter | None = None,
         actor: Actor | None = None,
     ) -> None:
         self.gateway = gateway
@@ -55,7 +58,7 @@ class SessionOrchestrator:
         self.planner = planner or SingleStepPlanner()
         self.event_bus = event_bus or gateway.event_bus
         self.session_id = session_id
-        self.default_provider = default_provider
+        self.default_provider = default_provider or provider
         self.actor = actor or Actor(kind="system", id="system_unsql")
 
     def _emit_event(
@@ -130,11 +133,105 @@ class SessionOrchestrator:
                 duration_ms=round(dur, 2),
             )
 
-        # Handle educational & connection help without database grounding (Packet 5.7)
-        if decision.kind in {RequestKind.EDUCATIONAL, RequestKind.CONNECTION_HELP}:
-            turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason=f"Handled {decision.kind.value}")
+        # Handle dot-commands (RequestKind.COMMAND) without planning or mutations
+        if decision.kind == RequestKind.COMMAND:
+            turn_sm.transition_to(
+                TurnState.TURN_SUCCEEDED, reason=f"Command {decision.command_name}"
+            )
             dur = (time.perf_counter() - start_time) * 1000.0
-            summary = f"Educational/Help response for: {user_prompt}"
+            cmd = decision.command_name or ""
+            if cmd == ".help":
+                summary = (
+                    "Available dot commands:\n"
+                    ".help - Show available commands\n"
+                    ".tables - List tables in the current database\n"
+                    ".schema [table] - Show schema information\n"
+                    ".quit - Exit the session"
+                )
+            elif cmd == ".tables":
+                snapshot = self.gateway.adapter.introspect()
+                tables = sorted(t.name for t in snapshot.tables)
+                summary = f"Tables: {', '.join(tables)}" if tables else "No tables found."
+            elif cmd == ".schema":
+                snapshot = self.gateway.adapter.introspect()
+                table_filter = decision.command_args[0] if decision.command_args else None
+                lines = []
+                for t in snapshot.tables:
+                    if table_filter and t.name != table_filter:
+                        continue
+                    cols = ", ".join(f"{c.name} {c.data_type}" for c in t.columns)
+                    lines.append(f"CREATE TABLE {t.name} ({cols});")
+                summary = "\n".join(lines) if lines else f"Table not found: {table_filter}"
+            else:
+                summary = f"Command {cmd} executed."
+
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Success", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Success",
+                step_results=[],
+                duration_ms=round(dur, 2),
+            )
+
+        # Handle connection help without database execution (INV-15, D-15, D-161)
+        if decision.kind == RequestKind.CONNECTION_HELP:
+            turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason="Handled connection guidance")
+            dur = (time.perf_counter() - start_time) * 1000.0
+            ctx = self.gateway.context
+            guidance = generate_connection_guidance(ctx)
+            lines = [f"Recommended native client command: {guidance.command_line}"]
+            if guidance.environment_variables:
+                env_strs = [f"{k}={v}" for k, v in sorted(guidance.environment_variables.items())]
+                lines.append(f"Environment: {', '.join(env_strs)}")
+            if guidance.shell_notes:
+                lines.extend(guidance.shell_notes)
+            summary = "\n".join(lines)
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Success", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Success",
+                step_results=[],
+                duration_ms=round(dur, 2),
+            )
+
+        # Handle educational conceptual question without database execution (INV-01)
+        if decision.kind == RequestKind.EDUCATIONAL:
+            active_provider = provider or self.default_provider
+            dur = (time.perf_counter() - start_time) * 1000.0
+            if active_provider is not None:
+                system_prompt = (
+                    "You are an educational SQL and database tutor. Explain the user's conceptual "
+                    "question clearly and concisely. Do NOT propose executable SQL statements for "
+                    "this session; provide clear explanatory concepts and illustrative examples."
+                )
+                req = GenerationRequest(
+                    messages=[
+                        ChatMessage(role=MessageRole.SYSTEM, content=system_prompt),
+                        ChatMessage(role=MessageRole.USER, content=user_prompt),
+                    ],
+                    temperature=0.2,
+                    max_tokens=1000,
+                )
+                resp = active_provider.generate(req)
+                summary = resp.content.strip()
+            else:
+                summary = f"Educational explanation for: {user_prompt}"
+
+            turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason="Educational response generated")
             self._emit_event(
                 "turn.completed",
                 {"turn_id": tid, "outcome": "Success", "summary": summary},
