@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 from unsql.domain.contracts import ConnectionContext, ExecutionResult, SchemaSnapshot
 from unsql.domain.errors import EngineError
@@ -43,7 +43,7 @@ class EngineAdapter(ABC):
         """Return explicit engine capabilities (INV-09)."""
         return self._capabilities
 
-    def __enter__(self) -> EngineAdapter:
+    def __enter__(self) -> Self:
         self.connect()
         return self
 
