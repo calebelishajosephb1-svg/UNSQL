@@ -44,6 +44,11 @@ from unsql.providers.reliability import (
     CircuitBreakerState,
     ReliableCaller,
 )
+from unsql.providers.validator import (
+    StructuredOutputValidator,
+    extract_json_from_text,
+    validate_structured_output,
+)
 
 __all__ = [
     "BackoffPolicy",
@@ -75,6 +80,9 @@ __all__ = [
     "ReliableCaller",
     "StreamEvent",
     "StreamEventType",
+    "StructuredOutputValidator",
     "TokenUsage",
     "ToolCall",
+    "extract_json_from_text",
+    "validate_structured_output",
 ]
