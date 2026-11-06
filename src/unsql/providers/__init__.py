@@ -60,6 +60,11 @@ from unsql.providers.reliability import (
     CircuitBreakerState,
     ReliableCaller,
 )
+from unsql.providers.testing import (
+    LiveCallLedger,
+    LocalHTTPFailureServer,
+    ScriptedProvider,
+)
 from unsql.providers.validator import (
     StructuredOutputValidator,
     extract_json_from_text,
@@ -76,6 +81,8 @@ __all__ = [
     "ContextBudgeter",
     "FinishReason",
     "GenerationRequest",
+    "LiveCallLedger",
+    "LocalHTTPFailureServer",
     "MessageRole",
     "ModelCache",
     "ModelCacheEntry",
@@ -103,6 +110,7 @@ __all__ = [
     "ReliableCaller",
     "ResultMinimizer",
     "SchemaMinimizer",
+    "ScriptedProvider",
     "StreamEvent",
     "StreamEventType",
     "StructuredOutputSuitability",
