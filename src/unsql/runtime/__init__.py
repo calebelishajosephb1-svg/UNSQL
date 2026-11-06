@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from unsql.runtime.dag import (
+    PlanCycleError,
+    PlanDAG,
+    PlanValidationError,
+    ResultReference,
+    resolve_parameter_references,
+    resolve_result_reference,
+)
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
 from unsql.runtime.orchestrator import SessionOrchestrator
@@ -40,9 +48,13 @@ __all__ = [
     "GroundingSnapshot",
     "IllegalStateTransitionError",
     "IntentRouter",
+    "PlanCycleError",
+    "PlanDAG",
+    "PlanValidationError",
     "PostconditionFailure",
     "RawStatementProposalPayload",
     "RequestKind",
+    "ResultReference",
     "RoutingDecision",
     "SessionOrchestrator",
     "SingleStepPlanProposal",
@@ -53,5 +65,7 @@ __all__ = [
     "TurnStateMachine",
     "VerificationReport",
     "aggregate_turn_outcome",
+    "resolve_parameter_references",
+    "resolve_result_reference",
     "verify_postconditions",
 ]

@@ -315,6 +315,8 @@ class PlanStep(BaseModel):
     consumes_prior_results: bool
     declared_write_set: list[str] | None = None
     language: str | None = None
+    group_id: str | None = None
+    group_label: str | None = None
 
     @model_validator(mode="after")
     def validate_programmable_language(self) -> PlanStep:
