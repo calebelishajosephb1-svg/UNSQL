@@ -234,6 +234,7 @@ class ExecutionGateway:
                     self._baseline_snapshot.schema_fingerprint if self._baseline_snapshot else None
                 ),
                 base_snapshot=self._baseline_snapshot,
+                parsed_statement=parsed,
             )
         except (ValidationError, AnalysisError) as err:
             self._record_audit(

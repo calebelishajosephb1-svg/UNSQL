@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
-from unsql.runtime.planner import SingleStepPlanner, SingleStepPlanProposal
+from unsql.runtime.planner import (
+    RawStatementProposalPayload,
+    SingleStepPlanner,
+    SingleStepPlanProposal,
+)
 from unsql.runtime.router import IntentRouter, RequestKind, RoutingDecision
 from unsql.runtime.state_machine import (
     STEP_TERMINAL_STATES,
@@ -36,6 +40,7 @@ __all__ = [
     "IllegalStateTransitionError",
     "IntentRouter",
     "PostconditionFailure",
+    "RawStatementProposalPayload",
     "RequestKind",
     "RoutingDecision",
     "SingleStepPlanProposal",

@@ -258,6 +258,7 @@ def ensure_valid_for_execution(
     *,
     proposed_schema_fingerprint: str | None = None,
     base_snapshot: SchemaSnapshot | None = None,
+    parsed_statement: ParsedStatement | None = None,
 ) -> None:
     """Validate statement and verify no schema drift before execution.
 
@@ -285,7 +286,7 @@ def ensure_valid_for_execution(
             )
 
     # 2. Check reference validity against current schema
-    val = validate_schema_references(statement, current_snapshot)
+    val = validate_schema_references(parsed_statement or statement, current_snapshot)
     if not val.is_valid:
         error_code = (
             ErrorCode.ANALYSIS_AMBIGUOUS_TARGET
