@@ -21,6 +21,7 @@ from unsql.engines.execution import (
     format_cell_value,
     format_execution_rows,
 )
+from unsql.engines.guidance import ConnectionGuidance, generate_connection_guidance
 from unsql.engines.introspection import introspect_sqlite
 from unsql.engines.sqlite import SqliteEngineAdapter
 
@@ -34,6 +35,7 @@ __all__ = [
     "ORACLE_CAPABILITIES",
     "POSTGRES_CAPABILITIES",
     "SQLITE_CAPABILITIES",
+    "ConnectionGuidance",
     "EngineAdapter",
     "EngineCapabilities",
     "EngineHealth",
@@ -42,5 +44,6 @@ __all__ = [
     "SqliteEngineAdapter",
     "format_cell_value",
     "format_execution_rows",
+    "generate_connection_guidance",
     "introspect_sqlite",
 ]

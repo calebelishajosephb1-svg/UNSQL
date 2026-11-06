@@ -195,3 +195,8 @@ class Redactor:
         finally:
             if isinstance(data, (dict, list)):
                 visited.discard(id(data))
+
+
+def redact_secrets(data: Any, secrets: list[str] | set[str] | None = None) -> Any:
+    """Convenience helper to redact data using a Redactor instance."""
+    return Redactor(secrets).redact(data)
