@@ -19,6 +19,7 @@ from unsql.domain.contracts import (
     VerificationResult,
 )
 from unsql.domain.errors import EngineError, ErrorCode
+from unsql.domain.tickets import ExecutionTicket
 from unsql.engines.base import EngineAdapter, EngineHealth
 from unsql.engines.capabilities import SQLITE_CAPABILITIES
 from unsql.engines.execution import ExecutionLimits, format_execution_rows
@@ -41,8 +42,8 @@ BOOTSTRAP_READONLY_STATEMENTS: tuple[str, ...] = (
 class SqliteEngineAdapter(EngineAdapter):
     """Engine adapter for SQLite using standard library sqlite3."""
 
-    def __init__(self, context: ConnectionContext) -> None:
-        super().__init__(context, SQLITE_CAPABILITIES)
+    def __init__(self, context: ConnectionContext, *, enforce_tickets: bool = False) -> None:
+        super().__init__(context, SQLITE_CAPABILITIES, enforce_tickets=enforce_tickets)
         self._conn: sqlite3.Connection | None = None
         self._in_transaction: bool = False
         self._savepoint_stack: list[str] = []
@@ -295,6 +296,10 @@ class SqliteEngineAdapter(EngineAdapter):
         timeout_ms: int | None = None,
         raise_on_error: bool = False,
         limits: ExecutionLimits | None = None,
+        ticket: ExecutionTicket | None = None,
+        statement_fingerprint: str | None = None,
+        parameter_digest: str | None = None,
+        _ticket_verified: bool = False,
     ) -> ExecutionResult:
         """Execute a parameterized SQL statement with bounds and outcome tracking."""
         if self._conn is None:
@@ -318,6 +323,25 @@ class SqliteEngineAdapter(EngineAdapter):
                 error_code=err.error_code.value,
                 error_message=err.message,
             )
+
+        if self.enforce_tickets and not _ticket_verified:
+            if ticket is None:
+                raise EngineError(
+                    message=(
+                        "Direct adapter execution blocked: missing ExecutionTicket (D-70, INV-02)"
+                    ),
+                    error_code=ErrorCode.POLICY_DENIED,
+                )
+            sf = statement_fingerprint or ticket.statement_fingerprint
+            pd = parameter_digest or ticket.parameter_digest
+            if not self.verify_ticket(ticket, statement_fingerprint=sf, parameter_digest=pd):
+                raise EngineError(
+                    message=(
+                        "Direct adapter execution blocked: invalid, replayed, or forged "
+                        "ExecutionTicket (D-70, INV-02)"
+                    ),
+                    error_code=ErrorCode.POLICY_DENIED,
+                )
 
         sid = step_id or "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV"
         start_time = time.perf_counter()

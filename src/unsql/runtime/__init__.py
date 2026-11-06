@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
 from unsql.runtime.state_machine import (
     STEP_TERMINAL_STATES,
     STEP_TRANSITIONS,
@@ -20,6 +21,8 @@ __all__ = [
     "STEP_TRANSITIONS",
     "TURN_TERMINAL_STATES",
     "TURN_TRANSITIONS",
+    "ExecutionGateway",
+    "ExecutionGatewayResponse",
     "IllegalStateTransitionError",
     "StepState",
     "StepStateMachine",

@@ -66,6 +66,13 @@ from unsql.domain.redaction import (
     is_credential_shaped,
 )
 from unsql.domain.results import ExecutionOutcome, Failure, Result, Success
+from unsql.domain.tickets import (
+    ExecutionTicket,
+    clear_consumed_tickets,
+    compute_ticket_signature,
+    mint_execution_ticket,
+    verify_execution_ticket,
+)
 
 __all__ = [
     "ALLOWED_KEYS",
@@ -86,6 +93,7 @@ __all__ = [
     "EventID",
     "ExecutionOutcome",
     "ExecutionResult",
+    "ExecutionTicket",
     "Failure",
     "IDType",
     "IntendedResource",
@@ -122,9 +130,13 @@ __all__ = [
     "ValidationError",
     "VerificationResult",
     "ViewMetadata",
+    "clear_consumed_tickets",
+    "compute_ticket_signature",
     "crockford_decode",
     "crockford_encode",
     "generate_id",
     "is_credential_shaped",
+    "mint_execution_ticket",
     "parse_id",
+    "verify_execution_ticket",
 ]
