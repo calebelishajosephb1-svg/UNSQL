@@ -37,9 +37,20 @@ from unsql.providers.errors import (
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
+from unsql.providers.reliability import (
+    BackoffPolicy,
+    CancellationToken,
+    CircuitBreaker,
+    CircuitBreakerState,
+    ReliableCaller,
+)
 
 __all__ = [
+    "BackoffPolicy",
+    "CancellationToken",
     "ChatMessage",
+    "CircuitBreaker",
+    "CircuitBreakerState",
     "FinishReason",
     "GenerationRequest",
     "MessageRole",
@@ -61,6 +72,7 @@ __all__ = [
     "ProviderTimeoutError",
     "ProviderUnavailableError",
     "ProvidersConfig",
+    "ReliableCaller",
     "StreamEvent",
     "StreamEventType",
     "TokenUsage",
