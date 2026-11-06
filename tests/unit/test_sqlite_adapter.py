@@ -317,6 +317,25 @@ def test_sqlite_cancel_interrupt(tmp_path: pathlib.Path) -> None:
         )
 
 
+@pytest.mark.invariant("INV-13", "negative")
+def test_negative_control_cannot_claim_cancellation_when_committed(tmp_path: pathlib.Path) -> None:
+    """Negative control: committed statement cannot falsely claim driver_confirmed cancel."""
+    db_file = tmp_path / "test_cancel_neg.db"
+    ctx = make_context(str(db_file))
+    adapter = SqliteEngineAdapter(ctx)
+
+    with adapter:
+        # A fast statement that completes immediately
+        res = adapter.execute_unit("SELECT 42 AS ans;")
+        # Late cancellation signal after execution finished
+        adapter.cancel()
+
+        # The completed execution result honestly retains committed/ok state, NOT cancel
+        assert res.status == "ok"
+        assert res.cancellation_state != "driver_confirmed"
+        assert res.cancellation_state == "not_cancelled"
+
+
 def test_sqlite_full_contract_flow(tmp_path: pathlib.Path) -> None:
     """Full lifecycle: connect -> introspect -> execute parameterized -> verify -> disconnect."""
     db_file = tmp_path / "full_flow.db"

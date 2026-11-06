@@ -78,7 +78,7 @@ class MockConcreteAdapter(EngineAdapter):
             routines=[],
         )
 
-    def execute_unit(
+    def execute_unit(  # noqa: PLR0913
         self,
         sql: str,
         params: Any = None,
