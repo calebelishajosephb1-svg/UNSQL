@@ -1,0 +1,138 @@
+"""Engine capability model and verification invariants (INV-09, PROMPT.md §10).
+
+Capabilities must be explicit. Unknown or unverified capabilities are treated
+as unsupported and fail closed.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from unsql.domain.contracts import EngineType
+from unsql.domain.errors import ErrorCode, PolicyError
+
+ParameterStyle = Literal["qmark", "named", "numeric", "format", "pyformat"]
+
+
+class EngineCapabilities(BaseModel):
+    """Explicit declarative capabilities for a database engine (INV-09)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    engine_type: EngineType
+    transactions: bool
+    savepoints: bool
+    ddl_transactions: bool
+    cancellation: bool
+    parameter_styles: list[ParameterStyle]
+    explain_supported: bool
+    explain_formats: list[str]
+    identifier_quote_char: str
+    default_schema: str
+    preview_rollback_safe: bool
+    write_observation: bool
+    read_only_transactions: bool
+    server_side_cursors: bool
+    supported_languages: list[str] = Field(min_length=1)
+
+    def supports(self, capability: str) -> bool:
+        """Check whether a specific named capability is supported."""
+        val = getattr(self, capability, None)
+        if val is None or not isinstance(val, bool):
+            return False
+        return val
+
+    def require(self, capability: str, operation_name: str | None = None) -> None:
+        """Assert that a capability is supported, failing closed if not (INV-09)."""
+        if not self.supports(capability):
+            op = f" for '{operation_name}'" if operation_name else ""
+            msg = (
+                f"Engine '{self.engine_type}' does not support required capability "
+                f"'{capability}'{op}. Fail closed per INV-09."
+            )
+            raise PolicyError(
+                msg,
+                error_code=ErrorCode.POLICY_DENIED,
+                details={
+                    "engine_type": self.engine_type,
+                    "required_capability": capability,
+                    "supported": False,
+                },
+            )
+
+
+# Canonical capability profiles (INV-09, D-73, PROMPT.md §10)
+
+SQLITE_CAPABILITIES = EngineCapabilities(
+    engine_type="sqlite",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=True,  # SQLite supports transactional DDL
+    cancellation=True,  # Bounded via sqlite3_interrupt and busy_timeout
+    parameter_styles=["qmark", "named"],
+    explain_supported=True,
+    explain_formats=["query_plan", "bytecode"],
+    identifier_quote_char='"',
+    default_schema="main",
+    preview_rollback_safe=True,
+    write_observation=True,
+    read_only_transactions=True,  # PRAGMA query_only=ON / URI mode=ro
+    server_side_cursors=False,
+    supported_languages=["sql"],
+)
+
+POSTGRES_CAPABILITIES = EngineCapabilities(
+    engine_type="postgres",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=True,  # PostgreSQL supports transactional DDL
+    cancellation=True,  # pg_cancel_backend
+    parameter_styles=["numeric"],
+    explain_supported=True,
+    explain_formats=["text", "json", "yaml"],
+    identifier_quote_char='"',
+    default_schema="public",
+    preview_rollback_safe=True,
+    write_observation=True,
+    read_only_transactions=True,  # BEGIN READ ONLY
+    server_side_cursors=True,
+    supported_languages=["sql", "plpgsql"],
+)
+
+MYSQL_CAPABILITIES = EngineCapabilities(
+    engine_type="mysql",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=False,  # MySQL DDL triggers implicit commit!
+    cancellation=True,  # KILL QUERY
+    parameter_styles=["format", "pyformat"],
+    explain_supported=True,
+    explain_formats=["traditional", "json"],
+    identifier_quote_char="`",
+    default_schema="mysql",
+    preview_rollback_safe=False,  # Unsafe to preview DDL
+    write_observation=True,
+    read_only_transactions=True,
+    server_side_cursors=False,
+    supported_languages=["sql"],
+)
+
+ORACLE_CAPABILITIES = EngineCapabilities(
+    engine_type="oracle",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=False,  # Oracle DDL commits transaction!
+    cancellation=False,  # No raw cancel permitted
+    parameter_styles=["named"],
+    explain_supported=True,
+    explain_formats=["plan_table"],
+    identifier_quote_char='"',
+    default_schema="",
+    preview_rollback_safe=False,  # Never preview on Oracle (D-131)
+    write_observation=False,  # Label executions unobserved
+    read_only_transactions=True,  # SET TRANSACTION READ ONLY
+    server_side_cursors=True,
+    supported_languages=["sql", "plsql"],
+)
