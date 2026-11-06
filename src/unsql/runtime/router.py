@@ -91,6 +91,7 @@ class RoutingDecision(BaseModel):
     command_args: list[str] = Field(default_factory=list)
     clarification_question: str | None = None
     reasoning: str = ""
+    is_sql: bool = False
 
 
 class IntentRouter:
@@ -128,6 +129,7 @@ class IntentRouter:
                     kind=RequestKind.READ,
                     normalized_query=clean,
                     reasoning="Parsed direct SQL read statement",
+                    is_sql=True,
                 )
             if isinstance(
                 parsed,
@@ -137,6 +139,7 @@ class IntentRouter:
                     kind=RequestKind.MUTATION,
                     normalized_query=clean,
                     reasoning="Parsed direct SQL mutation statement",
+                    is_sql=True,
                 )
         except SqlglotError:
             pass

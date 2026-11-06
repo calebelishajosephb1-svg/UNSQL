@@ -1,0 +1,359 @@
+"""Application turn orchestrator and lifecycle event wiring (INV-02, INV-10, D-14, D-31).
+
+Coordinates:
+- Turn lifecycle state transitions (TurnStateMachine) from RECEIVED to terminal states.
+- EventBus dispatch of typed domain events at each phase transition.
+- Live database grounding and schema snapshot binding (INV-05).
+- Single-step planning and structured SQL proposal generation.
+- Policy-enforced execution through the central ExecutionGateway.
+- Comprehensive audit event emission and TurnResult aggregation.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Literal
+
+from unsql.domain.contracts import (
+    Actor,
+    TurnResult,
+)
+from unsql.domain.ids import TurnID
+from unsql.events.bus import Event, EventBus
+from unsql.policy.modes import ExecutionMode
+from unsql.providers.base import ProviderAdapter
+from unsql.runtime.gateway import ExecutionGateway
+from unsql.runtime.grounding import GroundingManager
+from unsql.runtime.planner import SingleStepPlanner
+from unsql.runtime.router import IntentRouter, RequestKind
+from unsql.runtime.state_machine import (
+    StepState,
+    StepStateMachine,
+    TurnState,
+    TurnStateMachine,
+)
+
+
+class SessionOrchestrator:
+    """Orchestrates turn lifecycle, routing, planning, and policy-gated execution."""
+
+    def __init__(  # noqa: PLR0913
+        self,
+        gateway: ExecutionGateway,
+        *,
+        grounding_manager: GroundingManager | None = None,
+        router: IntentRouter | None = None,
+        planner: SingleStepPlanner | None = None,
+        event_bus: EventBus | None = None,
+        session_id: str = "ses_00000000000000000000000000",
+        default_provider: ProviderAdapter | None = None,
+        actor: Actor | None = None,
+    ) -> None:
+        self.gateway = gateway
+        self.grounding_manager = grounding_manager or GroundingManager()
+        self.router = router or IntentRouter()
+        self.planner = planner or SingleStepPlanner()
+        self.event_bus = event_bus or gateway.event_bus
+        self.session_id = session_id
+        self.default_provider = default_provider
+        self.actor = actor or Actor(kind="system", id="system_unsql")
+
+    def _emit_event(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        turn_id: str | None = None,
+        plan_id: str | None = None,
+        step_id: str | None = None,
+    ) -> None:
+        """Publish a typed domain event onto the EventBus if configured."""
+        if self.event_bus is None:
+            return
+        evt = Event(
+            event_type=event_type,
+            payload=payload,
+            correlation_id=turn_id or self.session_id,
+            session_id=self.session_id,
+            actor=self.actor,
+            turn_id=turn_id,
+            plan_id=plan_id,
+            step_id=step_id,
+        )
+        self.event_bus.publish(evt)
+
+    def execute_turn(  # noqa: PLR0912, PLR0915
+        self,
+        user_prompt: str,
+        *,
+        provider: ProviderAdapter | None = None,
+        mode: ExecutionMode | None = None,
+        turn_id: str | None = None,
+    ) -> TurnResult:
+        """Execute a complete single-step turn through the full safe lifecycle."""
+        tid = turn_id or TurnID.generate().value
+        start_time = time.perf_counter()
+        turn_sm = TurnStateMachine(turn_id=tid, initial_state=TurnState.RECEIVED)
+
+        self._emit_event(
+            "turn.received",
+            {"turn_id": tid, "user_prompt": user_prompt},
+            turn_id=tid,
+        )
+
+        # 1. Routing (RECEIVED -> ROUTED)
+        decision = self.router.route(user_prompt)
+        turn_sm.transition_to(TurnState.ROUTED, reason=f"Routed as {decision.kind}")
+        self._emit_event(
+            "turn.routed",
+            {"kind": decision.kind.value, "is_sql": decision.is_sql},
+            turn_id=tid,
+        )
+
+        # Handle early clarification exit
+        if decision.kind == RequestKind.CLARIFICATION_NEEDED:
+            turn_sm.transition_to(TurnState.TURN_FAILED, reason="Clarification needed")
+            dur = (time.perf_counter() - start_time) * 1000.0
+            summary = decision.clarification_question or "Please clarify your request."
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Failed", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Failed",
+                step_results=[],
+                duration_ms=round(dur, 2),
+            )
+
+        # Handle educational & connection help without database grounding (Packet 5.7)
+        if decision.kind in {RequestKind.EDUCATIONAL, RequestKind.CONNECTION_HELP}:
+            turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason=f"Handled {decision.kind.value}")
+            dur = (time.perf_counter() - start_time) * 1000.0
+            summary = f"Educational/Help response for: {user_prompt}"
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Success", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Success",
+                step_results=[],
+                duration_ms=round(dur, 2),
+            )
+
+        # 2. Live Grounding (ROUTED -> GROUNDED)
+        grounding = self.grounding_manager.capture(self.gateway._adapter)
+        self.gateway.set_baseline_snapshot(grounding.raw_schema)
+        turn_sm.transition_to(
+            TurnState.GROUNDED,
+            reason=f"Fingerprint {grounding.schema_fingerprint[:8]}",
+        )
+        self._emit_event(
+            "turn.grounded",
+            {"schema_fingerprint": grounding.schema_fingerprint},
+            turn_id=tid,
+        )
+
+        # 3. Plan Proposal & Validation (GROUNDED -> PLANNED -> PLAN_VALIDATED)
+        active_provider = provider or self.default_provider
+        dialect = self.gateway._adapter.context.engine
+
+        if decision.is_sql:
+            plan = self.planner.propose_plan_from_sql(
+                decision.normalized_query,
+                grounding,
+                dialect=dialect,
+            )
+        else:
+            if active_provider is None:
+                msg = "An active AIProvider is required for natural language planning."
+                raise ValueError(msg)
+            plan = self.planner.propose_plan(user_prompt, grounding, active_provider)
+
+        turn_sm.transition_to(TurnState.PLANNED, reason=f"Plan {plan.plan_id}")
+        self._emit_event(
+            "plan.proposed",
+            {"plan_id": plan.plan_id, "step_count": len(plan.steps)},
+            turn_id=tid,
+            plan_id=plan.plan_id,
+        )
+
+        turn_sm.transition_to(TurnState.PLAN_VALIDATED, reason="Plan constraints validated")
+        self._emit_event(
+            "plan.validated",
+            {"plan_id": plan.plan_id},
+            turn_id=tid,
+            plan_id=plan.plan_id,
+        )
+
+        # 4. Step Execution Loop (PLAN_VALIDATED -> STEPS_IN_PROGRESS)
+        turn_sm.transition_to(TurnState.STEPS_IN_PROGRESS, reason="Executing plan steps")
+        step_results: list[dict[str, Any]] = []
+        all_ok = True
+
+        for step in plan.steps:
+            step_sm = StepStateMachine(step_id=step.step_id, initial_state=StepState.STEP_READY)
+            self._emit_event(
+                "step.ready",
+                {"step_id": step.step_id},
+                turn_id=tid,
+                plan_id=plan.plan_id,
+                step_id=step.step_id,
+            )
+
+            # Statement proposal
+            if decision.is_sql:
+                proposal, analyzed = self.planner.propose_statement_from_sql(
+                    decision.normalized_query,
+                    parameters=None,
+                    step=step,
+                    grounding=grounding,
+                    dialect=dialect,
+                )
+            else:
+                if active_provider is None:
+                    msg = "An active AIProvider is required for statement proposal."
+                    raise ValueError(msg)
+                proposal, analyzed = self.planner.propose_statement(
+                    step=step,
+                    grounding=grounding,
+                    provider=active_provider,
+                    dialect=dialect,
+                )
+
+            step_sm.transition_to(StepState.SQL_PROPOSED)
+            self._emit_event(
+                "step.sql_proposed",
+                {"sql": proposal.sql},
+                turn_id=tid,
+                plan_id=plan.plan_id,
+                step_id=step.step_id,
+            )
+
+            step_sm.transition_to(StepState.SQL_ANALYZED)
+            self._emit_event(
+                "step.sql_analyzed",
+                {"risk_class": analyzed.risk_class},
+                turn_id=tid,
+                plan_id=plan.plan_id,
+                step_id=step.step_id,
+            )
+
+            # Execute via Gateway
+            step_sm.transition_to(StepState.POLICY_DECIDED)
+            step_sm.transition_to(StepState.EXECUTING)
+            self._emit_event(
+                "step.executing",
+                {"step_id": step.step_id},
+                turn_id=tid,
+                plan_id=plan.plan_id,
+                step_id=step.step_id,
+            )
+
+            try:
+                gw_resp = self.gateway.execute(
+                    proposal.sql,
+                    parameters=proposal.parameters,
+                    step_id=step.step_id,
+                    turn_id=tid,
+                    actor=self.actor,
+                    mode=mode,
+                )
+
+                if gw_resp.status == "ok":
+                    step_sm.transition_to(StepState.VERIFYING)
+                    step_sm.transition_to(StepState.STEP_SUCCEEDED)
+                    step_results.append(
+                        {
+                            "step_id": step.step_id,
+                            "status": "ok",
+                            "rows_affected": gw_resp.rows_affected,
+                            "rows": gw_resp.rows,
+                            "columns": gw_resp.columns,
+                        }
+                    )
+                    self._emit_event(
+                        "step.succeeded",
+                        {
+                            "step_id": step.step_id,
+                            "rows_affected": gw_resp.rows_affected,
+                        },
+                        turn_id=tid,
+                        plan_id=plan.plan_id,
+                        step_id=step.step_id,
+                    )
+                else:
+                    all_ok = False
+                    err_msg = gw_resp.result.error_message or "Execution failed"
+                    step_sm.transition_to(StepState.STEP_FAILED, reason=err_msg)
+                    step_results.append(
+                        {
+                            "step_id": step.step_id,
+                            "status": "error",
+                            "error": err_msg,
+                            "error_code": gw_resp.error_code,
+                        }
+                    )
+                    self._emit_event(
+                        "step.failed",
+                        {"step_id": step.step_id, "error": err_msg},
+                        turn_id=tid,
+                        plan_id=plan.plan_id,
+                        step_id=step.step_id,
+                    )
+            except Exception as exc:
+                all_ok = False
+                err_str = str(exc)
+                step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
+                step_results.append(
+                    {
+                        "step_id": step.step_id,
+                        "status": "error",
+                        "error": err_str,
+                    }
+                )
+                self._emit_event(
+                    "step.failed",
+                    {"step_id": step.step_id, "error": err_str},
+                    turn_id=tid,
+                    plan_id=plan.plan_id,
+                    step_id=step.step_id,
+                )
+
+        # 5. Finalize turn outcome
+        dur = (time.perf_counter() - start_time) * 1000.0
+        outcome: Literal["Success", "Partial", "Failed", "Cancelled", "Unknown"] = (
+            "Success" if all_ok else "Failed"
+        )
+        if all_ok:
+            turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason="Step execution succeeded")
+            summary = f"Successfully executed plan {plan.plan_id}"
+        else:
+            turn_sm.transition_to(TurnState.TURN_FAILED, reason="Step execution failed")
+            summary = f"Execution failed for plan {plan.plan_id}"
+
+        self._emit_event(
+            "turn.completed",
+            {"turn_id": tid, "outcome": outcome, "summary": summary},
+            turn_id=tid,
+            plan_id=plan.plan_id,
+        )
+
+        return TurnResult(
+            turn_id=tid,
+            session_id=self.session_id,
+            summary=summary,
+            plan_id=plan.plan_id,
+            outcome=outcome,
+            step_results=step_results,
+            duration_ms=round(dur, 2),
+        )

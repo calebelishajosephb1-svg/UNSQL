@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
+from unsql.runtime.orchestrator import SessionOrchestrator
 from unsql.runtime.planner import (
     RawStatementProposalPayload,
     SingleStepPlanner,
@@ -43,6 +44,7 @@ __all__ = [
     "RawStatementProposalPayload",
     "RequestKind",
     "RoutingDecision",
+    "SessionOrchestrator",
     "SingleStepPlanProposal",
     "SingleStepPlanner",
     "StepState",
