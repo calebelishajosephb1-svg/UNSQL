@@ -64,6 +64,9 @@ class ErrorCode(StrEnum):
     INTERNAL_REDACTOR_REQUIRED = "ERR_INTERNAL_REDACTOR_REQUIRED"
     INTERNAL_UNEXPECTED = "ERR_INTERNAL_UNEXPECTED"
 
+    # Runtime / Verification errors (D-84, INV-11)
+    RUNTIME_VERIFICATION_FAILED = "ERR_RUNTIME_VERIFICATION_FAILED"
+
 
 class UnsqlError(Exception):
     """Base exception for all UNSQL domain and runtime errors."""
@@ -215,3 +218,28 @@ class RedactorRequired(InternalError):
             error_code=ErrorCode.INTERNAL_REDACTOR_REQUIRED,
             details=details,
         )
+
+
+class VerificationError(UnsqlError):
+    """Raised when postcondition verification fails (D-84, INV-11)."""
+
+    def __init__(  # noqa: PLR0913
+        self,
+        message: str,
+        error_code: ErrorCode = ErrorCode.RUNTIME_VERIFICATION_FAILED,
+        details: dict[str, Any] | None = None,
+        retryable: bool = False,
+        *,
+        native_code: int | str | None = None,
+        native_message: str | None = None,
+        failures: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            error_code=error_code,
+            details=details,
+            retryable=retryable,
+            native_code=native_code,
+            native_message=native_message,
+        )
+        self.failures = failures or []

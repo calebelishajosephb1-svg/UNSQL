@@ -15,6 +15,11 @@ from unsql.runtime.state_machine import (
     TurnStateMachine,
     aggregate_turn_outcome,
 )
+from unsql.runtime.verifier import (
+    PostconditionFailure,
+    VerificationReport,
+    verify_postconditions,
+)
 
 __all__ = [
     "STEP_TERMINAL_STATES",
@@ -24,9 +29,12 @@ __all__ = [
     "ExecutionGateway",
     "ExecutionGatewayResponse",
     "IllegalStateTransitionError",
+    "PostconditionFailure",
     "StepState",
     "StepStateMachine",
     "TurnState",
     "TurnStateMachine",
+    "VerificationReport",
     "aggregate_turn_outcome",
+    "verify_postconditions",
 ]

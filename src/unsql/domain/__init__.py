@@ -41,6 +41,7 @@ from unsql.domain.errors import (
     RedactorRequired,
     UnsqlError,
     ValidationError,
+    VerificationError,
 )
 from unsql.domain.ids import (
     ApprovalID,
@@ -128,6 +129,7 @@ __all__ = [
     "TurnResult",
     "UnsqlError",
     "ValidationError",
+    "VerificationError",
     "VerificationResult",
     "ViewMetadata",
     "clear_consumed_tickets",

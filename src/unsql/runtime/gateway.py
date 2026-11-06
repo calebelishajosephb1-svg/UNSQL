@@ -24,7 +24,9 @@ from unsql.domain.contracts import (
     AnalyzedStatement,
     ExecutionResult,
     PolicyDecision,
+    Postcondition,
     SchemaSnapshot,
+    VerificationResult,
 )
 from unsql.domain.errors import (
     AnalysisError,
@@ -47,6 +49,7 @@ from unsql.policy.broker import (
 from unsql.policy.classifier import classify_statement_risk
 from unsql.policy.evaluator import PolicyRule, evaluate_policy
 from unsql.policy.modes import ExecutionMode, evaluate_mode_policy
+from unsql.runtime.verifier import verify_postconditions
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement
 from unsql.sql.validator import ensure_valid_for_execution
@@ -70,6 +73,10 @@ class ExecutionGatewayResponse:
     @property
     def rows_affected(self) -> int:
         return self.result.rows_affected
+
+    @property
+    def verification_result(self) -> VerificationResult:
+        return self.result.verification_result
 
     @property
     def columns(self) -> list[str]:
@@ -167,7 +174,7 @@ class ExecutionGateway:
                 )
             )
 
-    def execute(  # noqa: PLR0913, PLR0915
+    def execute(  # noqa: PLR0912, PLR0913, PLR0915
         self,
         raw_sql: str,
         parameters: dict[str, Any] | None = None,
@@ -182,6 +189,9 @@ class ExecutionGateway:
         timeout_ms: int | None = None,
         limits: ExecutionLimits | None = None,
         approval_response: ApprovalResponse | None = None,
+        postconditions: list[Postcondition] | None = None,
+        require_verification: bool = False,
+        transactional: bool = False,
         now: float | None = None,
     ) -> ExecutionGatewayResponse:
         """Execute a SQL statement through the complete mandatory safety pipeline."""
@@ -387,7 +397,96 @@ class ExecutionGateway:
             limits=limits,
         )
 
-        # 11. Post-Execution Audit (INV-10)
+        # 11. Postcondition Verification (D-84, INV-11)
+        if require_verification and analyzed.risk_class != "read" and not postconditions:
+            # Unverified mutation classified as incomplete / error (INV-11)
+            v_fail_msg = (
+                "Unverified side effect: mutating operations require declared postconditions"
+            )
+            v_res = VerificationResult(passed=False, details=v_fail_msg)
+            if transactional:
+                self._adapter.rollback()
+                exec_res = exec_res.model_copy(
+                    update={
+                        "status": "error",
+                        "verification_result": v_res,
+                        "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
+                        "error_message": v_fail_msg,
+                        "transaction_outcome": "rolled_back",
+                    }
+                )
+            else:
+                exec_res = exec_res.model_copy(
+                    update={
+                        "status": "error",
+                        "verification_result": v_res,
+                        "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
+                        "error_message": v_fail_msg,
+                    }
+                )
+            self._record_audit(
+                "exec.verification",
+                {"step_id": sid, "passed": False, "reason": v_fail_msg},
+                step_id=sid,
+                turn_id=tid,
+                actor=act,
+            )
+        elif postconditions is not None and exec_res.status == "ok":
+            v_report = verify_postconditions(
+                self._adapter, postconditions, execution_result=exec_res, step_id=sid
+            )
+            if v_report.passed:
+                v_res = VerificationResult(passed=True, details=v_report.details)
+                exec_res = exec_res.model_copy(update={"verification_result": v_res})
+                self._record_audit(
+                    "exec.verification",
+                    {
+                        "step_id": sid,
+                        "passed": True,
+                        "details": v_report.details,
+                        "verified_count": v_report.verified_count,
+                    },
+                    step_id=sid,
+                    turn_id=tid,
+                    actor=act,
+                )
+            else:
+                failure_reasons = "; ".join(f.reason for f in v_report.failures)
+                v_res = VerificationResult(passed=False, details=failure_reasons)
+                err_msg = f"Postcondition verification failed: {failure_reasons}"
+                if transactional:
+                    self._adapter.rollback()
+                    exec_res = exec_res.model_copy(
+                        update={
+                            "status": "error",
+                            "verification_result": v_res,
+                            "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
+                            "error_message": err_msg,
+                            "transaction_outcome": "rolled_back",
+                        }
+                    )
+                else:
+                    exec_res = exec_res.model_copy(
+                        update={
+                            "status": "error",
+                            "verification_result": v_res,
+                            "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
+                            "error_message": err_msg,
+                        }
+                    )
+                self._record_audit(
+                    "exec.verification",
+                    {
+                        "step_id": sid,
+                        "passed": False,
+                        "failures": [f.reason for f in v_report.failures],
+                    },
+                    step_id=sid,
+                    turn_id=tid,
+                    actor=act,
+                )
+
+        # 12. Post-Execution Audit (INV-10)
         self._record_audit(
             "exec.outcome",
             {
