@@ -173,7 +173,7 @@ def resolve_secret_reference(reference: str) -> str:
                 f"No secret found in keyring for service '{service}' user '{username}'",
                 error_code=ErrorCode.CONFIG_INVALID,
             )
-        return val
+        return str(val)
 
     raise ConfigurationError(
         f"Invalid secret reference '{reference}'; expected 'env:NAME' or 'keyring:service/user'",

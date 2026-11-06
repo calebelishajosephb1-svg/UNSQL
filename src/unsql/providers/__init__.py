@@ -6,6 +6,14 @@ Governed by D-85: The provider layer never executes SQL and never imports the en
 from __future__ import annotations
 
 from unsql.providers.base import ProviderAdapter
+from unsql.providers.config import (
+    ModelCache,
+    ModelCacheEntry,
+    ModelSelection,
+    ProviderKind,
+    ProvidersConfig,
+    ProviderSettings,
+)
 from unsql.providers.contracts import (
     ChatMessage,
     FinishReason,
@@ -35,6 +43,9 @@ __all__ = [
     "FinishReason",
     "GenerationRequest",
     "MessageRole",
+    "ModelCache",
+    "ModelCacheEntry",
+    "ModelSelection",
     "ProviderAdapter",
     "ProviderAuthError",
     "ProviderBillingError",
@@ -43,10 +54,13 @@ __all__ = [
     "ProviderContextLengthError",
     "ProviderError",
     "ProviderFormatError",
+    "ProviderKind",
     "ProviderRateLimitError",
     "ProviderResponse",
+    "ProviderSettings",
     "ProviderTimeoutError",
     "ProviderUnavailableError",
+    "ProvidersConfig",
     "StreamEvent",
     "StreamEventType",
     "TokenUsage",
