@@ -16,6 +16,8 @@ from typing import Any, Literal
 
 from unsql.domain.contracts import (
     Actor,
+    Plan,
+    StatementProposal,
     TurnResult,
 )
 from unsql.domain.ids import TurnID
@@ -24,8 +26,10 @@ from unsql.events.bus import Event, EventBus
 from unsql.policy.modes import ExecutionMode
 from unsql.providers.base import ProviderAdapter
 from unsql.providers.contracts import ChatMessage, GenerationRequest, MessageRole
+from unsql.runtime.dag import PlanDAG, resolve_parameter_references
 from unsql.runtime.gateway import ExecutionGateway
-from unsql.runtime.grounding import GroundingManager
+from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
+from unsql.runtime.plan_validator import PlanValidator
 from unsql.runtime.planner import SingleStepPlanner
 from unsql.runtime.router import IntentRouter, RequestKind
 from unsql.runtime.state_machine import (
@@ -46,6 +50,7 @@ class SessionOrchestrator:
         grounding_manager: GroundingManager | None = None,
         router: IntentRouter | None = None,
         planner: SingleStepPlanner | None = None,
+        plan_validator: PlanValidator | None = None,
         event_bus: EventBus | None = None,
         session_id: str = "ses_00000000000000000000000000",
         default_provider: ProviderAdapter | None = None,
@@ -56,6 +61,7 @@ class SessionOrchestrator:
         self.grounding_manager = grounding_manager or GroundingManager()
         self.router = router or IntentRouter()
         self.planner = planner or SingleStepPlanner()
+        self.plan_validator = plan_validator or PlanValidator()
         self.event_bus = event_bus or gateway.event_bus
         self.session_id = session_id
         self.default_provider = default_provider or provider
@@ -260,7 +266,7 @@ class SessionOrchestrator:
             turn_id=tid,
         )
 
-        # 3. Plan Proposal & Validation (GROUNDED -> PLANNED -> PLAN_VALIDATED)
+        # 3. Plan Proposal & Execution (GROUNDED -> PLANNED -> PLAN_VALIDATED -> STEPS)
         active_provider = provider or self.default_provider
         dialect = self.gateway._adapter.context.engine
 
@@ -270,12 +276,71 @@ class SessionOrchestrator:
                 grounding,
                 dialect=dialect,
             )
-        else:
-            if active_provider is None:
-                msg = "An active AIProvider is required for natural language planning."
-                raise ValueError(msg)
-            plan = self.planner.propose_plan(user_prompt, grounding, active_provider)
+            step_sql_map = {plan.steps[0].step_id: decision.normalized_query}
+            return self.execute_plan(
+                plan,
+                grounding=grounding,
+                step_sql_map=step_sql_map,
+                provider=active_provider,
+                mode=mode,
+                turn_id=tid,
+            )
 
+        if active_provider is None:
+            msg = "An active AIProvider is required for natural language planning."
+            raise ValueError(msg)
+        plan = self.planner.propose_plan(user_prompt, grounding, active_provider)
+        return self.execute_plan(
+            plan,
+            grounding=grounding,
+            provider=active_provider,
+            mode=mode,
+            turn_id=tid,
+        )
+
+    def execute_plan(  # noqa: PLR0912, PLR0913, PLR0915
+        self,
+        plan: Plan,
+        *,
+        grounding: GroundingSnapshot | None = None,
+        step_sql_map: dict[str, str] | None = None,
+        step_proposals: dict[str, StatementProposal] | None = None,
+        provider: ProviderAdapter | None = None,
+        mode: ExecutionMode | None = None,
+        turn_id: str | None = None,
+    ) -> TurnResult:
+        """Execute a validated multi-step plan advancing through ready-step topological order."""
+        tid = turn_id or TurnID.generate().value
+        start_time = time.perf_counter()
+        turn_sm = TurnStateMachine(turn_id=tid, initial_state=TurnState.RECEIVED)
+
+        self._emit_event(
+            "turn.received",
+            {"turn_id": tid, "user_prompt": f"Execute plan {plan.plan_id}"},
+            turn_id=tid,
+        )
+
+        turn_sm.transition_to(TurnState.ROUTED, reason="Plan provided directly")
+        self._emit_event(
+            "turn.routed",
+            {"kind": "plan_execution", "is_sql": False},
+            turn_id=tid,
+        )
+
+        # 1. Live Grounding (ROUTED -> GROUNDED)
+        active_grounding = grounding or self.grounding_manager.capture(self.gateway._adapter)
+        self.gateway.set_baseline_snapshot(active_grounding.raw_schema)
+        turn_sm.transition_to(
+            TurnState.GROUNDED,
+            reason=f"Fingerprint {active_grounding.schema_fingerprint[:8]}",
+        )
+        self._emit_event(
+            "turn.grounded",
+            {"schema_fingerprint": active_grounding.schema_fingerprint},
+            turn_id=tid,
+        )
+
+        # 2. Plan Validation (GROUNDED -> PLANNED -> PLAN_VALIDATED)
         turn_sm.transition_to(TurnState.PLANNED, reason=f"Plan {plan.plan_id}")
         self._emit_event(
             "plan.proposed",
@@ -283,6 +348,26 @@ class SessionOrchestrator:
             turn_id=tid,
             plan_id=plan.plan_id,
         )
+
+        try:
+            self.plan_validator.validate(plan, active_grounding)
+        except Exception as exc:
+            dur = (time.perf_counter() - start_time) * 1000.0
+            turn_sm.transition_to(TurnState.TURN_FAILED, reason=str(exc))
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Failed", "error": str(exc)},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=f"Plan validation failed: {exc}",
+                plan_id=plan.plan_id,
+                outcome="Failed",
+                step_results=[],
+                duration_ms=round(dur, 2),
+            )
 
         turn_sm.transition_to(TurnState.PLAN_VALIDATED, reason="Plan constraints validated")
         self._emit_event(
@@ -292,134 +377,188 @@ class SessionOrchestrator:
             plan_id=plan.plan_id,
         )
 
-        # 4. Step Execution Loop (PLAN_VALIDATED -> STEPS_IN_PROGRESS)
+        # 3. Ready-Step Topological Execution Loop (PLAN_VALIDATED -> STEPS_IN_PROGRESS)
         turn_sm.transition_to(TurnState.STEPS_IN_PROGRESS, reason="Executing plan steps")
+        dag = PlanDAG(plan)
+        completed_ids: set[str] = set()
+        failed_ids: set[str] = set()
         step_results: list[dict[str, Any]] = []
-        all_ok = True
+        step_results_map: dict[str, Any] = {}
+        dialect = self.gateway._adapter.context.engine
+        active_provider = provider or self.default_provider
 
-        for step in plan.steps:
-            step_sm = StepStateMachine(step_id=step.step_id, initial_state=StepState.STEP_READY)
-            self._emit_event(
-                "step.ready",
-                {"step_id": step.step_id},
-                turn_id=tid,
-                plan_id=plan.plan_id,
-                step_id=step.step_id,
-            )
+        while True:
+            ready_ids = dag.get_ready_step_ids(completed=completed_ids, failed=failed_ids)
+            if not ready_ids:
+                break
 
-            # Statement proposal
-            try:
-                if decision.is_sql:
-                    proposal, analyzed = self.planner.propose_statement_from_sql(
-                        decision.normalized_query,
-                        parameters=None,
-                        step=step,
-                        grounding=grounding,
-                        dialect=dialect,
-                    )
-                else:
-                    if active_provider is None:
-                        msg = "An active AIProvider is required for statement proposal."
-                        raise ValueError(msg)
-                    proposal, analyzed = self.planner.propose_statement(
-                        step=step,
-                        grounding=grounding,
-                        provider=active_provider,
-                        dialect=dialect,
-                    )
-            except Exception as exc:
-                all_ok = False
-                err_str = str(exc)
-                step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
-                step_results.append(
-                    {
-                        "step_id": step.step_id,
-                        "status": "error",
-                        "error": err_str,
-                    }
-                )
+            for sid in ready_ids:
+                step = dag.step_map[sid]
+                step_sm = StepStateMachine(step_id=step.step_id, initial_state=StepState.STEP_READY)
                 self._emit_event(
-                    "step.failed",
-                    {"step_id": step.step_id, "error": err_str},
+                    "step.ready",
+                    {"step_id": step.step_id},
                     turn_id=tid,
                     plan_id=plan.plan_id,
                     step_id=step.step_id,
                 )
-                continue
 
-            step_sm.transition_to(StepState.SQL_PROPOSED)
-            self._emit_event(
-                "step.sql_proposed",
-                {"sql": proposal.sql},
-                turn_id=tid,
-                plan_id=plan.plan_id,
-                step_id=step.step_id,
-            )
-
-            step_sm.transition_to(StepState.SQL_ANALYZED)
-            self._emit_event(
-                "step.sql_analyzed",
-                {"risk_class": analyzed.risk_class},
-                turn_id=tid,
-                plan_id=plan.plan_id,
-                step_id=step.step_id,
-            )
-
-            # Execute via Gateway
-            step_sm.transition_to(StepState.POLICY_DECIDED)
-            step_sm.transition_to(StepState.EXECUTING)
-            self._emit_event(
-                "step.executing",
-                {"step_id": step.step_id},
-                turn_id=tid,
-                plan_id=plan.plan_id,
-                step_id=step.step_id,
-            )
-
-            try:
-                gw_resp = self.gateway.execute(
-                    proposal.sql,
-                    parameters=proposal.parameters,
-                    step_id=step.step_id,
-                    turn_id=tid,
-                    actor=self.actor,
-                    mode=mode,
-                )
-
-                if gw_resp.status == "ok":
-                    step_sm.transition_to(StepState.VERIFYING)
-                    step_sm.transition_to(StepState.STEP_SUCCEEDED)
-                    step_results.append(
-                        {
-                            "step_id": step.step_id,
-                            "status": "ok",
-                            "rows_affected": gw_resp.rows_affected,
-                            "rows": gw_resp.rows,
-                            "columns": gw_resp.columns,
-                        }
-                    )
+                # Proposal & Parameter Resolution
+                try:
+                    if step_proposals and step.step_id in step_proposals:
+                        proposal = step_proposals[step.step_id]
+                        if step.consumes_prior_results:
+                            resolved_params = resolve_parameter_references(
+                                proposal.parameters, step_results_map
+                            )
+                            proposal = proposal.model_copy(update={"parameters": resolved_params})
+                        proposal, analyzed = self.planner.propose_statement_from_sql(
+                            proposal.sql,
+                            parameters=proposal.parameters,
+                            step=step,
+                            grounding=active_grounding,
+                            dialect=dialect,
+                        )
+                    elif step_sql_map and step.step_id in step_sql_map:
+                        raw_sql = step_sql_map[step.step_id]
+                        proposal, analyzed = self.planner.propose_statement_from_sql(
+                            raw_sql,
+                            parameters=None,
+                            step=step,
+                            grounding=active_grounding,
+                            dialect=dialect,
+                        )
+                    else:
+                        if active_provider is None:
+                            msg = f"An active AIProvider is required for step {step.step_id}."
+                            raise ValueError(msg)
+                        proposal, analyzed = self.planner.propose_statement(
+                            step=step,
+                            grounding=active_grounding,
+                            provider=active_provider,
+                            dialect=dialect,
+                        )
+                except Exception as exc:
+                    err_str = str(exc)
+                    step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
+                    failed_ids.add(step.step_id)
+                    res_err = {
+                        "step_id": step.step_id,
+                        "status": "error",
+                        "error": err_str,
+                    }
+                    step_results.append(res_err)
+                    step_results_map[step.step_id] = res_err
                     self._emit_event(
-                        "step.succeeded",
-                        {
-                            "step_id": step.step_id,
-                            "rows_affected": gw_resp.rows_affected,
-                        },
+                        "step.failed",
+                        {"step_id": step.step_id, "error": err_str},
                         turn_id=tid,
                         plan_id=plan.plan_id,
                         step_id=step.step_id,
                     )
-                else:
-                    all_ok = False
-                    err_msg = gw_resp.result.error_message or "Execution failed"
-                    step_sm.transition_to(StepState.STEP_FAILED, reason=err_msg)
-                    step_results.append(
-                        {
-                            "step_id": step.step_id,
-                            "status": "error",
-                            "error": err_msg,
-                            "error_code": gw_resp.error_code,
-                        }
+                    if plan.failure_policy == "stop_on_first_error":
+                        break
+                    continue
+
+                step_sm.transition_to(StepState.SQL_PROPOSED)
+                self._emit_event(
+                    "step.sql_proposed",
+                    {"sql": proposal.sql},
+                    turn_id=tid,
+                    plan_id=plan.plan_id,
+                    step_id=step.step_id,
+                )
+
+                step_sm.transition_to(StepState.SQL_ANALYZED)
+                self._emit_event(
+                    "step.sql_analyzed",
+                    {"risk_class": analyzed.risk_class},
+                    turn_id=tid,
+                    plan_id=plan.plan_id,
+                    step_id=step.step_id,
+                )
+
+                step_sm.transition_to(StepState.POLICY_DECIDED)
+                step_sm.transition_to(StepState.EXECUTING)
+                self._emit_event(
+                    "step.executing",
+                    {"step_id": step.step_id},
+                    turn_id=tid,
+                    plan_id=plan.plan_id,
+                    step_id=step.step_id,
+                )
+
+                try:
+                    gw_resp = self.gateway.execute(
+                        proposal.sql,
+                        parameters=proposal.parameters,
+                        step_id=step.step_id,
+                        turn_id=tid,
+                        actor=self.actor,
+                        mode=mode,
+                        postconditions=step.postconditions,
                     )
+                except Exception as exc:
+                    err_str = str(exc)
+                    failed_ids.add(step.step_id)
+                    step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
+                    res_err = {
+                        "step_id": step.step_id,
+                        "status": "error",
+                        "error": err_str,
+                    }
+                    step_results.append(res_err)
+                    step_results_map[step.step_id] = res_err
+                    self._emit_event(
+                        "step.failed",
+                        {"step_id": step.step_id, "error": err_str},
+                        turn_id=tid,
+                        plan_id=plan.plan_id,
+                        step_id=step.step_id,
+                    )
+                    if plan.failure_policy == "stop_on_first_error":
+                        break
+                    continue
+
+                if gw_resp.status == "ok":
+                    completed_ids.add(step.step_id)
+                    step_sm.transition_to(StepState.VERIFYING)
+                    step_sm.transition_to(StepState.STEP_SUCCEEDED)
+                    res_entry = {
+                        "step_id": step.step_id,
+                        "status": "ok",
+                        "rows_affected": gw_resp.rows_affected,
+                        "rows": gw_resp.rows,
+                        "columns": gw_resp.columns,
+                    }
+                    step_results.append(res_entry)
+                    step_results_map[step.step_id] = res_entry
+                    self._emit_event(
+                        "step.succeeded",
+                        {"step_id": step.step_id, "rows_affected": gw_resp.rows_affected},
+                        turn_id=tid,
+                        plan_id=plan.plan_id,
+                        step_id=step.step_id,
+                    )
+                    # Refresh grounding drift baseline (D-92)
+                    active_grounding = self.grounding_manager.capture(self.gateway._adapter)
+                    self.gateway.set_baseline_snapshot(active_grounding.raw_schema)
+                else:
+                    failed_ids.add(step.step_id)
+                    err_msg = (
+                        (gw_resp.result.error_message if gw_resp.result else None)
+                        or gw_resp.error_code
+                        or "Execution failed"
+                    )
+                    step_sm.transition_to(StepState.STEP_FAILED, reason=err_msg)
+                    res_fail = {
+                        "step_id": step.step_id,
+                        "status": "error",
+                        "error": err_msg,
+                        "error_code": gw_resp.error_code,
+                    }
+                    step_results.append(res_fail)
+                    step_results_map[step.step_id] = res_fail
                     self._emit_event(
                         "step.failed",
                         {"step_id": step.step_id, "error": err_msg},
@@ -427,36 +566,41 @@ class SessionOrchestrator:
                         plan_id=plan.plan_id,
                         step_id=step.step_id,
                     )
-            except Exception as exc:
-                all_ok = False
-                err_str = str(exc)
-                step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
+                    if plan.failure_policy == "stop_on_first_error":
+                        break
+
+            if plan.failure_policy == "stop_on_first_error" and failed_ids:
+                break
+
+        # Invalidate / mark remaining unexecuted steps
+        blocked_ids = dag.get_blocked_step_ids(failed_ids)
+        for step in plan.steps:
+            if step.step_id not in completed_ids and step.step_id not in failed_ids:
+                status = "blocked_by_failure" if step.step_id in blocked_ids else "skipped"
                 step_results.append(
                     {
                         "step_id": step.step_id,
-                        "status": "error",
-                        "error": err_str,
+                        "status": status,
+                        "rows_affected": 0,
+                        "error": f"Step was {status}",
                     }
                 )
-                self._emit_event(
-                    "step.failed",
-                    {"step_id": step.step_id, "error": err_str},
-                    turn_id=tid,
-                    plan_id=plan.plan_id,
-                    step_id=step.step_id,
-                )
 
-        # 5. Finalize turn outcome
         dur = (time.perf_counter() - start_time) * 1000.0
-        outcome: Literal["Success", "Partial", "Failed", "Cancelled", "Unknown"] = (
-            "Success" if all_ok else "Failed"
-        )
-        if all_ok:
-            turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason="Step execution succeeded")
-            summary = f"Successfully executed plan {plan.plan_id}"
+        if len(completed_ids) == len(plan.steps):
+            turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason="All plan steps executed")
+            outcome: Literal["Success", "Partial", "Failed", "Cancelled", "Unknown"] = "Success"
+            summary = f"Successfully executed plan {plan.plan_id} ({len(plan.steps)} steps)."
+        elif completed_ids:
+            turn_sm.transition_to(TurnState.TURN_FAILED, reason="Some steps failed")
+            outcome = "Partial"
+            count_done = len(completed_ids)
+            total_steps = len(plan.steps)
+            summary = f"Plan {plan.plan_id} partially completed ({count_done}/{total_steps} steps)."
         else:
-            turn_sm.transition_to(TurnState.TURN_FAILED, reason="Step execution failed")
-            summary = f"Execution failed for plan {plan.plan_id}"
+            turn_sm.transition_to(TurnState.TURN_FAILED, reason="Plan execution failed")
+            outcome = "Failed"
+            summary = f"Plan {plan.plan_id} execution failed."
 
         self._emit_event(
             "turn.completed",
