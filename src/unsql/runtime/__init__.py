@@ -19,6 +19,11 @@ from unsql.runtime.planner import (
     SingleStepPlanner,
     SingleStepPlanProposal,
 )
+from unsql.runtime.repair import (
+    RepairBudgetExceededError,
+    RepairBudgetTracker,
+    RepairCoordinator,
+)
 from unsql.runtime.router import IntentRouter, RequestKind, RoutingDecision
 from unsql.runtime.state_machine import (
     STEP_TERMINAL_STATES,
@@ -63,6 +68,9 @@ __all__ = [
     "PlanValidator",
     "PostconditionFailure",
     "RawStatementProposalPayload",
+    "RepairBudgetExceededError",
+    "RepairBudgetTracker",
+    "RepairCoordinator",
     "RequestKind",
     "ResultReference",
     "RoutingDecision",
