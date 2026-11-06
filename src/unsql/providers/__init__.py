@@ -14,6 +14,13 @@ from unsql.providers.config import (
     ProvidersConfig,
     ProviderSettings,
 )
+from unsql.providers.context import (
+    ContextBudgeter,
+    ModelInvisibleObjectsFilter,
+    PromptInjectionDelimiter,
+    ResultMinimizer,
+    SchemaMinimizer,
+)
 from unsql.providers.contracts import (
     ChatMessage,
     FinishReason,
@@ -56,12 +63,15 @@ __all__ = [
     "ChatMessage",
     "CircuitBreaker",
     "CircuitBreakerState",
+    "ContextBudgeter",
     "FinishReason",
     "GenerationRequest",
     "MessageRole",
     "ModelCache",
     "ModelCacheEntry",
+    "ModelInvisibleObjectsFilter",
     "ModelSelection",
+    "PromptInjectionDelimiter",
     "ProviderAdapter",
     "ProviderAuthError",
     "ProviderBillingError",
@@ -78,6 +88,8 @@ __all__ = [
     "ProviderUnavailableError",
     "ProvidersConfig",
     "ReliableCaller",
+    "ResultMinimizer",
+    "SchemaMinimizer",
     "StreamEvent",
     "StreamEventType",
     "StructuredOutputValidator",
