@@ -147,7 +147,6 @@ _AST_KIND_MAP: tuple[tuple[type[Expr], StatementKind], ...] = (
     (exp.Rollback, "transaction_control"),
     (exp.Set, "session_set"),
     (exp.Pragma, "administrative"),
-    (exp.Command, "administrative"),
 )
 
 
