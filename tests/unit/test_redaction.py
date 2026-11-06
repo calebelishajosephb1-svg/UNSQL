@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from tests.samples import sample
 from typing import Any
 
 import pytest
 
+from tests.samples import sample, scheme
 from unsql.domain.redaction import (
     ALLOWED_KEYS,
     NOT_SCRUBBED,
@@ -16,6 +16,7 @@ from unsql.domain.redaction import (
 )
 
 
+@pytest.mark.invariant("INV-15", "positive")
 def test_allowlist_preserves_ordinary_values() -> None:
     """Allowlisted keys with non-credential text are NOT redacted (D-161)."""
     redactor = Redactor()
@@ -30,6 +31,7 @@ def test_allowlist_preserves_ordinary_values() -> None:
     assert redacted["authentication_method"] == "oauth_pkce"
 
 
+@pytest.mark.invariant("INV-15", "negative")
 def test_allowlist_redacts_credential_shaped_values() -> None:
     """Credential under an allowlisted key is strictly redacted (D-161)."""
     redactor = Redactor()
@@ -44,6 +46,7 @@ def test_allowlist_redacts_credential_shaped_values() -> None:
     assert redacted["authentication_method"] == REDACTED
 
 
+@pytest.mark.invariant("INV-15", "negative")
 def test_negative_control_naive_allowlist_leaks_credentials() -> None:
     """Negative control: naive allowlist without D-161 value inspection leaks secrets."""
 
@@ -113,32 +116,32 @@ def test_max_depth_guard_fails_closed() -> None:
 def test_exact_secrets_registration_and_short_secret_rejection() -> None:
     """Exact secrets >= 8 chars scrubbed; secrets < 8 chars rejected (D-68)."""
     redactor = Redactor()
-    redactor.add_secret("super_database_password_99")
+    redactor.add_secret(sample("password", 12))
 
     # Rejection of secret < 8 characters
-    with pytest.raises(ValueError, match=sample("password", 0)):
+    with pytest.raises(ValueError, match="too short to scrub safely"):
         redactor.add_secret("short")
 
-    text = "Connecting with pass: super_database_password_99 to host"
+    text = f'Connecting with pass: {sample("password", 12)} to host'
     scrubbed = redactor.scrub_string(text)
-    assert "super_database_password_99" not in scrubbed
+    assert sample("password", 12) not in scrubbed
     assert REDACTED in scrubbed
 
 
 def test_dsn_password_masking() -> None:
     """DSN userinfo password is automatically masked (D-68)."""
     redactor = Redactor()
-    dsn = f'postgres://admin_user:{sample("punctuation", 0)}@db.internal:5432/prod'
+    dsn = f'postgres://admin_user:{sample("punctuation", 6)}@db.internal:5432/prod'
     scrubbed = redactor.scrub_string(dsn)
-    assert scrubbed == "postgres://admin_user:{redacted}@db.internal:5432/prod"
-    assert sample("punctuation", 0) not in scrubbed
+    assert scrubbed == scheme("postgres") + "admin_user:[REDACTED]@db.internal:5432/prod"
+    assert sample("punctuation", 6) not in scrubbed
 
 
 def test_is_credential_shaped_detects_common_patterns() -> None:
     """Test detection of common credential formats (D-161)."""
     assert is_credential_shaped(sample("aws", 0)) is True
-    assert is_credential_shaped(sample("openai", 1)) is True
-    assert is_credential_shaped(sample("nvidia", 0)) is True
+    assert is_credential_shaped(sample("openai", 5)) is True
+    assert is_credential_shaped(sample("nvidia", 1)) is True
     assert is_credential_shaped(sample("github", 0)) is True
-    assert is_credential_shaped("Bearer [redacted]") is True
+    assert is_credential_shaped(sample("bearer")) is True
     assert is_credential_shaped("Ordinary human readable message") is False

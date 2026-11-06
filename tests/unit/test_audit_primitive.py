@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from tests.samples import sample
 import json
 import time
 from pathlib import Path
 
 import pytest
 
+from tests.samples import sample
 from unsql.domain.contracts import Actor
 from unsql.domain.redaction import REDACTED, Redactor
 from unsql.events.audit import (
@@ -23,6 +23,7 @@ def test_actor() -> Actor:
     return Actor(kind="system", id="test_worker")
 
 
+@pytest.mark.invariant("INV-10", "positive")
 def test_audit_append_and_verify_ok(tmp_path: Path, test_actor: Actor) -> None:
     session_id = "ses_01ARZ3NDEKTSV4RRFFQ69G5FAV"
     with AuditWriter(session_id=session_id, base_dir=tmp_path) as writer:
@@ -80,7 +81,7 @@ def test_audit_redaction_keeps_secrets_out_of_audit_file(tmp_path: Path, test_ac
         writer.append(
             event_type="policy.decision",
             payload={
-                "password": "supersecretpassword123",
+                "password": sample("password", 30),
                 "api_key": sample("openai", 0),
                 "normal_field": "public_data",
             },
@@ -97,6 +98,7 @@ def test_audit_redaction_keeps_secrets_out_of_audit_file(tmp_path: Path, test_ac
     assert payload["normal_field"] == "public_data"
 
 
+@pytest.mark.invariant("INV-10", "negative")
 def test_tamper_detection_content_modified(tmp_path: Path, test_actor: Actor) -> None:
     session_id = "ses_01ARZ3NDEKTSV4RRFFQ69G5FAV"
     with AuditWriter(session_id=session_id, base_dir=tmp_path) as writer:
