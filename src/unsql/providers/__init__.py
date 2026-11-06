@@ -10,6 +10,11 @@ from unsql.providers.adapters import (
     OpenAICompatibleAdapter,
 )
 from unsql.providers.base import ProviderAdapter
+from unsql.providers.capabilities import (
+    ModelCapabilityRegistry,
+    ModelMetadata,
+    StructuredOutputSuitability,
+)
 from unsql.providers.config import (
     ModelCache,
     ModelCacheEntry,
@@ -74,7 +79,9 @@ __all__ = [
     "MessageRole",
     "ModelCache",
     "ModelCacheEntry",
+    "ModelCapabilityRegistry",
     "ModelInvisibleObjectsFilter",
+    "ModelMetadata",
     "ModelSelection",
     "OpenAICompatibleAdapter",
     "PromptInjectionDelimiter",
@@ -98,6 +105,7 @@ __all__ = [
     "SchemaMinimizer",
     "StreamEvent",
     "StreamEventType",
+    "StructuredOutputSuitability",
     "StructuredOutputValidator",
     "TokenUsage",
     "ToolCall",
