@@ -38,7 +38,9 @@ from unsql.runtime.transactions import (
     project_schema_after_statement,
 )
 from unsql.runtime.verifier import (
+    DerivedResultTracker,
     PostconditionFailure,
+    StaleDerivedResultError,
     VerificationReport,
     verify_postconditions,
 )
@@ -48,6 +50,7 @@ __all__ = [
     "STEP_TRANSITIONS",
     "TURN_TERMINAL_STATES",
     "TURN_TRANSITIONS",
+    "DerivedResultTracker",
     "ExecutionGateway",
     "ExecutionGatewayResponse",
     "GroundingManager",
@@ -66,6 +69,7 @@ __all__ = [
     "SessionOrchestrator",
     "SingleStepPlanProposal",
     "SingleStepPlanner",
+    "StaleDerivedResultError",
     "StepState",
     "StepStateMachine",
     "TransactionCoordinator",

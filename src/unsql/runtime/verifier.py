@@ -70,6 +70,54 @@ class VerificationReport:
     verified_count: int
 
 
+class StaleDerivedResultError(Exception):
+    """Raised when consuming an invalidated derived result after table mutation (D-84)."""
+
+
+class DerivedResultTracker:
+    """Tracks table read dependencies and invalidates prior derived results on mutation."""
+
+    def __init__(self) -> None:
+        self._step_read_tables: dict[str, set[str]] = {}
+        self._step_results: dict[str, Any] = {}
+        self._stale_steps: set[str] = set()
+
+    def record_step_read(self, step_id: str, tables: list[str], result: Any) -> None:
+        """Record read dependencies and result payload for a step."""
+        normalized_tables = {t.lower().strip() for t in tables if t}
+        self._step_read_tables[step_id] = normalized_tables
+        self._step_results[step_id] = result
+
+    def record_step_mutation(self, step_id: str, tables: list[str]) -> set[str]:
+        """Record table mutations and invalidate any prior step results that read from them.
+
+        Returns the set of newly invalidated step_ids.
+        """
+        mutated_tables = {t.lower().strip() for t in tables if t}
+        invalidated_now: set[str] = set()
+
+        for prior_step_id, read_tables in self._step_read_tables.items():
+            if prior_step_id not in self._stale_steps and (read_tables & mutated_tables):
+                self._stale_steps.add(prior_step_id)
+                invalidated_now.add(prior_step_id)
+
+        return invalidated_now
+
+    def is_stale(self, step_id: str) -> bool:
+        """Return True if step_id has been invalidated by a subsequent mutation."""
+        return step_id in self._stale_steps
+
+    def get_valid_result(self, step_id: str) -> Any:
+        """Return cached result if valid; raise StaleDerivedResultError if stale."""
+        if self.is_stale(step_id):
+            msg = (
+                f"Derived result from step '{step_id}' is stale because one or more "
+                f"underlying tables were mutated by a subsequent step."
+            )
+            raise StaleDerivedResultError(msg)
+        return self._step_results.get(step_id)
+
+
 def _build_where_clause(conditions: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Build a deterministic parameterized WHERE clause and parameter dictionary."""
     if not conditions:
