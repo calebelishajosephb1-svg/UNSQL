@@ -6,8 +6,9 @@ Enforces PROMPT.md §8, D-82, INV-06, and INV-07.
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from unsql.domain.contracts import AnalyzedStatement, PolicyDecision, RiskClass
 from unsql.domain.errors import ErrorCode, PolicyError
@@ -61,6 +62,92 @@ class ApprovalRecord:
     expires_at: float
     approved: bool
     typed_token_verified: bool
+
+
+@runtime_checkable
+class ApprovalBrokerProtocol(Protocol):
+    """Protocol for interactive human approval brokers (ROADMAP 3.7, D-82)."""
+
+    def request_approval(self, request: ApprovalRequest) -> ApprovalResponse:
+        """Synchronously request operator approval."""
+        ...
+
+    async def request_approval_async(self, request: ApprovalRequest) -> ApprovalResponse:
+        """Asynchronously request operator approval."""
+        ...
+
+
+class HeadlessDenyApprovalBroker:
+    """Headless approval broker that always defaults to deny (ROADMAP 3.7, INV-06, INV-07).
+
+    When running without an interactive terminal or operator session, any action
+    requiring human approval must fail closed immediately.
+    """
+
+    def request_approval(self, request: ApprovalRequest) -> ApprovalResponse:
+        return ApprovalResponse(
+            approved=False,
+            approval_id=request.approval_id,
+            rejection_reason=(
+                "Headless mode: interactive approval required but no operator session "
+                "available (default deny)"
+            ),
+        )
+
+    async def request_approval_async(self, request: ApprovalRequest) -> ApprovalResponse:
+        return self.request_approval(request)
+
+
+class InjectableApprovalBroker:
+    """Configurable approval broker for testing, scripted execution, and UI callbacks."""
+
+    def __init__(
+        self,
+        *,
+        default_decision: bool = False,
+        responses: dict[str, ApprovalResponse] | None = None,
+        callback: Callable[[ApprovalRequest], ApprovalResponse] | None = None,
+        async_callback: Callable[[ApprovalRequest], Awaitable[ApprovalResponse]] | None = None,
+    ) -> None:
+        self.default_decision = default_decision
+        self.responses = dict(responses) if responses else {}
+        self.callback = callback
+        self.async_callback = async_callback
+        self.recorded_requests: list[ApprovalRequest] = []
+
+    def request_approval(self, request: ApprovalRequest) -> ApprovalResponse:
+        self.recorded_requests.append(request)
+        if request.approval_id in self.responses:
+            return self.responses[request.approval_id]
+        if request.statement_fingerprint in self.responses:
+            return self.responses[request.statement_fingerprint]
+        if self.callback is not None:
+            return self.callback(request)
+        token = request.expected_confirmation_token if self.default_decision else None
+        return ApprovalResponse(
+            approved=self.default_decision,
+            approval_id=request.approval_id,
+            typed_token=token,
+            rejection_reason=None if self.default_decision else "Rejected by default decision",
+        )
+
+    async def request_approval_async(self, request: ApprovalRequest) -> ApprovalResponse:
+        self.recorded_requests.append(request)
+        if request.approval_id in self.responses:
+            return self.responses[request.approval_id]
+        if request.statement_fingerprint in self.responses:
+            return self.responses[request.statement_fingerprint]
+        if self.async_callback is not None:
+            return await self.async_callback(request)
+        if self.callback is not None:
+            return self.callback(request)
+        token = request.expected_confirmation_token if self.default_decision else None
+        return ApprovalResponse(
+            approved=self.default_decision,
+            approval_id=request.approval_id,
+            typed_token=token,
+            rejection_reason=None if self.default_decision else "Rejected by default decision",
+        )
 
 
 @dataclass
@@ -143,8 +230,13 @@ class TrustedSessionManager:
 class ApprovalBroker:
     """Manages approval lifecycles, typed confirmation, and binding validation (D-82)."""
 
-    def __init__(self, trusted_manager: TrustedSessionManager | None = None) -> None:
+    def __init__(
+        self,
+        trusted_manager: TrustedSessionManager | None = None,
+        provider: ApprovalBrokerProtocol | None = None,
+    ) -> None:
         self.trusted_session = trusted_manager or TrustedSessionManager()
+        self.provider: ApprovalBrokerProtocol = provider or HeadlessDenyApprovalBroker()
         self._active_records: dict[str, ApprovalRecord] = {}
 
     @staticmethod
@@ -217,6 +309,26 @@ class ApprovalBroker:
             expires_at=expires_at,
             expected_confirmation_token=expected_token,
         )
+
+    def request_approval(
+        self,
+        request: ApprovalRequest,
+        *,
+        now: float | None = None,
+    ) -> ApprovalRecord:
+        """Synchronously request approval from provider and record result."""
+        response = self.provider.request_approval(request)
+        return self.submit_response(request, response, now=now)
+
+    async def request_approval_async(
+        self,
+        request: ApprovalRequest,
+        *,
+        now: float | None = None,
+    ) -> ApprovalRecord:
+        """Asynchronously request approval from provider and record result."""
+        response = await self.provider.request_approval_async(request)
+        return self.submit_response(request, response, now=now)
 
     def submit_response(
         self,

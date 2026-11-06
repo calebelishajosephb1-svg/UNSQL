@@ -49,11 +49,7 @@ def _get_ast(statement: ParsedStatement | str) -> Expr:
 
 
 def _get_cte_names(ast: Expr) -> set[str]:
-    return {
-        cte.alias_or_name.strip().lower()
-        for cte in ast.find_all(exp.CTE)
-        if cte.alias_or_name
-    }
+    return {cte.alias_or_name.strip().lower() for cte in ast.find_all(exp.CTE) if cte.alias_or_name}
 
 
 def _extract_resources(statement: AnalyzedStatement | ParsedStatement | str) -> list[str]:

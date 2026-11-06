@@ -5,8 +5,11 @@ Tests PROMPT.md §8, D-82, INV-06, INV-07, and INV-15.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
+from tests.samples import sample
 from unsql.domain.contracts import (
     SchemaSnapshot,
     TableColumn,
@@ -16,7 +19,15 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import ErrorCode, PolicyError
 from unsql.domain.ids import ConnectionID
-from unsql.policy.broker import ApprovalBroker, ApprovalResponse, TrustedSessionManager
+from unsql.policy.broker import (
+    ApprovalBroker,
+    ApprovalBrokerProtocol,
+    ApprovalRequest,
+    ApprovalResponse,
+    HeadlessDenyApprovalBroker,
+    InjectableApprovalBroker,
+    TrustedSessionManager,
+)
 from unsql.policy.evaluator import evaluate_policy
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement
@@ -29,7 +40,7 @@ def _mock_snapshot() -> SchemaSnapshot:
             name="id", data_type="INTEGER", nullable=False, default_value=None, sensitive=False
         ),
         TableColumn(
-            name="secret_key", data_type="TEXT", nullable=True, default_value=None, sensitive=True
+            name="password", data_type="TEXT", nullable=True, default_value=None, sensitive=True
         ),
     ]
     tbl = TableMetadata(
@@ -59,7 +70,7 @@ class TestApprovalBrokerLifecycle:
         snap = _mock_snapshot()
         stmt = parse_statement("UPDATE users SET secret_key = :secret_key WHERE id = :id;")
         analyzed = analyze_statement(
-            stmt, parameters={"secret_key": "topsecret", "id": 1}, schema_snapshot=snap
+            stmt, parameters={"password": sample("password", 32), "id": 1}, schema_snapshot=snap
         )
         decision = evaluate_policy(analyzed)
         broker = ApprovalBroker()
@@ -71,7 +82,7 @@ class TestApprovalBrokerLifecycle:
             connection_id=snap.connection_id,
             schema_fingerprint=snap.schema_fingerprint,
             raw_sql=stmt.raw_sql,
-            parameters={"secret_key": "topsecret", "id": 1},
+            parameters={"password": sample("password", 32), "id": 1},
             purpose="Update key",
             now=t0,
         )
@@ -81,7 +92,7 @@ class TestApprovalBrokerLifecycle:
         assert req.expected_confirmation_token is None
 
         # Mask sensitive parameter test (INV-15)
-        assert req.masked_parameters["secret_key"] == "******"  # noqa: S105
+        assert req.masked_parameters["password"] == "******"  # noqa: S105
         assert req.masked_parameters["id"] == 1
 
         # Submit approve response
@@ -288,3 +299,130 @@ class TestTrustedSessionLifecyle:
             mgr.grant(fp, risk_class="privileged")
 
         assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
+
+
+class TestApprovalBrokerProvidersAndAsync:
+    """Verify headless default deny, injectable providers, and async conformance (ROADMAP 3.7)."""
+
+    @pytest.mark.invariant("INV-07", "positive")
+    def test_headless_deny_broker_protocol_and_behavior(self) -> None:
+        broker = HeadlessDenyApprovalBroker()
+        assert isinstance(broker, ApprovalBrokerProtocol)
+
+        snap = _mock_snapshot()
+        stmt = parse_statement("UPDATE users SET secret_key = :k WHERE id = :id;")
+        analyzed = analyze_statement(stmt, parameters={"k": "v", "id": 1}, schema_snapshot=snap)
+        decision = evaluate_policy(analyzed)
+        manager = ApprovalBroker(provider=broker)
+
+        req = manager.create_request(
+            analyzed,
+            decision,
+            connection_id=snap.connection_id,
+            schema_fingerprint=snap.schema_fingerprint,
+            raw_sql=stmt.raw_sql,
+        )
+
+        # Synchronous request through manager delegates to HeadlessDenyApprovalBroker
+        rec = manager.request_approval(req)
+        assert rec.approved is False
+        assert rec.typed_token_verified is False
+
+        # Attempting to verify unapproved record fails closed
+        assert not manager.verify_approval(
+            rec.approval_id,
+            action_fingerprint=analyzed.action_fingerprint,
+            connection_id=snap.connection_id,
+            schema_fingerprint=snap.schema_fingerprint,
+        )
+
+    @pytest.mark.invariant("INV-07", "positive")
+    def test_headless_deny_broker_async(self) -> None:
+        async def _run() -> None:
+            broker = HeadlessDenyApprovalBroker()
+            snap = _mock_snapshot()
+            stmt = parse_statement("DROP TABLE users;")
+            analyzed = analyze_statement(stmt)
+            decision = evaluate_policy(analyzed)
+            manager = ApprovalBroker(provider=broker)
+
+            req = manager.create_request(
+                analyzed,
+                decision,
+                connection_id=snap.connection_id,
+                schema_fingerprint=snap.schema_fingerprint,
+                raw_sql=stmt.raw_sql,
+            )
+
+            rec = await manager.request_approval_async(req)
+            assert rec.approved is False
+
+        asyncio.run(_run())
+
+    @pytest.mark.invariant("INV-07", "positive")
+    def test_injectable_broker_scripted_and_callbacks(self) -> None:
+        snap = _mock_snapshot()
+        stmt = parse_statement("UPDATE users SET secret_key = :k WHERE id = :id;")
+        analyzed = analyze_statement(stmt, parameters={"k": "v", "id": 1}, schema_snapshot=snap)
+        decision = evaluate_policy(analyzed)
+
+        # 1. Default decision True
+        injectable = InjectableApprovalBroker(default_decision=True)
+        assert isinstance(injectable, ApprovalBrokerProtocol)
+        manager = ApprovalBroker(provider=injectable)
+        req = manager.create_request(
+            analyzed,
+            decision,
+            connection_id=snap.connection_id,
+            schema_fingerprint=snap.schema_fingerprint,
+            raw_sql=stmt.raw_sql,
+        )
+        rec = manager.request_approval(req)
+        assert rec.approved is True
+        assert manager.verify_approval(
+            rec.approval_id,
+            action_fingerprint=analyzed.action_fingerprint,
+            connection_id=snap.connection_id,
+            schema_fingerprint=snap.schema_fingerprint,
+        )
+
+        # 2. Custom sync callback
+        def custom_cb(r: ApprovalRequest) -> ApprovalResponse:
+            assert r.approval_id == req.approval_id
+            return ApprovalResponse(approved=True, approval_id=r.approval_id)
+
+        injectable_cb = InjectableApprovalBroker(callback=custom_cb)
+        manager_cb = ApprovalBroker(provider=injectable_cb)
+        rec_cb = manager_cb.request_approval(req)
+        assert rec_cb.approved is True
+
+    @pytest.mark.invariant("INV-07", "positive")
+    def test_injectable_broker_async_callback(self) -> None:
+        async def _run() -> None:
+            snap = _mock_snapshot()
+            stmt = parse_statement("DROP TABLE users;")
+            analyzed = analyze_statement(stmt)
+            decision = evaluate_policy(analyzed)
+
+            async def async_cb(r: ApprovalRequest) -> ApprovalResponse:
+                return ApprovalResponse(
+                    approved=True,
+                    approval_id=r.approval_id,
+                    typed_token="users",  # noqa: S106
+                )
+
+            injectable = InjectableApprovalBroker(async_callback=async_cb)
+            manager = ApprovalBroker(provider=injectable)
+            req = manager.create_request(
+                analyzed,
+                decision,
+                connection_id=snap.connection_id,
+                schema_fingerprint=snap.schema_fingerprint,
+                raw_sql=stmt.raw_sql,
+            )
+
+            rec = await manager.request_approval_async(req)
+            assert rec.approved is True
+            assert rec.typed_token_verified is True
+
+        asyncio.run(_run())

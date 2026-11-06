@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from unsql.policy.broker import (
     ApprovalBroker,
+    ApprovalBrokerProtocol,
     ApprovalRecord,
     ApprovalRequest,
     ApprovalResponse,
+    HeadlessDenyApprovalBroker,
+    InjectableApprovalBroker,
     TrustedSessionManager,
 )
 from unsql.policy.classifier import RiskAssessment, classify_statement_risk
@@ -15,11 +18,14 @@ from unsql.policy.modes import ExecutionMode, evaluate_mode_policy
 
 __all__ = [
     "ApprovalBroker",
+    "ApprovalBrokerProtocol",
     "ApprovalRecord",
     "ApprovalRequest",
     "ApprovalResponse",
     "EvaluationContext",
     "ExecutionMode",
+    "HeadlessDenyApprovalBroker",
+    "InjectableApprovalBroker",
     "PolicyRule",
     "RiskAssessment",
     "TrustedSessionManager",

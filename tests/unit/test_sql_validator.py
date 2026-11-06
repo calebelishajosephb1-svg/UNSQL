@@ -163,12 +163,8 @@ class TestSchemaDriftChecking:
 
     @pytest.mark.invariant("INV-05", "negative")
     def test_drift_detected_when_target_table_modified(self) -> None:
-        snap_v1 = _make_snapshot(
-            schema_fp="a" * 64, users_fp="1" * 64, accounts_fp="3" * 64
-        )
-        snap_v2 = _make_snapshot(
-            schema_fp="b" * 64, users_fp="2" * 64, accounts_fp="3" * 64
-        )
+        snap_v1 = _make_snapshot(schema_fp="a" * 64, users_fp="1" * 64, accounts_fp="3" * 64)
+        snap_v2 = _make_snapshot(schema_fp="b" * 64, users_fp="2" * 64, accounts_fp="3" * 64)
 
         # Statement touches users table only
         drift = check_schema_drift(

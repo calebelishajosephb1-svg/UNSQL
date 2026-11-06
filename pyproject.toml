@@ -120,7 +120,8 @@ ignore = []
 ]
 
 [tool.mypy]
-files = ["scripts", "tests"]
+mypy_path = "src"
+files = ["src", "scripts", "tests"]
 python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
