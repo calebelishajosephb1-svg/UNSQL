@@ -26,6 +26,11 @@ class ErrorCode(StrEnum):
     VALIDATION_EMPTY_STATEMENT = "ERR_VALIDATION_EMPTY_STATEMENT"
     VALIDATION_MULTI_STATEMENT = "ERR_VALIDATION_MULTI_STATEMENT"
 
+    # Configuration errors
+    CONFIG_INVALID = "ERR_CONFIG_INVALID"
+    CONFIG_PLAINTEXT_SECRET = "ERR_CONFIG_PLAINTEXT_SECRET"  # noqa: S105
+    CONFIG_MIGRATION_FAILED = "ERR_CONFIG_MIGRATION_FAILED"
+
     # Analysis errors
     ANALYSIS_UNPARSEABLE = "ERR_ANALYSIS_UNPARSEABLE"
     ANALYSIS_UNSUPPORTED_CONSTRUCT = "ERR_ANALYSIS_UNSUPPORTED_CONSTRUCT"
@@ -103,6 +108,19 @@ class ValidationError(UnsqlError):
         self,
         message: str,
         error_code: ErrorCode = ErrorCode.VALIDATION_SCHEMA_INVALID,
+        details: dict[str, Any] | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message, error_code, details, retryable)
+
+
+class ConfigurationError(UnsqlError):
+    """Configuration loading, validation, secret reference, or migration failure (D-33, D-69)."""
+
+    def __init__(
+        self,
+        message: str,
+        error_code: ErrorCode = ErrorCode.CONFIG_INVALID,
         details: dict[str, Any] | None = None,
         retryable: bool = False,
     ) -> None:

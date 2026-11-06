@@ -32,6 +32,7 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import (
     AnalysisError,
+    ConfigurationError,
     EngineError,
     ErrorCode,
     InternalError,
@@ -75,6 +76,7 @@ __all__ = [
     "AnalyzedStatement",
     "ApprovalID",
     "AuditEvent",
+    "ConfigurationError",
     "ConnectionContext",
     "ConnectionID",
     "ContractModel",
