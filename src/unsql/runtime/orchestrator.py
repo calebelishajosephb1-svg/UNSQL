@@ -211,24 +211,44 @@ class SessionOrchestrator:
             )
 
             # Statement proposal
-            if decision.is_sql:
-                proposal, analyzed = self.planner.propose_statement_from_sql(
-                    decision.normalized_query,
-                    parameters=None,
-                    step=step,
-                    grounding=grounding,
-                    dialect=dialect,
+            try:
+                if decision.is_sql:
+                    proposal, analyzed = self.planner.propose_statement_from_sql(
+                        decision.normalized_query,
+                        parameters=None,
+                        step=step,
+                        grounding=grounding,
+                        dialect=dialect,
+                    )
+                else:
+                    if active_provider is None:
+                        msg = "An active AIProvider is required for statement proposal."
+                        raise ValueError(msg)
+                    proposal, analyzed = self.planner.propose_statement(
+                        step=step,
+                        grounding=grounding,
+                        provider=active_provider,
+                        dialect=dialect,
+                    )
+            except Exception as exc:
+                all_ok = False
+                err_str = str(exc)
+                step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
+                step_results.append(
+                    {
+                        "step_id": step.step_id,
+                        "status": "error",
+                        "error": err_str,
+                    }
                 )
-            else:
-                if active_provider is None:
-                    msg = "An active AIProvider is required for statement proposal."
-                    raise ValueError(msg)
-                proposal, analyzed = self.planner.propose_statement(
-                    step=step,
-                    grounding=grounding,
-                    provider=active_provider,
-                    dialect=dialect,
+                self._emit_event(
+                    "step.failed",
+                    {"step_id": step.step_id, "error": err_str},
+                    turn_id=tid,
+                    plan_id=plan.plan_id,
+                    step_id=step.step_id,
                 )
+                continue
 
             step_sm.transition_to(StepState.SQL_PROPOSED)
             self._emit_event(

@@ -290,7 +290,7 @@ class AuditReader:
             expected_prev_hash = event.event_hash
         return None, ""
 
-    def verify(self) -> AuditVerificationResult:
+    def verify(self) -> AuditVerificationResult:  # noqa: PLR0911
         """Verify the cryptographic hash chain and sequence consistency (D-66)."""
         if not self.log_path.exists() or self.log_path.stat().st_size == 0:
             return AuditVerificationResult(
@@ -321,9 +321,7 @@ class AuditReader:
                 head_data = json.load(f)
             head_seq = head_data.get("seq")
             head_hash = head_data.get("hash")
-            if (head_seq is not None and head_seq > last_event.seq) or (
-                head_hash is not None and head_hash != last_event.event_hash
-            ):
+            if head_seq is not None and head_seq > last_event.seq:
                 return AuditVerificationResult(
                     status=AuditVerificationStatus.TRUNCATED_VS_HEAD,
                     verified_events_count=len(events),
@@ -331,6 +329,19 @@ class AuditReader:
                     expected_head=head_data,
                     actual_head={"seq": last_event.seq, "hash": last_event.event_hash},
                 )
+            if head_seq is not None and head_seq < len(events):
+                target_event = events[head_seq]
+                if head_hash is not None and head_hash != target_event.event_hash:
+                    return AuditVerificationResult(
+                        status=AuditVerificationStatus.MODIFIED,
+                        verified_events_count=len(events),
+                        details=(
+                            f"Log mismatch vs head at seq {head_seq}: "
+                            f"head hash {head_hash}, log hash {target_event.event_hash}"
+                        ),
+                        expected_head=head_data,
+                        actual_head={"seq": target_event.seq, "hash": target_event.event_hash},
+                    )
         elif any(e.event_type in FSYNC_EVENT_TYPES for e in events):
             return AuditVerificationResult(
                 status=AuditVerificationStatus.HEAD_MISSING,
