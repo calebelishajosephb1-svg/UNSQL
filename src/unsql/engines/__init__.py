@@ -11,6 +11,11 @@ from unsql.engines.capabilities import (
     EngineCapabilities,
     ParameterStyle,
 )
+from unsql.engines.drift import (
+    ResourceDrift,
+    SchemaDriftReport,
+    detect_schema_drift,
+)
 from unsql.engines.execution import (
     DEFAULT_LIMITS,
     DEFAULT_MAX_CELL_BYTES,
@@ -41,7 +46,10 @@ __all__ = [
     "EngineHealth",
     "ExecutionLimits",
     "ParameterStyle",
+    "ResourceDrift",
+    "SchemaDriftReport",
     "SqliteEngineAdapter",
+    "detect_schema_drift",
     "format_cell_value",
     "format_execution_rows",
     "generate_connection_guidance",
