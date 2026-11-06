@@ -46,8 +46,9 @@ ALLOWED_KEYS = frozenset(
 # Common credential patterns (D-161)
 _CREDENTIAL_PATTERNS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),  # AWS access key
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),  # OpenAI/common API key
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),  # OpenAI/Anthropic/OpenRouter API key
     re.compile(r"\bnvapi-[A-Za-z0-9_-]{20,}\b"),  # NVIDIA API key
+    re.compile(r"\bAIza[0-9A-Za-z-_]{35}\b"),  # Google / Gemini API key
     re.compile(r"\bghp_[A-Za-z0-9]{36}\b"),  # GitHub PAT
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),  # GitHub Fine-grained PAT
     re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*\b", re.IGNORECASE),  # Bearer token
@@ -105,14 +106,17 @@ class Redactor:
 
         # Check if key is explicitly in the allowlist (D-161)
         if key_lower in ALLOWED_KEYS:
-            # If the value is credential-shaped, it MUST still be redacted!
-            return bool(isinstance(value, str) and is_credential_shaped(value))
+            # If credential-shaped or containing a DSN password, it MUST still be redacted!
+            return bool(
+                isinstance(value, str)
+                and (is_credential_shaped(value) or bool(_DSN_PASSWORD_PATTERN.search(value)))
+            )
 
         # Substring pattern check
         return any(pat in key_lower for pat in SENSITIVE_KEY_PATTERNS)
 
     def scrub_string(self, text: str) -> str:
-        """Scrub exact secrets and DSN passwords from text."""
+        """Scrub exact secrets, credential patterns, and DSN passwords from text."""
         result = text
         # Mask DSN userinfo passwords
         result = _DSN_PASSWORD_PATTERN.sub(r"\1:[REDACTED]@\3", result)
@@ -121,6 +125,10 @@ class Redactor:
         for secret in sorted(self._exact_secrets, key=len, reverse=True):
             if secret in result:
                 result = result.replace(secret, REDACTED)
+
+        # Scrub known credential patterns (D-161)
+        for pattern in _CREDENTIAL_PATTERNS:
+            result = pattern.sub(REDACTED, result)
 
         return result
 
@@ -151,13 +159,14 @@ class Redactor:
         return redacted_dict
 
     def _redact_str(self, data: str, path: str) -> str:
-        if is_credential_shaped(data):
-            self.redactions.append(path)
-            return REDACTED
         scrubbed = self.scrub_string(data)
         if scrubbed != data:
             self.redactions.append(path)
-        return scrubbed
+            return scrubbed
+        if is_credential_shaped(data):
+            self.redactions.append(path)
+            return REDACTED
+        return data
 
     def _redact_recursive(
         self,
