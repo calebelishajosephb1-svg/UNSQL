@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
+from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
 from unsql.runtime.router import IntentRouter, RequestKind, RoutingDecision
 from unsql.runtime.state_machine import (
     STEP_TERMINAL_STATES,
@@ -29,6 +30,8 @@ __all__ = [
     "TURN_TRANSITIONS",
     "ExecutionGateway",
     "ExecutionGatewayResponse",
+    "GroundingManager",
+    "GroundingSnapshot",
     "IllegalStateTransitionError",
     "IntentRouter",
     "PostconditionFailure",
