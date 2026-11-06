@@ -26,6 +26,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Ensure src is in sys.path for direct script invocation (D-161)
+_src_dir = str(Path(__file__).resolve().parent.parent / "src")
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
+
+from unsql.domain.redaction import REDACTED, Redactor, is_credential_shaped  # noqa: E402
+
 MAX_TITLE = 120
 MAX_MESSAGE = 400
 TIMEOUT_SECONDS = 20
@@ -209,8 +216,36 @@ def _log(  # noqa: PLR0913, PLR0917 - flat logging signature, clearer than a wra
 
 
 def notify(title: str, message: str, level: str = "info") -> dict[str, object]:
-    clean_title = clean(title, MAX_TITLE)
-    clean_message = clean(message, MAX_MESSAGE)
+    """Scrub and dispatch a desktop notification, refusing credential-shaped content (D-161)."""
+    # Hardening against credential leakage (D-161)
+    if is_credential_shaped(title) or is_credential_shaped(message):
+        detail = "Notification refused: title or message contains credential-shaped text (D-161)"
+        _log(REDACTED, REDACTED, level, "refused", False, detail)
+        return {
+            "method": "refused",
+            "ok": False,
+            "detail": detail,
+            "title": REDACTED,
+            "level": level,
+        }
+
+    redactor = Redactor()
+    scrubbed_title = redactor.scrub_string(title)
+    scrubbed_message = redactor.scrub_string(message)
+
+    if is_credential_shaped(scrubbed_title) or is_credential_shaped(scrubbed_message):
+        detail = "Notification refused: scrubbed text still contains credential-shaped text (D-161)"
+        _log(REDACTED, REDACTED, level, "refused", False, detail)
+        return {
+            "method": "refused",
+            "ok": False,
+            "detail": detail,
+            "title": REDACTED,
+            "level": level,
+        }
+
+    clean_title = clean(scrubbed_title, MAX_TITLE)
+    clean_message = clean(scrubbed_message, MAX_MESSAGE)
     method, ok, detail = _try_os_notifier(clean_title, clean_message)
     if not ok:
         method = _fallback(clean_title, clean_message)

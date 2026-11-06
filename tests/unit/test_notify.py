@@ -1,4 +1,4 @@
-"""Unit tests for scripts/notify.py (D-52, D-149)."""
+"""Unit tests for scripts/notify.py (D-52, D-149, D-161)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import scripts.notify as notify_mod
+from tests.samples import sample
 
 
 def test_clean_strips_control_characters_and_truncates() -> None:
@@ -111,3 +112,78 @@ def test_main_cli_strict_fails_on_fallback(mock_notify: MagicMock) -> None:
             ["--title", "Strict Title", "--message", "Msg", "--level", "error", "--strict"]
         )
     assert code == 1
+
+
+# --- D-161 Hardening Tests ---
+
+
+@patch("scripts.notify._try_os_notifier")
+def test_notify_refuses_credential_shaped_title(mock_try_os: MagicMock) -> None:
+    """notify() must refuse a credential-shaped title without calling OS (D-161)."""
+    res = notify_mod.notify(f'Key: {sample("aws", 0)}', "Normal message")
+    assert res["method"] == "refused"
+    assert res["ok"] is False
+    assert "refused" in str(res["detail"])
+    mock_try_os.assert_not_called()
+
+
+@patch("scripts.notify._try_os_notifier")
+def test_notify_refuses_credential_shaped_message(mock_try_os: MagicMock) -> None:
+    """notify() must refuse a credential-shaped message without calling OS (D-161)."""
+    res = notify_mod.notify("Normal Title", f'Token: {sample("openai", 0)}')
+    assert res["method"] == "refused"
+    assert res["ok"] is False
+    assert "refused" in str(res["detail"])
+    mock_try_os.assert_not_called()
+
+
+@patch("scripts.notify._try_os_notifier")
+def test_notify_scrubs_dsn_password(mock_try_os: MagicMock) -> None:
+    """notify() scrubs DSN passwords before calling the OS (D-161)."""
+    mock_try_os.return_value = ("windows-toast", True, "")
+    res = notify_mod.notify(
+        "DB connected",
+        f'Connected to postgres://user:{sample("punctuation", 4)}@localhost/mydb',
+    )
+    assert res["ok"] is True
+    # Verify the OS notifier received the scrubbed string
+    call_args = mock_try_os.call_args[0]
+    called_message = call_args[1]
+    assert sample("punctuation", 4) not in called_message
+    assert "[REDACTED]" in called_message
+
+
+@patch("scripts.notify._try_os_notifier")
+def test_negative_control_naive_notify_leaks_credential(mock_try_os: MagicMock) -> None:
+    """Negative control: without D-161 refusal, a credential-shaped message reaches the OS."""
+
+    def naive_notify(title: str, message: str) -> dict[str, object]:
+        # Naive implementation without D-161 check
+        clean_title = notify_mod.clean(title, notify_mod.MAX_TITLE)
+        clean_message = notify_mod.clean(message, notify_mod.MAX_MESSAGE)
+        method, ok, detail = mock_try_os(clean_title, clean_message)
+        return {"method": method, "ok": ok, "detail": detail}
+
+    mock_try_os.return_value = ("windows-toast", True, "")
+    # Naive notify passes the AWS key straight to the OS
+    naive_res = naive_notify("Title", f'Key: {sample("aws", 0)}')
+    assert naive_res["ok"] is True
+    called_msg = mock_try_os.call_args[0][1]
+    assert sample("aws", 0) in called_msg, "Naive implementation leaked the credential"
+
+    mock_try_os.reset_mock()
+
+    # In contrast, real notify() refuses it immediately
+    real_res = notify_mod.notify("Title", f'Key: {sample("aws", 0)}')
+    assert real_res["method"] == "refused"
+    mock_try_os.assert_not_called()
+
+
+@pytest.mark.parametrize("fake_platform", ["win32", "darwin", "linux"])
+def test_notify_refusal_across_all_platforms(fake_platform: str) -> None:
+    """notify() never invokes any platform subprocess when text is credential-shaped."""
+    with patch("sys.platform", fake_platform), patch("subprocess.run") as mock_sub:
+        res = notify_mod.notify("Alert", sample("nvidia", 1))
+        assert res["method"] == "refused"
+        assert res["ok"] is False
+        mock_sub.assert_not_called()

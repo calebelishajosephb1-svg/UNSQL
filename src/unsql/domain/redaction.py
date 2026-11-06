@@ -45,19 +45,21 @@ ALLOWED_KEYS = frozenset(
 
 # Common credential patterns (D-161)
 _CREDENTIAL_PATTERNS = [
-    re.compile(r"^AKIA[0-9A-Z]{16}$"),  # AWS access key
-    re.compile(r"^sk-[A-Za-z0-9_-]{20,}$"),  # OpenAI/common API key
-    re.compile(r"^nvapi-[A-Za-z0-9_-]{20,}$"),  # NVIDIA API key
-    re.compile(r"^ghp_[A-Za-z0-9]{36}$"),  # GitHub PAT
-    re.compile(r"^github_pat_[A-Za-z0-9_]{40,}$"),  # GitHub Fine-grained PAT
-    re.compile(r"^Bearer\s+[A-Za-z0-9\-._~+/]+=*$", re.IGNORECASE),  # Bearer token
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),  # AWS access key
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),  # OpenAI/common API key
+    re.compile(r"\bnvapi-[A-Za-z0-9_-]{20,}\b"),  # NVIDIA API key
+    re.compile(r"\bghp_[A-Za-z0-9]{36}\b"),  # GitHub PAT
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),  # GitHub Fine-grained PAT
+    re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*\b", re.IGNORECASE),  # Bearer token
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),  # Private keys
-    re.compile(r"^[0-9a-fA-F]{32,}$"),  # 32+ char hex hashes/tokens
-    re.compile(r"^[A-Za-z0-9+/]{32,}={0,2}$"),  # 32+ char base64 secrets
+    re.compile(r"\b[0-9a-fA-F]{32,}\b"),  # 32+ char hex hashes/tokens
+    re.compile(r"\b[A-Za-z0-9+/]{32,}={0,2}\b"),  # 32+ char base64 secrets
 ]
 
-# URI userinfo pattern: protocol://user:pass@host
-_DSN_PASSWORD_PATTERN = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s@]+):([^@\s]+)@([^\s/]+)")
+# URI userinfo pattern: protocol://user:pass@host (allows special characters like @ in passwords)
+_DSN_PASSWORD_PATTERN = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@]+):([^/\s]+)@([a-zA-Z0-9_.-]+(?::\d+)?)"
+)
 
 
 def is_credential_shaped(value: str) -> bool:
@@ -149,9 +151,7 @@ class Redactor:
         return redacted_dict
 
     def _redact_str(self, data: str, path: str) -> str:
-        if is_credential_shaped(data) and (
-            data.startswith("sk-") or data.startswith("nvapi-") or data.startswith("AKIA")
-        ):
+        if is_credential_shaped(data):
             self.redactions.append(path)
             return REDACTED
         scrubbed = self.scrub_string(data)
