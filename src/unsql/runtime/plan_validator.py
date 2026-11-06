@@ -1,0 +1,77 @@
+"""Deterministic static validation of execution plans and atomicity gate (D-91, INV-04, INV-05).
+
+Enforces:
+- Atomicity rules (D-91): all_or_nothing rejected if any step consumes prior results
+  or engine lacks transactional DDL.
+- Target verification against live grounding or earlier created tables (INV-05).
+- Fail-closed rejection of hallucinated targets and unsafe identifiers (INV-04).
+- Plan completeness, dependency integrity, and size limits.
+"""
+
+from __future__ import annotations
+
+import re
+
+from unsql.domain.contracts import Plan
+from unsql.runtime.dag import PlanDAG, PlanValidationError
+from unsql.runtime.grounding import GroundingSnapshot
+
+_IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+MAX_IDENTIFIER_LENGTH: int = 64
+
+
+class PlanValidator:
+    """Validates multi-step execution plans against live grounding and safety rules."""
+
+    def __init__(self, max_steps: int = 50) -> None:
+        self.max_steps = max_steps
+
+    def validate(self, plan: Plan, grounding: GroundingSnapshot) -> None:
+        """Validate plan DAG, atomicity compatibility, identifier safety, and target grounding."""
+        # 1. Validate DAG completeness, bounds, and acyclicity
+        dag = PlanDAG(plan)
+        dag.validate_completeness(max_steps=self.max_steps)
+
+        # 2. Atomicity Gate (D-91)
+        if plan.atomicity == "all_or_nothing":
+            for step in plan.steps:
+                if step.consumes_prior_results:
+                    msg = (
+                        f"Plan step '{step.step_id}' consumes prior results; "
+                        "all_or_nothing execution requires fully prepared inputs. Use 'per_step'."
+                    )
+                    raise PlanValidationError(msg)
+
+            has_ddl = any(
+                s.category in {"structural", "destructive_structural"} for s in plan.steps
+            )
+            if has_ddl and not grounding.capabilities.ddl_transactions:
+                msg = (
+                    "Plan contains DDL steps but engine lacks transactional DDL capability; "
+                    "cannot guarantee all_or_nothing atomicity. Use 'per_step'."
+                )
+                raise PlanValidationError(msg)
+
+        # 3. Target verification & topological visibility (INV-04, INV-05)
+        available_tables: set[str] = {t.name for t in grounding.schema_snapshot.tables}
+        available_tables.update(v.name for v in grounding.schema_snapshot.views)
+
+        for step in dag.topological_order():
+            for target in step.targets:
+                # Check identifier safety
+                if (
+                    not _IDENTIFIER_PATTERN.match(target.name)
+                    or len(target.name) > MAX_IDENTIFIER_LENGTH
+                ):
+                    msg = f"Unsafe identifier '{target.name}' in plan step '{step.step_id}'"
+                    raise PlanValidationError(msg)
+
+                # If this step creates the target, make it visible to subsequent dependent steps
+                if step.category == "structural":
+                    available_tables.add(target.name)
+                elif target.name not in available_tables:
+                    msg = (
+                        f"Plan target '{target.name}' of step '{step.step_id}' "
+                        f"not found in grounded schema"
+                    )
+                    raise PlanValidationError(msg)

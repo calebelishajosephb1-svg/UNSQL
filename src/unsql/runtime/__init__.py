@@ -13,6 +13,7 @@ from unsql.runtime.dag import (
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
 from unsql.runtime.orchestrator import SessionOrchestrator
+from unsql.runtime.plan_validator import PlanValidator
 from unsql.runtime.planner import (
     RawStatementProposalPayload,
     SingleStepPlanner,
@@ -51,6 +52,7 @@ __all__ = [
     "PlanCycleError",
     "PlanDAG",
     "PlanValidationError",
+    "PlanValidator",
     "PostconditionFailure",
     "RawStatementProposalPayload",
     "RequestKind",
