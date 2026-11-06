@@ -340,6 +340,19 @@ class ApprovalBroker:
         """Process an explicit approval response, deterministically verifying typed tokens."""
         current_time = now if now is not None else time.time()
 
+        if response.approval_id != request.approval_id:
+            raise PolicyError(
+                message=(
+                    f"Approval response ID '{response.approval_id}' does not match "
+                    f"request ID '{request.approval_id}'"
+                ),
+                error_code=ErrorCode.POLICY_FINGERPRINT_MISMATCH,
+                details={
+                    "expected_approval_id": request.approval_id,
+                    "provided_approval_id": response.approval_id,
+                },
+            )
+
         if current_time > request.expires_at:
             raise PolicyError(
                 message=f"Approval request '{request.approval_id}' has expired",
