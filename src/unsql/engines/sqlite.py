@@ -21,6 +21,7 @@ from unsql.domain.contracts import (
 from unsql.domain.errors import EngineError, ErrorCode
 from unsql.engines.base import EngineAdapter, EngineHealth
 from unsql.engines.capabilities import SQLITE_CAPABILITIES
+from unsql.engines.execution import ExecutionLimits, format_execution_rows
 from unsql.engines.introspection import introspect_sqlite
 
 _IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
@@ -293,6 +294,7 @@ class SqliteEngineAdapter(EngineAdapter):
         read_only: bool = False,
         timeout_ms: int | None = None,
         raise_on_error: bool = False,
+        limits: ExecutionLimits | None = None,
     ) -> ExecutionResult:
         """Execute a parameterized SQL statement with bounds and outcome tracking."""
         if self._conn is None:
@@ -331,8 +333,9 @@ class SqliteEngineAdapter(EngineAdapter):
 
             if cursor.description:
                 raw_rows = cursor.fetchall()
-                for r in raw_rows:
-                    rows_data.append({col: r[col] for col in columns})
+                rows_data, truncated, _withheld = format_execution_rows(
+                    columns, raw_rows, limits=limits
+                )
                 rows_affected = 0
             else:
                 rows_affected = max(cursor.rowcount, 0)

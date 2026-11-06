@@ -11,10 +11,25 @@ from unsql.engines.capabilities import (
     EngineCapabilities,
     ParameterStyle,
 )
+from unsql.engines.execution import (
+    DEFAULT_LIMITS,
+    DEFAULT_MAX_CELL_BYTES,
+    DEFAULT_MAX_ROWS,
+    HARD_MAX_CELL_BYTES,
+    HARD_MAX_ROWS,
+    ExecutionLimits,
+    format_cell_value,
+    format_execution_rows,
+)
 from unsql.engines.introspection import introspect_sqlite
 from unsql.engines.sqlite import SqliteEngineAdapter
 
 __all__ = [
+    "DEFAULT_LIMITS",
+    "DEFAULT_MAX_CELL_BYTES",
+    "DEFAULT_MAX_ROWS",
+    "HARD_MAX_CELL_BYTES",
+    "HARD_MAX_ROWS",
     "MYSQL_CAPABILITIES",
     "ORACLE_CAPABILITIES",
     "POSTGRES_CAPABILITIES",
@@ -22,7 +37,10 @@ __all__ = [
     "EngineAdapter",
     "EngineCapabilities",
     "EngineHealth",
+    "ExecutionLimits",
     "ParameterStyle",
     "SqliteEngineAdapter",
+    "format_cell_value",
+    "format_execution_rows",
     "introspect_sqlite",
 ]

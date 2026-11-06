@@ -14,6 +14,7 @@ from typing import Any, Self
 from unsql.domain.contracts import ConnectionContext, ExecutionResult, SchemaSnapshot
 from unsql.domain.errors import EngineError
 from unsql.engines.capabilities import EngineCapabilities
+from unsql.engines.execution import ExecutionLimits
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ class EngineAdapter(ABC):
         read_only: bool = False,
         timeout_ms: int | None = None,
         raise_on_error: bool = False,
+        limits: ExecutionLimits | None = None,
     ) -> ExecutionResult:
         """Execute a single parameterized SQL unit with duration, bounds, and outcome tracking."""
 
