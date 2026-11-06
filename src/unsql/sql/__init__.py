@@ -15,15 +15,27 @@ from unsql.sql.parser import (
     split_statements,
     validate_statement_parameters,
 )
+from unsql.sql.validator import (
+    SchemaDriftValidation,
+    SchemaValidationResult,
+    check_schema_drift,
+    ensure_valid_for_execution,
+    validate_schema_references,
+)
 
 __all__ = [
     "AnalyzedStatement",
     "ParsedStatement",
+    "SchemaDriftValidation",
+    "SchemaValidationResult",
     "StatementKind",
     "analyze_statement",
+    "check_schema_drift",
     "compute_action_fingerprint",
     "compute_parameter_digest",
+    "ensure_valid_for_execution",
     "parse_statement",
     "split_statements",
+    "validate_schema_references",
     "validate_statement_parameters",
 ]
