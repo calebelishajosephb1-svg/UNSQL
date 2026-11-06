@@ -37,6 +37,7 @@ from unsql.domain.errors import (
     InternalError,
     PolicyError,
     ProviderError,
+    RedactorRequired,
     UnsqlError,
     ValidationError,
 )
@@ -55,9 +56,20 @@ from unsql.domain.ids import (
     generate_id,
     parse_id,
 )
+from unsql.domain.redaction import (
+    ALLOWED_KEYS,
+    NOT_SCRUBBED,
+    REDACTED,
+    Redactor,
+    RedactorProtocol,
+    is_credential_shaped,
+)
 from unsql.domain.results import ExecutionOutcome, Failure, Result, Success
 
 __all__ = [
+    "ALLOWED_KEYS",
+    "NOT_SCRUBBED",
+    "REDACTED",
     "Actor",
     "AnalysisError",
     "AnalyzedStatement",
@@ -84,6 +96,9 @@ __all__ = [
     "PolicyError",
     "Postcondition",
     "ProviderError",
+    "Redactor",
+    "RedactorProtocol",
+    "RedactorRequired",
     "ResolvedTarget",
     "Result",
     "RiskClass",
@@ -108,5 +123,6 @@ __all__ = [
     "crockford_decode",
     "crockford_encode",
     "generate_id",
+    "is_credential_shaped",
     "parse_id",
 ]

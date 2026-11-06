@@ -56,6 +56,7 @@ class ErrorCode(StrEnum):
     # Internal errors
     INTERNAL_INVARIANT_VIOLATION = "ERR_INTERNAL_INVARIANT_VIOLATION"
     INTERNAL_STATE_VIOLATION = "ERR_INTERNAL_STATE_VIOLATION"
+    INTERNAL_REDACTOR_REQUIRED = "ERR_INTERNAL_REDACTOR_REQUIRED"
     INTERNAL_UNEXPECTED = "ERR_INTERNAL_UNEXPECTED"
 
 
@@ -181,3 +182,18 @@ class InternalError(UnsqlError):
         retryable: bool = False,
     ) -> None:
         super().__init__(message, error_code, details, retryable)
+
+
+class RedactorRequired(InternalError):
+    """Raised when an EventBus is initialized without a Redactor (D-156)."""
+
+    def __init__(
+        self,
+        message: str = "EventBus requires a redactor to be supplied (D-156)",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code=ErrorCode.INTERNAL_REDACTOR_REQUIRED,
+            details=details,
+        )
