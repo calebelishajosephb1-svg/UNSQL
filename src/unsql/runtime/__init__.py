@@ -32,6 +32,11 @@ from unsql.runtime.state_machine import (
     TurnStateMachine,
     aggregate_turn_outcome,
 )
+from unsql.runtime.transactions import (
+    TransactionCoordinator,
+    UnsupportedProjectionError,
+    project_schema_after_statement,
+)
 from unsql.runtime.verifier import (
     PostconditionFailure,
     VerificationReport,
@@ -63,10 +68,13 @@ __all__ = [
     "SingleStepPlanner",
     "StepState",
     "StepStateMachine",
+    "TransactionCoordinator",
     "TurnState",
     "TurnStateMachine",
+    "UnsupportedProjectionError",
     "VerificationReport",
     "aggregate_turn_outcome",
+    "project_schema_after_statement",
     "resolve_parameter_references",
     "resolve_result_reference",
     "verify_postconditions",
