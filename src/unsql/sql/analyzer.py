@@ -136,6 +136,9 @@ def _check_dynamic_sql(ast: Expr, raw_sql: str) -> bool:
 
 _AST_KIND_MAP: tuple[tuple[type[Expr], StatementKind], ...] = (
     (exp.Select, "select"),
+    (exp.Union, "select"),
+    (exp.Intersect, "select"),
+    (exp.Except, "select"),
     (exp.Insert, "insert"),
     (exp.Update, "update"),
     (exp.Delete, "delete"),
@@ -166,6 +169,18 @@ def _classify_from_ast(ast: Expr) -> StatementKind | None:
     return None
 
 
+_PREFIX_KIND_MAP: tuple[tuple[tuple[str, ...], StatementKind], ...] = (
+    (("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"), "transaction_control"),
+    (("PRAGMA", "ATTACH", "DETACH"), "administrative"),
+    (("CALL", "DO", "EXEC"), "programmable_execution"),
+    (("CREATE", "ALTER", "DROP", "TRUNCATE", "ANALYZE", "REINDEX", "VACUUM"), "ddl"),
+    (("INSERT", "REPLACE"), "insert"),
+    (("UPDATE",), "update"),
+    (("DELETE",), "delete"),
+    (("SELECT", "WITH", "EXPLAIN"), "select"),
+)
+
+
 def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:
     """Classify the root statement kind."""
     if _check_dynamic_sql(ast, raw_sql):
@@ -176,12 +191,9 @@ def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:
         return ast_kind
 
     tok = raw_sql[:20].strip().upper()
-    if any(tok.startswith(k) for k in ("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE")):
-        return "transaction_control"
-    if any(tok.startswith(k) for k in ("PRAGMA", "ATTACH", "DETACH", "VACUUM")):
-        return "administrative"
-    if any(tok.startswith(k) for k in ("CALL", "DO", "EXEC")):
-        return "programmable_execution"
+    for prefixes, kind in _PREFIX_KIND_MAP:
+        if any(tok.startswith(k) for k in prefixes):
+            return kind
 
     return "dynamic_or_unknown"
 
@@ -310,6 +322,54 @@ def _check_d80_bounded_proof(
     return False, None, [f"Predicate does not cover primary/unique key on '{target_table_name}'"]
 
 
+_SKIP_FUNC_NODES = (
+    exp.Connector,
+    exp.Binary,
+    exp.Case,
+    exp.If,
+    exp.Cast,
+    exp.Exists,
+    exp.Collate,
+    exp.TsOrDsToTimestamp,
+    exp.TsOrDsToDate,
+    exp.DateToDi,
+    exp.DiToDate,
+    exp.TsOrDsAdd,
+    exp.TsOrDsDiff,
+)
+
+_SQLGLOT_KEY_TO_SQLITE = {
+    "str_position": "instr",
+    "strposition": "instr",
+    "chr": "char",
+    "time_to_str": "strftime",
+    "timetostr": "strftime",
+    "rand": "random",
+}
+
+
+def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:
+    """Extract canonical function name for dialect."""
+    if isinstance(func, exp.Anonymous):
+        name = str(func.this).strip().lower()
+        if "." in name:
+            name = name.split(".")[-1]
+        return name
+
+    sn = (
+        func.sql_name().lower()
+        if hasattr(func, "sql_name") and func.sql_name()
+        else func.key.lower()
+    )
+    if dialect == "sqlite":
+        if sn in _SQLGLOT_KEY_TO_SQLITE:
+            return _SQLGLOT_KEY_TO_SQLITE[sn]
+        if func.key.lower() in _SQLGLOT_KEY_TO_SQLITE:
+            return _SQLGLOT_KEY_TO_SQLITE[func.key.lower()]
+
+    return sn
+
+
 def _validate_functions(
     ast: Expr,
     dialect: str = "sqlite",
@@ -320,9 +380,9 @@ def _validate_functions(
     has_denied = False
 
     for func in ast.find_all(exp.Anonymous, exp.Func):
-        if isinstance(func, (exp.Connector, exp.Binary)):
+        if isinstance(func, _SKIP_FUNC_NODES):
             continue
-        func_name = str(func.this).lower() if isinstance(func, exp.Anonymous) else func.key.lower()
+        func_name = _extract_function_name(func, dialect=dialect)
         if not func_name:
             continue
         if func_name in denied:
@@ -342,31 +402,29 @@ def _classify_mutation_risk(
     schema_snapshot: SchemaSnapshot | None,
     findings: list[str],
 ) -> tuple[RiskClass, dict[str, Any] | None]:
+    has_trg = bool(
+        target_table
+        and schema_snapshot
+        and any(tr.table_name.lower() == target_table.lower() for tr in schema_snapshot.triggers)
+    )
+
     if kind == "insert":
         if list(ast.find_all(exp.Select)):
             findings.append("INSERT ... SELECT detected (broad write)")
             return "broad_write", None
-        if target_table and schema_snapshot:
-            tbl_tr = [
-                tr
-                for tr in schema_snapshot.triggers
-                if tr.table_name.lower() == target_table.lower()
-            ]
-            if tbl_tr:
-                findings.append(f"Target '{target_table}' has triggers: broad write")
-                return "broad_write", None
+        ast_sql = ast.sql().upper()
+        if list(ast.find_all(exp.OnConflict)) or "ON CONFLICT" in ast_sql or "REPLACE" in ast_sql:
+            findings.append("Upsert or REPLACE detected (broad write)")
+            return "broad_write", None
+        if has_trg:
+            findings.append(f"Target '{target_table}' has triggers: broad write")
+            return "broad_write", None
         return "bounded_write", {"type": "insert_values", "target": target_table}
 
     # update or delete
-    if target_table and schema_snapshot:
-        tbl_tr = [
-            tr for tr in schema_snapshot.triggers if tr.table_name.lower() == target_table.lower()
-        ]
-        if tbl_tr:
+    if not target_table or has_trg:
+        if has_trg:
             findings.append(f"Target '{target_table}' has triggers: broad write")
-            return "broad_write", None
-
-    if not target_table:
         return "broad_write", None
 
     bounded, evidence, proof_findings = _check_d80_bounded_proof(ast, target_table, schema_snapshot)
@@ -388,6 +446,9 @@ def _classify_ddl_risk(ast: Expr, raw_sql: str) -> RiskClass:
 
 def _classify_select_risk(ast: Expr, raw_sql: str, findings: list[str]) -> RiskClass:
     upper = raw_sql.upper()
+    if upper.startswith("EXPLAIN") and "ANALYZE" in upper:
+        findings.append("EXPLAIN ANALYZE detected (structural)")
+        return "structural"
     if "FOR UPDATE" in upper or "FOR SHARE" in upper:
         findings.append("Locking SELECT clause (FOR UPDATE / FOR SHARE)")
         return "broad_write"

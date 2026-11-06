@@ -6,6 +6,7 @@ Enforces D-20, D-76, and INV-04.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -97,8 +98,18 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 
     norm_dialect = _normalize_dialect(dialect)
 
+    parse_sql = clean_sql
+    if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
+        parse_sql = re.sub(
+            r"^(\s*)REPLACE\s+INTO\b",
+            r"\1INSERT OR REPLACE INTO",
+            clean_sql,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
     try:
-        expressions = sqlglot.parse(clean_sql, read=norm_dialect)
+        expressions = sqlglot.parse(parse_sql, read=norm_dialect)
     except ParseError as exc:
         raise AnalysisError(
             message=f"SQL parse error: {exc}",
@@ -145,8 +156,18 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
 
     norm_dialect = _normalize_dialect(dialect)
 
+    parse_sql = clean_sql
+    if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
+        parse_sql = re.sub(
+            r"^(\s*)REPLACE\s+INTO\b",
+            r"\1INSERT OR REPLACE INTO",
+            clean_sql,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
     try:
-        expressions = sqlglot.parse(clean_sql, read=norm_dialect)
+        expressions = sqlglot.parse(parse_sql, read=norm_dialect)
     except ParseError as exc:
         raise AnalysisError(
             message=f"SQL parse error during split: {exc}",
