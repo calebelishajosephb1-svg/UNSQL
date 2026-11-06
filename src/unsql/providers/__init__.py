@@ -5,6 +5,10 @@ Governed by D-85: The provider layer never executes SQL and never imports the en
 
 from __future__ import annotations
 
+from unsql.providers.adapters import (
+    AnthropicAdapter,
+    OpenAICompatibleAdapter,
+)
 from unsql.providers.base import ProviderAdapter
 from unsql.providers.config import (
     ModelCache,
@@ -58,6 +62,7 @@ from unsql.providers.validator import (
 )
 
 __all__ = [
+    "AnthropicAdapter",
     "BackoffPolicy",
     "CancellationToken",
     "ChatMessage",
@@ -71,6 +76,7 @@ __all__ = [
     "ModelCacheEntry",
     "ModelInvisibleObjectsFilter",
     "ModelSelection",
+    "OpenAICompatibleAdapter",
     "PromptInjectionDelimiter",
     "ProviderAdapter",
     "ProviderAuthError",
