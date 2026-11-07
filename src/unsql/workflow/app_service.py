@@ -6,9 +6,12 @@ and policy-gated execution across all UNSQL frontends without duplicating busine
 
 from __future__ import annotations
 
+import shlex
+from pathlib import Path
 from typing import Any
 
-from unsql.domain.contracts import Actor, TurnResult
+from unsql.config.loader import get_default_user_data_dir
+from unsql.domain.contracts import Actor, Plan, TurnResult
 from unsql.policy.managed import ManagedPolicy, load_managed_policy
 from unsql.runtime.cancellation import CancellationToken
 from unsql.runtime.commands import CommandResult
@@ -17,6 +20,12 @@ from unsql.runtime.orchestrator import SessionOrchestrator
 from unsql.workflow.modes import (
     TwoAxisStatus,
     WorkflowModeManager,
+)
+from unsql.workflow.plan_files import (
+    load_plan_from_file,
+    render_plan_markdown,
+    verify_plan_fingerprint,
+    write_plan_files,
 )
 
 
@@ -59,7 +68,15 @@ class AppService:
 
     def execute_command(self, command_line: str) -> CommandResult:
         """Execute a slash or dot command through deterministic handlers."""
-        parts = command_line.strip().split()
+        clean = command_line.strip()
+        if not clean:
+            return CommandResult(success=True, output="", command_name="")
+
+        try:
+            parts = shlex.split(clean)
+        except ValueError:
+            parts = clean.split()
+
         if not parts:
             return CommandResult(success=True, output="", command_name="")
 
@@ -67,44 +84,110 @@ class AppService:
         args = parts[1:]
 
         if cmd == "/mode":
-            if not args:
-                status = self.get_status()
-                return CommandResult(
-                    success=True,
-                    output=f"Current status: {status.summary()}",
-                    command_name="/mode",
-                )
-            target_mode = args[0].lower()
-            if target_mode in ("plan", "build"):
-                self.mode_manager.set_workflow_mode(target_mode)  # type: ignore[arg-type]
-                status = self.get_status()
-                return CommandResult(
-                    success=True,
-                    output=f"Switched to {target_mode} mode ({status.summary()})",
-                    command_name="/mode",
-                )
-            if target_mode in ("read-only", "ask-on-mutation", "ask-on-elevated-risk"):
-                self.mode_manager.set_policy_mode(target_mode)  # type: ignore[arg-type]
-                status = self.get_status()
-                return CommandResult(
-                    success=True,
-                    output=f"Policy mode set to {target_mode} ({status.summary()})",
-                    command_name="/mode",
-                )
-            return CommandResult(
-                success=False,
-                output=(
-                    f"Unknown mode '{target_mode}'. Usage: /mode [plan | build | "
-                    "read-only | ask-on-mutation | ask-on-elevated-risk]"
-                ),
-                command_name="/mode",
-            )
+            return self._handle_mode_command(args)
+        if cmd == "/plan":
+            return self._handle_plan_command(args)
 
         # Delegate to orchestrator command handler
         return self.orchestrator.command_handler.handle(
             command_line,
             adapter=self.gateway.adapter,
             grounding=None,
+        )
+
+    def _handle_mode_command(self, args: list[str]) -> CommandResult:
+        if not args:
+            status = self.get_status()
+            return CommandResult(
+                success=True,
+                output=f"Current status: {status.summary()}",
+                command_name="/mode",
+            )
+        target_mode = args[0].lower()
+        if target_mode in ("plan", "build"):
+            self.mode_manager.set_workflow_mode(target_mode)  # type: ignore[arg-type]
+            status = self.get_status()
+            return CommandResult(
+                success=True,
+                output=f"Switched to {target_mode} mode ({status.summary()})",
+                command_name="/mode",
+            )
+        if target_mode in ("read-only", "ask-on-mutation", "ask-on-elevated-risk"):
+            self.mode_manager.set_policy_mode(target_mode)  # type: ignore[arg-type]
+            status = self.get_status()
+            return CommandResult(
+                success=True,
+                output=f"Policy mode set to {target_mode} ({status.summary()})",
+                command_name="/mode",
+            )
+        return CommandResult(
+            success=False,
+            output=(
+                f"Unknown mode '{target_mode}'. Usage: /mode [plan | build | "
+                "read-only | ask-on-mutation | ask-on-elevated-risk]"
+            ),
+            command_name="/mode",
+        )
+
+    def _handle_plan_command(self, args: list[str]) -> CommandResult:
+        if not args:
+            return CommandResult(
+                success=True,
+                output="Plan commands: /plan show <plan_id> | /plan list",
+                command_name="/plan",
+            )
+        subcmd = args[0].lower()
+        if subcmd == "show":
+            return self._handle_plan_show(args[1:])
+        if subcmd == "list":
+            return self._handle_plan_list()
+        return CommandResult(
+            success=False,
+            output=f"Unknown plan subcommand '{subcmd}'. Usage: /plan show <id> | /plan list",
+            command_name="/plan",
+        )
+
+    def _handle_plan_show(self, args: list[str]) -> CommandResult:
+        if not args:
+            return CommandResult(
+                success=False,
+                output="Usage: /plan show <plan_id>",
+                command_name="/plan",
+            )
+        try:
+            plan = self.load_plan(args[0])
+            return CommandResult(
+                success=True,
+                output=render_plan_markdown(plan),
+                command_name="/plan",
+            )
+        except FileNotFoundError:
+            return CommandResult(
+                success=False,
+                output=f"Plan '{args[0]}' not found.",
+                command_name="/plan",
+            )
+
+    def _handle_plan_list(self) -> CommandResult:
+        plans_dir = get_default_user_data_dir() / "plans"
+        if not plans_dir.exists():
+            return CommandResult(
+                success=True,
+                output="No plans found.",
+                command_name="/plan",
+            )
+        plan_files = sorted(plans_dir.glob("*.json"))
+        if not plan_files:
+            return CommandResult(
+                success=True,
+                output="No plans found.",
+                command_name="/plan",
+            )
+        listing = "\n".join(f"- {p.stem}" for p in plan_files)
+        return CommandResult(
+            success=True,
+            output=f"Stored plans:\n{listing}",
+            command_name="/plan",
         )
 
     def run_statement(
@@ -137,3 +220,27 @@ class AppService:
             mode=effective_mode,
             cancellation_token=cancellation_token,
         )
+
+    def save_plan(
+        self,
+        plan: Plan,
+        data_dir: Path | str | None = None,
+    ) -> tuple[Path, Path]:
+        """Save a plan to deterministic .md and .json files (D-137)."""
+        return write_plan_files(plan, data_dir=data_dir)
+
+    def load_plan(
+        self,
+        path_or_id: str | Path,
+        data_dir: Path | str | None = None,
+    ) -> Plan:
+        """Load a plan from a .json file path or plan ID (D-137)."""
+        return load_plan_from_file(path_or_id, data_dir=data_dir)
+
+    def verify_plan_fingerprint(
+        self,
+        plan: Plan,
+        current_fingerprint: str,
+    ) -> tuple[bool, str | None]:
+        """Verify that a plan's schema fingerprint matches the live database schema (D-137)."""
+        return verify_plan_fingerprint(plan, current_fingerprint)

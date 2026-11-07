@@ -10,6 +10,14 @@ from unsql.workflow.modes import (
     WorkflowMode,
     WorkflowModeManager,
 )
+from unsql.workflow.plan_files import (
+    identify_drifted_steps,
+    load_plan_from_file,
+    render_plan_json,
+    render_plan_markdown,
+    verify_plan_fingerprint,
+    write_plan_files,
+)
 
 __all__ = [
     "AppService",
@@ -18,4 +26,10 @@ __all__ = [
     "TwoAxisStatus",
     "WorkflowMode",
     "WorkflowModeManager",
+    "identify_drifted_steps",
+    "load_plan_from_file",
+    "render_plan_json",
+    "render_plan_markdown",
+    "verify_plan_fingerprint",
+    "write_plan_files",
 ]

@@ -147,7 +147,8 @@ def test_all_src_imports_comply_with_layering() -> None:
         parts = Path(rel_path).parts
         if len(parts) >= 3 and parts[0] == "unsql" and parts[1] not in PACKAGE_RANKS:
             violations.append(
-                f"Unknown package '{parts[1]}' in '{rel_path}' is absent from PACKAGE_RANKS (D-154)."
+                f"Unknown package '{parts[1]}' in '{rel_path}' is absent "
+                "from PACKAGE_RANKS (D-154)."
             )
         imports = get_imported_modules(py_file)
         for imp in imports:

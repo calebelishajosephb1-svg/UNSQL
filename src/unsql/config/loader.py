@@ -73,6 +73,11 @@ def get_default_user_config_dir() -> Path:
     return Path(platformdirs.user_config_dir("unsql", appauthor=False))
 
 
+def get_default_user_data_dir() -> Path:
+    """Return default user data directory (D-135, D-137, D-138)."""
+    return Path(platformdirs.user_data_dir("unsql", appauthor=False))
+
+
 def is_project_trusted(project_dir: Path, user_config_dir: Path | None = None) -> bool:
     """Check if project's unsql.toml is trusted via SHA-256 matching (D-69)."""
     cfg_dir = user_config_dir or get_default_user_config_dir()
