@@ -22,6 +22,7 @@ from unsql.policy.broker import (
 from unsql.policy.classifier import RiskAssessment, classify_statement_risk
 from unsql.policy.evaluator import EvaluationContext, PolicyRule, evaluate_policy
 from unsql.policy.modes import ExecutionMode, evaluate_mode_policy
+from unsql.policy.trust_function import PinnedFunction, TrustFunctionManager
 
 __all__ = [
     "MAX_BATCH_SIZE",
@@ -38,8 +39,10 @@ __all__ = [
     "ExecutionMode",
     "HeadlessDenyApprovalBroker",
     "InjectableApprovalBroker",
+    "PinnedFunction",
     "PolicyRule",
     "RiskAssessment",
+    "TrustFunctionManager",
     "TrustedSessionManager",
     "classify_statement_risk",
     "evaluate_mode_policy",

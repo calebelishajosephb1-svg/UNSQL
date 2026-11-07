@@ -307,6 +307,11 @@ def load_config(
         # Invariant: privileged settings cannot be set by project config (D-110)
         if "privileged" in proj_data:
             del proj_data["privileged"]
+        # Invariant: Project config cannot pin functions (D-124)
+        if "trusted_functions" in proj_data:
+            del proj_data["trusted_functions"]
+        if "pinned_functions" in proj_data:
+            del proj_data["pinned_functions"]
         merged = _deep_merge(merged, proj_data)
 
     # Layer 4: Environment overlays
