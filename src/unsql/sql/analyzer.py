@@ -24,6 +24,7 @@ from unsql.domain.contracts import (
     SchemaSnapshot,
 )
 from unsql.domain.ids import StepID
+from unsql.sql.outline_analyzer import OutlineAnalyzer
 from unsql.sql.parser import ParsedStatement
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ _AST_KIND_MAP: tuple[tuple[type[Expr], StatementKind], ...] = (
     (exp.Insert, "insert"),
     (exp.Update, "update"),
     (exp.Delete, "delete"),
+    (exp.Merge, "update"),
     (exp.Drop, "ddl"),
     (exp.Alter, "ddl"),
     (exp.TruncateTable, "ddl"),
@@ -162,7 +164,7 @@ def _classify_from_ast(ast: Expr) -> StatementKind | None:
         if isinstance(target, exp.UserDefinedFunction):
             return "programmable_definition"
         kind_str = str(ast.args.get("kind", "")).upper()
-        if kind_str in ("TRIGGER", "PROCEDURE", "FUNCTION", "PACKAGE", "TYPE"):
+        if kind_str in ("TRIGGER", "PROCEDURE", "FUNCTION", "PACKAGE"):
             return "programmable_definition"
         return "ddl"
 
@@ -176,24 +178,43 @@ _PREFIX_KIND_MAP: tuple[tuple[tuple[str, ...], StatementKind], ...] = (
     (("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"), "transaction_control"),
     (("PRAGMA", "ATTACH", "DETACH"), "administrative"),
     (("CALL", "DO", "EXEC"), "programmable_execution"),
-    (("CREATE", "ALTER", "DROP", "TRUNCATE", "ANALYZE", "REINDEX", "VACUUM"), "ddl"),
+    (("CREATE", "ALTER", "DROP", "TRUNCATE", "ANALYZE", "REINDEX", "VACUUM", "COMMENT"), "ddl"),
     (("INSERT", "REPLACE"), "insert"),
     (("UPDATE",), "update"),
     (("DELETE",), "delete"),
+    (("MERGE",), "update"),
+    (("REFRESH",), "update"),
+    (
+        ("LOCK", "COPY", "LISTEN", "NOTIFY", "LOAD", "SET TRANSACTION", "PREPARE"),
+        "dynamic_or_unknown",
+    ),
+    (("GRANT", "REVOKE", "SET"), "session_set"),
     (("SELECT", "WITH", "EXPLAIN"), "select"),
 )
 
 
-def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:
+def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0911
     """Classify the root statement kind."""
     if _check_dynamic_sql(ast, raw_sql):
         return "dynamic_or_unknown"
+
+    upper = raw_sql.strip().upper()
+    if re.search(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper):
+        return "programmable_definition"
+    if upper.startswith(("CALL ", "CALL\t", "DO ", "DO\t", "EXEC ", "EXEC\t")):
+        return "programmable_execution"
+    if (
+        upper.startswith("BEGIN")
+        and not any(kw in upper for kw in ("TRANSACTION", "DEFERRED", "IMMEDIATE", "EXCLUSIVE"))
+        and re.search(r"\bEND\s*;", upper)
+    ):
+        return "programmable_execution"
 
     ast_kind = _classify_from_ast(ast)
     if ast_kind is not None:
         return ast_kind
 
-    tok = raw_sql[:20].strip().upper()
+    tok = upper[:20].strip()
     for prefixes, kind in _PREFIX_KIND_MAP:
         if any(tok.startswith(k) for k in prefixes):
             return kind
@@ -398,11 +419,23 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
 def _validate_functions(
     ast: Expr,
     dialect: str = "sqlite",
-) -> tuple[list[str], bool]:
-    """Check function calls against allowed and denied function lists (D-79)."""
+    schema_snapshot: SchemaSnapshot | None = None,
+    pinned_functions: set[str] | None = None,
+) -> tuple[list[str], bool, bool]:
+    """Check function calls against allowed, denied, and user-defined functions (D-79, D-124).
+
+    Returns:
+        (findings, has_denied, has_user_defined)
+    """
     allowed, denied = _load_function_lists(dialect)
     findings: list[str] = []
     has_denied = False
+    has_user_defined = False
+
+    snapshot_routines = (
+        {r.name.lower() for r in schema_snapshot.routines} if schema_snapshot is not None else set()
+    )
+    pinned_lower = {p.lower() for p in (pinned_functions or set())}
 
     for func in ast.find_all(exp.Anonymous, exp.Func):
         if isinstance(func, _SKIP_FUNC_NODES):
@@ -410,46 +443,108 @@ def _validate_functions(
         func_name = _extract_function_name(func, dialect=dialect)
         if not func_name:
             continue
-        if func_name in denied:
+        low_name = func_name.lower()
+        if low_name in denied:
             findings.append(f"Explicitly denied function called: {func_name}")
             has_denied = True
-        elif allowed and func_name not in allowed:
-            findings.append(f"Function not in allow-list: {func_name}")
-            has_denied = True
+        elif allowed and low_name not in allowed:
+            if low_name in snapshot_routines:
+                if low_name in pinned_lower:
+                    findings.append(f"Pinned user-defined function called: {func_name} (D-124)")
+                else:
+                    findings.append(f"User-defined function called: {func_name} (D-124)")
+                    has_user_defined = True
+            else:
+                findings.append(f"Function not in allow-list: {func_name}")
+                has_denied = True
 
-    return findings, has_denied
+    return findings, has_denied, has_user_defined
 
 
-def _classify_mutation_risk(
+def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
     kind: StatementKind,
     ast: Expr,
+    raw_sql: str,
     target_table: str | None,
     schema_snapshot: SchemaSnapshot | None,
     findings: list[str],
 ) -> tuple[RiskClass, dict[str, Any] | None]:
-    has_trg = bool(
-        target_table
-        and schema_snapshot
-        and any(tr.table_name.lower() == target_table.lower() for tr in schema_snapshot.triggers)
+    upper_sql = raw_sql.upper()
+    if "MERGE" in upper_sql or isinstance(ast, exp.Merge):
+        findings.append("MERGE statement detected (broad write)")
+        return "broad_write", None
+    if "REFRESH MATERIALIZED VIEW" in upper_sql or "REFRESH" in upper_sql:
+        findings.append("REFRESH MATERIALIZED VIEW detected (broad write)")
+        return "broad_write", None
+
+    # Check active triggers firing on target table (D-121)
+    target_triggers = (
+        [
+            tr
+            for tr in schema_snapshot.triggers
+            if tr.table_name.lower() == target_table.lower()
+            and (not tr.events or kind in tr.events)
+        ]
+        if (target_table and schema_snapshot)
+        else []
     )
+    has_trg = bool(target_triggers)
+
+    # Check foreign key cascades (D-121)
+    if target_table and schema_snapshot:
+        cascading_deps: set[str] = set()
+        for tbl in schema_snapshot.tables:
+            for c in tbl.constraints:
+                if (
+                    c.type == "foreign_key"
+                    and c.referenced_table
+                    and c.referenced_table.lower() == target_table.lower()
+                ):
+                    on_del = (c.on_delete or "").upper()
+                    on_upd = (c.on_update or "").upper()
+                    if (kind == "delete" and on_del in ("CASCADE", "SET NULL", "SET DEFAULT")) or (
+                        kind == "update" and on_upd in ("CASCADE", "SET NULL", "SET DEFAULT")
+                    ):
+                        cascading_deps.add(tbl.name)
+        if cascading_deps:
+            deps_str = ", ".join(sorted(cascading_deps))
+            findings.append(f"cascade_effects:[{deps_str}]")
 
     if kind == "insert":
         if list(ast.find_all(exp.Select)):
             findings.append("INSERT ... SELECT detected (broad write)")
             return "broad_write", None
         ast_sql = ast.sql().upper()
-        if list(ast.find_all(exp.OnConflict)) or "ON CONFLICT" in ast_sql or "REPLACE" in ast_sql:
+        if (
+            list(ast.find_all(exp.OnConflict))
+            or "ON CONFLICT" in ast_sql
+            or "REPLACE" in ast_sql
+            or "ON CONFLICT" in upper_sql
+        ):
             findings.append("Upsert or REPLACE detected (broad write)")
             return "broad_write", None
         if has_trg:
-            findings.append(f"Target '{target_table}' has triggers: broad write")
+            tr_names = ", ".join(t.name for t in target_triggers)
+            findings.append(
+                f"trigger_side_effects:[{tr_names}]: Target '{target_table}' has triggers (D-121)"
+            )
             return "broad_write", None
         return "bounded_write", {"type": "insert_values", "target": target_table}
 
     # update or delete
+    if kind == "update" and bool(ast.args.get("from_")):
+        findings.append("UPDATE ... FROM detected (broad write)")
+        return "broad_write", None
+    if kind == "delete" and bool(ast.args.get("using")):
+        findings.append("DELETE ... USING detected (broad write)")
+        return "broad_write", None
+
     if not target_table or has_trg:
         if has_trg:
-            findings.append(f"Target '{target_table}' has triggers: broad write")
+            tr_names = ", ".join(t.name for t in target_triggers)
+            findings.append(
+                f"trigger_side_effects:[{tr_names}]: Target '{target_table}' has triggers (D-121)"
+            )
         return "broad_write", None
 
     bounded, evidence, proof_findings = _check_d80_bounded_proof(ast, target_table, schema_snapshot)
@@ -472,14 +567,17 @@ def _classify_ddl_risk(ast: Expr, raw_sql: str) -> RiskClass:
 def _classify_select_risk(ast: Expr, raw_sql: str, findings: list[str]) -> RiskClass:  # noqa: PLR0911
     upper = raw_sql.upper()
     if upper.startswith("EXPLAIN") and "ANALYZE" in upper:
-        if any(term in upper for term in ("DROP", "TRUNCATE")):
-            findings.append("EXPLAIN ANALYZE on destructive statement executes real changes (D-95)")
-            return "destructive_structural"
-        if any(term in upper for term in ("DELETE", "UPDATE", "INSERT")):
-            findings.append("EXPLAIN ANALYZE on mutating statement executes real mutations (D-95)")
+        if any(term in upper for term in ("DROP", "TRUNCATE", "ALTER", "CREATE")):
+            findings.append("EXPLAIN ANALYZE on DDL is prohibited (D-126)")
+            return "unknown"
+        if any(term in upper for term in ("CALL", "DO", "EXEC")):
+            findings.append("EXPLAIN ANALYZE on programmable statements is prohibited (D-126)")
+            return "unknown"
+        if any(term in upper for term in ("DELETE", "UPDATE", "INSERT", "MERGE")):
+            findings.append("EXPLAIN ANALYZE on mutating statement executes real mutations (D-126)")
             return "broad_write"
-        findings.append("EXPLAIN ANALYZE detected (structural)")
-        return "structural"
+        findings.append("EXPLAIN ANALYZE on SELECT runs in read-only transaction (D-126)")
+        return "read"
     if ast.find(exp.Lock) or re.search(
         r"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(?:KEY\s+)?SHARE\b", upper
     ):
@@ -502,6 +600,7 @@ class _AnalysisContext:
     target_table: str | None
     schema_snapshot: SchemaSnapshot | None
     has_denied_func: bool
+    has_user_defined: bool = False
 
 
 def _determine_risk_class(
@@ -527,27 +626,110 @@ def _determine_risk_class(
         return ("read" if is_ro else "privileged"), None
     if ctx.kind in ("insert", "update", "delete"):
         return _classify_mutation_risk(
-            ctx.kind, ctx.ast, ctx.target_table, ctx.schema_snapshot, findings
+            ctx.kind, ctx.ast, ctx.raw_sql, ctx.target_table, ctx.schema_snapshot, findings
         )
     risk: RiskClass = (
         _classify_select_risk(ctx.ast, ctx.raw_sql, findings)
         if ctx.kind == "select"
         else (_classify_ddl_risk(ctx.ast, ctx.raw_sql) if ctx.kind == "ddl" else "unknown")
     )
+    if risk == "read" and ctx.has_user_defined:
+        risk = "programmable_execution"
     return risk, None
 
 
-def analyze_statement(
+@dataclass(frozen=True)
+class _ProceduralOutcome:
+    language: str | None
+    source_hash: str | None
+    risk_class: RiskClass
+    confidence: Literal["full", "outline", "opaque"]
+    observability: Literal["observed", "unobserved"]
+    preview_safe: bool
+    targets: list[ResolvedTarget]
+    read_res: list[str]
+    write_res: list[str]
+
+
+def _process_procedural_constructs(  # noqa: PLR0913, PLR0917
+    raw_sql: str,
+    dialect: str,
+    allow_dynamic_sql: bool,
+    initial_risk: RiskClass,
+    initial_targets: list[ResolvedTarget],
+    initial_read: list[str],
+    initial_write: list[str],
+    findings: list[str],
+) -> _ProceduralOutcome:
+    source_hash = compute_sha256(raw_sql)
+    outline = OutlineAnalyzer().analyze(
+        raw_sql, dialect=dialect, allow_dynamic_sql=allow_dynamic_sql
+    )
+
+    risk_class = initial_risk
+    confidence = outline.analysis_confidence
+    observability: Literal["observed", "unobserved"] = "observed"
+    preview_safe = True
+    targets = list(initial_targets)
+    read_res = list(initial_read)
+    write_res = list(initial_write)
+    language = outline.language if outline.language != "unknown" else None
+
+    if outline.name:
+        targets.append(ResolvedTarget(name=outline.name, kind=outline.kind))
+    if outline.trigger_table:
+        read_res = sorted(set(read_res).union([outline.trigger_table]))
+    if outline.target_tables:
+        write_res = sorted(set(write_res).union(outline.target_tables))
+
+    if dialect == "oracle":
+        observability = "unobserved"
+        preview_safe = False
+        if "commits_independently" in outline.findings:
+            findings.append("this unit commits independently and UNSQL cannot roll it back")
+
+    if outline.denied_construct_hits or outline.transaction_control_hits:
+        all_hits = outline.denied_construct_hits + outline.transaction_control_hits
+        has_dyn = any("dynamic_sql" in h.lower() for h in all_hits)
+        if has_dyn and allow_dynamic_sql and dialect in ("postgres", "postgresql", "pg"):
+            findings.append("dynamic SQL: effects cannot be known before running")
+            confidence = "outline"
+            observability = "unobserved"
+            preview_safe = True
+        else:
+            for hit in all_hits:
+                findings.append(f"Denied construct detected: {hit}")
+            risk_class = "unknown"
+            confidence = "opaque"
+            observability = "unobserved"
+            preview_safe = False
+
+    return _ProceduralOutcome(
+        language=language,
+        source_hash=source_hash,
+        risk_class=risk_class,
+        confidence=confidence,
+        observability=observability,
+        preview_safe=preview_safe,
+        targets=targets,
+        read_res=read_res,
+        write_res=write_res,
+    )
+
+
+def analyze_statement(  # noqa: PLR0913
     statement: ParsedStatement,
     *,
     parameters: dict[str, Any] | None = None,
     step_id: str | None = None,
     schema_snapshot: SchemaSnapshot | None = None,
     dialect: str = "sqlite",
+    pinned_functions: set[str] | None = None,
+    allow_dynamic_sql: bool = False,
 ) -> AnalyzedStatement:
     """Perform deterministic semantic, resource, and security analysis on a ParsedStatement.
 
-    Fulfills D-20, D-76, D-78, D-79, D-80, D-83, D-121, and INV-04.
+    Fulfills D-20, D-76, D-78, D-79, D-80, D-83, D-119, D-120, D-121, D-124, D-125, D-126, INV-04.
     """
     ast = statement.ast
     raw_sql = statement.raw_sql
@@ -557,7 +739,12 @@ def analyze_statement(
     target_table = write_res[0] if write_res else None
 
     eff_dialect = statement.dialect if statement.dialect else dialect
-    func_findings, has_denied_func = _validate_functions(ast, dialect=eff_dialect)
+    func_findings, has_denied_func, has_user_defined = _validate_functions(
+        ast,
+        dialect=eff_dialect,
+        schema_snapshot=schema_snapshot,
+        pinned_functions=pinned_functions,
+    )
     findings: list[str] = list(func_findings)
 
     ctx = _AnalysisContext(
@@ -567,6 +754,7 @@ def analyze_statement(
         target_table=target_table,
         schema_snapshot=schema_snapshot,
         has_denied_func=has_denied_func,
+        has_user_defined=has_user_defined,
     )
     risk_class, scope_evidence = _determine_risk_class(ctx, findings)
 
@@ -577,10 +765,42 @@ def analyze_statement(
     else:
         confidence = "full"
 
-    preview_safe = risk_class in ("read", "bounded_write", "broad_write")
+    preview_safe = risk_class in ("read", "bounded_write", "broad_write", "programmable_execution")
     observability: Literal["observed", "unobserved"] = (
         "unobserved" if risk_class in ("unknown", "privileged") else "observed"
     )
+
+    language: str | None = None
+    source_hash: str | None = None
+
+    # Wire OutlineAnalyzer for programmable definitions or executions (D-119, D-120, D-125)
+    is_procedural = kind in ("programmable_definition", "programmable_execution") or any(
+        kw in raw_sql.upper() for kw in ("CREATE TRIGGER", "CREATE FUNCTION", "CREATE PROCEDURE")
+    )
+    if is_procedural:
+        outcome = _process_procedural_constructs(
+            raw_sql=raw_sql,
+            dialect=eff_dialect,
+            allow_dynamic_sql=allow_dynamic_sql,
+            initial_risk=risk_class,
+            initial_targets=targets,
+            initial_read=read_res,
+            initial_write=write_res,
+            findings=findings,
+        )
+        language = outcome.language
+        source_hash = outcome.source_hash
+        risk_class = outcome.risk_class
+        confidence = outcome.confidence
+        observability = outcome.observability
+        preview_safe = outcome.preview_safe
+        targets = outcome.targets
+        read_res = outcome.read_res
+        write_res = outcome.write_res
+
+    # Non-transactional DDL operations (D-126)
+    if "CONCURRENTLY" in raw_sql.upper() or raw_sql.strip().upper().startswith("VACUUM"):
+        preview_safe = False
 
     param_digest = compute_parameter_digest(parameters)
     action_fp = compute_action_fingerprint(
@@ -606,4 +826,6 @@ def analyze_statement(
         preview_rollback_safe=preview_safe,
         validation_findings=findings,
         scope_evidence=scope_evidence,
+        language=language,
+        source_hash=source_hash,
     )

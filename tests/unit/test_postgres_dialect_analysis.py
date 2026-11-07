@@ -125,12 +125,15 @@ def test_postgres_explain_preflight_analysis() -> None:
     assert a_exp.parsed_kind == "select"
     assert a_exp.risk_class == "read"
 
-    # EXPLAIN ANALYZE on read query is classified as structural
+    # EXPLAIN ANALYZE on read query runs in read-only transaction (D-126)
     sql_analyze = "EXPLAIN ANALYZE SELECT * FROM users WHERE id = 1;"
     p_ana = parse_statement(sql_analyze, dialect="postgres")
     a_ana = analyze_statement(p_ana, dialect="postgres")
-    assert a_ana.risk_class == "structural"
-    assert any("EXPLAIN ANALYZE detected" in f for f in a_ana.validation_findings)
+    assert a_ana.risk_class == "read"
+    assert any(
+        "EXPLAIN ANALYZE on SELECT runs in read-only transaction" in f
+        for f in a_ana.validation_findings
+    )
 
     # EXPLAIN ANALYZE on a mutation executes real writes (D-95), must be classified as broad_write
     sql_ana_del = "EXPLAIN ANALYZE DELETE FROM users WHERE id = 1;"

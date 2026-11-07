@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
@@ -98,6 +99,24 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 
     norm_dialect = _normalize_dialect(dialect)
 
+    is_trigger = bool(
+        re.match(r"^\s*CREATE\s+(?:TEMPORARY\s+|TEMP\s+)?TRIGGER\b", clean_sql, re.IGNORECASE)
+    )
+    if is_trigger:
+        norm_semi = clean_sql if clean_sql.endswith(";") else clean_sql + ";"
+        if sqlite3.complete_statement(norm_semi):
+            cmd_ast: Expr = exp.Command(this=clean_sql)
+            canonical_sql = clean_sql
+            fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
+            return ParsedStatement(
+                raw_sql=clean_sql,
+                dialect=norm_dialect,
+                ast=cmd_ast,
+                named_parameters=[],
+                canonical_sql=canonical_sql,
+                statement_fingerprint=fp,
+            )
+
     parse_sql = clean_sql
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
         parse_sql = re.sub(
@@ -117,7 +136,12 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
         ) from exc
 
     # Filter out empty or None expressions (e.g. from comments or trailing semicolons)
-    valid_exprs = [e for e in expressions if e is not None and not isinstance(e, exp.Comment)]
+    is_comment_on = bool(re.match(r"^\s*COMMENT\s+ON\b", clean_sql, re.IGNORECASE))
+    valid_exprs = [
+        e
+        for e in expressions
+        if e is not None and (is_comment_on or not isinstance(e, exp.Comment))
+    ]
     if not valid_exprs:
         raise ValidationError(
             message="Statement contains only comments or whitespace",
@@ -130,15 +154,15 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             error_code=ErrorCode.VALIDATION_MULTI_STATEMENT,
         )
 
-    ast = valid_exprs[0]
-    named_params = _check_and_extract_parameters(ast)
-    canonical_sql = ast.sql(dialect=norm_dialect)
+    statement_ast = valid_exprs[0]
+    named_params = _check_and_extract_parameters(statement_ast)
+    canonical_sql = statement_ast.sql(dialect=norm_dialect)
     fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
 
     return ParsedStatement(
         raw_sql=clean_sql,
         dialect=norm_dialect,
-        ast=ast,
+        ast=statement_ast,
         named_parameters=named_params,
         canonical_sql=canonical_sql,
         statement_fingerprint=fp,
@@ -155,6 +179,26 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
         )
 
     norm_dialect = _normalize_dialect(dialect)
+
+    is_trigger = bool(
+        re.match(r"^\s*CREATE\s+(?:TEMPORARY\s+|TEMP\s+)?TRIGGER\b", clean_sql, re.IGNORECASE)
+    )
+    if is_trigger:
+        norm_semi = clean_sql if clean_sql.endswith(";") else clean_sql + ";"
+        if sqlite3.complete_statement(norm_semi):
+            cmd_ast: Expr = exp.Command(this=clean_sql)
+            canonical_sql = clean_sql
+            fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
+            return [
+                ParsedStatement(
+                    raw_sql=clean_sql,
+                    dialect=norm_dialect,
+                    ast=cmd_ast,
+                    named_parameters=[],
+                    canonical_sql=canonical_sql,
+                    statement_fingerprint=fp,
+                )
+            ]
 
     parse_sql = clean_sql
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
@@ -174,7 +218,12 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
             error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
         ) from exc
 
-    valid_exprs = [e for e in expressions if e is not None and not isinstance(e, exp.Comment)]
+    is_comment_on = bool(re.match(r"^\s*COMMENT\s+ON\b", clean_sql, re.IGNORECASE))
+    valid_exprs = [
+        e
+        for e in expressions
+        if e is not None and (is_comment_on or not isinstance(e, exp.Comment))
+    ]
     if not valid_exprs:
         raise ValidationError(
             message="SQL input contains only comments or whitespace",
@@ -182,15 +231,15 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
         )
 
     parsed_list: list[ParsedStatement] = []
-    for ast in valid_exprs:
-        named_params = _check_and_extract_parameters(ast)
-        canonical_sql = ast.sql(dialect=norm_dialect)
+    for item_ast in valid_exprs:
+        named_params = _check_and_extract_parameters(item_ast)
+        canonical_sql = item_ast.sql(dialect=norm_dialect)
         fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
         parsed_list.append(
             ParsedStatement(
                 raw_sql=canonical_sql,
                 dialect=norm_dialect,
-                ast=ast,
+                ast=item_ast,
                 named_parameters=named_params,
                 canonical_sql=canonical_sql,
                 statement_fingerprint=fp,

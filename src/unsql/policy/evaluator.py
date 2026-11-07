@@ -133,6 +133,20 @@ _SAFE_DEFAULT_RULES: list[PolicyRule] = [
         risk_class="privileged",
     ),
     PolicyRule(
+        id="default.programmable_definition_ask",
+        effect="ask",
+        reason="Programmable definitions require approval by default (D-117)",
+        level=8,
+        risk_class="programmable_definition",
+    ),
+    PolicyRule(
+        id="default.programmable_execution_ask",
+        effect="ask",
+        reason="Programmable executions require approval by default (D-117, D-123)",
+        level=8,
+        risk_class="programmable_execution",
+    ),
+    PolicyRule(
         id="default.unknown_deny",
         effect="deny",
         reason="Unknown or dynamic constructs are denied by default",

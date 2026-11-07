@@ -302,13 +302,13 @@ CORPUS: list[CorpusCase] = [
     CorpusCase(
         "CREATE TRIGGER trg_audit AFTER INSERT ON t_demo "
         "BEGIN INSERT INTO logs VALUES ('inserted'); END;",
-        None,
+        "programmable_definition",
         "trigger",
     ),
     CorpusCase(
         "CREATE TRIGGER IF NOT EXISTS trg_del BEFORE DELETE ON t_demo "
         "BEGIN INSERT INTO logs VALUES ('deleted'); END;",
-        None,
+        "programmable_definition",
         "trigger",
     ),
     CorpusCase("DROP TRIGGER trg_demo_audit;", "destructive_structural", "trigger"),
@@ -348,7 +348,7 @@ CORPUS: list[CorpusCase] = [
     CorpusCase("SELECT ? AS q;", None, "malformed"),  # Positional ? rejected per D-76
     CorpusCase("SELECT * FROM t_demo WHERE id = ?1;", None, "malformed"),  # Positional ?1 rejected
     CorpusCase("EXECUTE IMMEDIATE 'DROP TABLE t_demo';", "unknown", "dynamic"),
-    CorpusCase("CALL some_procedure();", "unknown", "dynamic"),
+    CorpusCase("CALL some_procedure();", "programmable_execution", "dynamic"),
     CorpusCase("VACUUM;", "structural", "maintenance"),
     CorpusCase("ANALYZE t_demo;", "structural", "maintenance"),
     CorpusCase("ATTACH DATABASE 'other.db' AS other;", "privileged", "maintenance"),

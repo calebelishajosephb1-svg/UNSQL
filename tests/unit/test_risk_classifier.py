@@ -143,22 +143,22 @@ class TestRiskClassificationRules:
         assert assessment.risk_class == "privileged"
         assert assessment.requires_typed_confirmation is True
 
-    @pytest.mark.invariant("INV-06", "negative")
-    def test_programmable_definition_and_execution_denied_in_phase_3(self) -> None:
-        """Programmable definitions and executions stay unknown until Phase 17 (ROADMAP 3.4)."""
+    @pytest.mark.invariant("INV-06", "positive")
+    def test_programmable_definition_and_execution_supported_in_phase_17(self) -> None:
+        """Programmable definitions and executions are supported in Phase 17 (D-125, D-126)."""
         stmt_def = parse_statement("CREATE FUNCTION add_val(x INT) RETURNS INT;")
         analyzed_def = analyze_statement(stmt_def)
         assessment_def = classify_statement_risk(analyzed_def)
 
-        assert assessment_def.risk_class == "unknown"
-        assert any("Phase 17" in r for r in assessment_def.reasons)
+        assert assessment_def.risk_class == "programmable_definition"
+        assert assessment_def.requires_typed_confirmation is False
 
         stmt_call = parse_statement("CALL my_procedure();")
         analyzed_call = analyze_statement(stmt_call)
         assessment_call = classify_statement_risk(analyzed_call)
 
-        assert assessment_call.risk_class == "unknown"
-        assert any("Phase 17" in r for r in assessment_call.reasons)
+        assert assessment_call.risk_class == "programmable_execution"
+        assert assessment_call.requires_typed_confirmation is False
 
     @pytest.mark.invariant("INV-06", "negative")
     def test_dynamic_sql_denied_as_unknown(self) -> None:
