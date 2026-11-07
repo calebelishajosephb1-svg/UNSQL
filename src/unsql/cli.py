@@ -1,0 +1,235 @@
+"""Command line interface entrypoint for UNSQL (D-115, D-138, D-139).
+
+Enforces:
+- 'unsql run' defaults to ReadOnly / plan mode; requires --mode build to attempt writes.
+- Headless execution with no approver fails closed on anything requiring approval.
+- No bypass, yolo, auto-approve, or skip-permissions flags exist.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import sys
+from collections.abc import Sequence
+
+from unsql.domain.contracts import (
+    Actor,
+    ConnectionCapabilities,
+    ConnectionContext,
+)
+from unsql.domain.errors import PolicyError
+from unsql.engines.sqlite import SqliteEngineAdapter
+from unsql.policy.broker import ApprovalBroker, HeadlessDenyApprovalBroker
+from unsql.policy.managed import load_managed_policy
+from unsql.runtime.gateway import ExecutionGateway
+from unsql.runtime.orchestrator import SessionOrchestrator
+from unsql.workflow.app_service import AppService
+from unsql.workflow.modes import WorkflowMode, WorkflowModeManager
+
+__version__ = "0.1.0"
+
+
+def build_cli_parser() -> argparse.ArgumentParser:
+    """Build the top-level argument parser for the UNSQL CLI."""
+    parser = argparse.ArgumentParser(
+        prog="unsql",
+        description="Terminal-first, safety-first natural-language control layer for databases.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
+    subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
+
+    # 'run' subcommand
+    run_parser = subparsers.add_parser(
+        "run",
+        help="Execute a statement, natural-language query, or command in headless mode.",
+    )
+    run_parser.add_argument(
+        "prompt",
+        nargs="?",
+        default=None,
+        help="Natural language prompt, SQL query, or slash command to execute.",
+    )
+    run_parser.add_argument(
+        "--mode",
+        choices=["plan", "build"],
+        default="plan",
+        help="Workflow execution mode. Defaults to 'plan' (ReadOnly).",
+    )
+    run_parser.add_argument(
+        "--db",
+        dest="database_path",
+        default=None,
+        help="Path to SQLite database file or engine DSN.",
+    )
+    run_parser.add_argument(
+        "--connection",
+        dest="connection_id",
+        default=None,
+        help="Configured connection name from configuration.",
+    )
+    run_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output presentation format.",
+    )
+
+    # 'sessions' subcommand (D-139)
+    sess_parser = subparsers.add_parser("sessions", help="List and inspect audit sessions.")
+    sess_parser.add_argument("action", nargs="?", default="list", choices=["list", "show"])
+    sess_parser.add_argument("session_id", nargs="?", default=None, help="Session ID to inspect.")
+
+    # 'report' subcommand (D-138)
+    rep_parser = subparsers.add_parser("report", help="Generate or inspect turn report.")
+    rep_parser.add_argument("turn_id", nargs="?", default=None, help="Turn ID to report.")
+
+    return parser
+
+
+def _create_default_adapter(db_path: str | None) -> SqliteEngineAdapter:
+    target_db = db_path or ":memory:"
+    ctx = ConnectionContext(
+        connection_id="con_01HZX000000000000000000001",
+        engine="sqlite",
+        server_version="3.45.0",
+        database_name=target_db,
+        schema_name="main",
+        role_name="default",
+        read_only=False,
+        policy_set_id="pol_default",
+        capabilities=ConnectionCapabilities(
+            transactional_ddl=False,
+            savepoints=True,
+            cancellation=True,
+            preview_rollback_safe=True,
+            write_observation=True,
+        ),
+        secret_references={},
+    )
+    adapter = SqliteEngineAdapter(ctx)
+    adapter.connect()
+    return adapter
+
+
+def _handle_run(  # noqa: PLR0911, PLR0912
+    args: argparse.Namespace,
+    stdout: io.TextIOBase,
+    stderr: io.TextIOBase,
+) -> int:
+    prompt = args.prompt
+    if not prompt:
+        # Check stdin if not attached to a tty
+        if not sys.stdin.isatty():
+            prompt = sys.stdin.read().strip()
+        else:
+            stderr.write("Error: missing required prompt or query string for 'unsql run'.\n")
+            return 1
+
+    mode: WorkflowMode = args.mode
+    adapter = _create_default_adapter(args.database_path)
+
+    try:
+        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
+        managed = load_managed_policy()
+        gateway = ExecutionGateway(
+            adapter,
+            approval_broker=broker,
+            managed_policy=managed,
+        )
+        actor = Actor(kind="system", id="headless:unsql_run")
+        orchestrator = SessionOrchestrator(gateway=gateway, actor=actor)
+        mode_manager = WorkflowModeManager(
+            initial_mode=mode,
+            managed_policy=managed,
+        )
+        app_service = AppService(
+            gateway=gateway,
+            orchestrator=orchestrator,
+            mode_manager=mode_manager,
+            actor=actor,
+        )
+
+        # Check if slash/dot command
+        if prompt.startswith("/") or prompt.startswith("."):
+            res = app_service.execute_command(prompt)
+            if res.success:
+                stdout.write(res.output + "\n")
+                return 0
+            stderr.write(f"Command error: {res.output}\n")
+            return 1
+
+        # Check if direct SQL
+        clean_upper = prompt.strip().upper()
+        sql_verbs = ("SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "EXPLAIN")
+        if clean_upper.startswith(sql_verbs):
+            try:
+                gw_resp = app_service.run_statement(prompt)
+                if gw_resp.status == "ok":
+                    if gw_resp.rows:
+                        # Tabular format
+                        cols = gw_resp.columns or list(gw_resp.rows[0].keys())
+                        header = " | ".join(cols)
+                        divider = "-+-".join("-" * len(c) for c in cols)
+                        stdout.write(header + "\n" + divider + "\n")
+                        for r in gw_resp.rows:
+                            stdout.write(" | ".join(str(r.get(c, "")) for c in cols) + "\n")
+                        stdout.write(f"({len(gw_resp.rows)} rows)\n")
+                    else:
+                        stdout.write(f"OK (rows affected: {gw_resp.rows_affected})\n")
+                    return 0
+                stderr.write(f"Execution failed: {gw_resp.error_message}\n")
+                return 1
+            except PolicyError as pol_err:
+                stderr.write(f"Policy denied: {pol_err.message}\n")
+                return 2
+
+        # Natural language turn execution
+        turn_res = app_service.execute_turn(prompt)
+        if turn_res.outcome == "Success":
+            stdout.write(turn_res.summary + "\n")
+            return 0
+        stderr.write(f"Turn ended with outcome '{turn_res.outcome}': {turn_res.summary}\n")
+        return 1
+
+    finally:
+        adapter.disconnect()
+
+
+def run_cli(args: Sequence[str] | None = None) -> tuple[int, str, str]:
+    """In-process execution of CLI commands returning (exit_code, stdout_str, stderr_str)."""
+    parser = build_cli_parser()
+    raw_args = list(args) if args is not None else sys.argv[1:]
+
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+
+    try:
+        parsed = parser.parse_args(raw_args)
+    except SystemExit as sys_exit:
+        exit_val = 0 if sys_exit.code is None else int(sys_exit.code)
+        return exit_val, out_buf.getvalue(), err_buf.getvalue()
+
+    if not parsed.subcommand:
+        parser.print_help(out_buf)
+        return 0, out_buf.getvalue(), err_buf.getvalue()
+
+    if parsed.subcommand == "run":
+        code = _handle_run(parsed, out_buf, err_buf)
+        return code, out_buf.getvalue(), err_buf.getvalue()
+
+    out_buf.write(
+        f"Subcommand '{parsed.subcommand}' will be available in later workflow packets.\n"
+    )
+    return 0, out_buf.getvalue(), err_buf.getvalue()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Standard console script entry point."""
+    code, out, err = run_cli(argv)
+    if out:
+        sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    return code
