@@ -359,7 +359,7 @@ class PreviewRunner:
                     or getattr(analyzed, "canonical_sql", None)
                     or getattr(analyzed, "raw_sql", "")
                 )
-                cur.execute(sql_to_run, parameters or {})
+                cur.execute(sql_to_run, parameters if parameters else None)
 
                 # Stats after
                 stats_after = self._query_pg_xact_stats(cur)

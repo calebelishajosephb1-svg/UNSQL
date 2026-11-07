@@ -117,6 +117,27 @@ class ProgrammableOutline:
     trigger_table: str | None = None
     trigger_for_each_row: bool = False
 
+    @property
+    def object_name(self) -> str | None:
+        return self.name
+
+    @property
+    def denied_hits(self) -> list[str]:
+        return self.denied_construct_hits
+
+    @property
+    def has_privileged_constructs(self) -> bool:
+        if self.security_definer:
+            return True
+        for stmt in self.embedded_statements:
+            s_up = stmt.strip().upper()
+            if re.match(
+                r"^\s*(GRANT|REVOKE|CREATE\s+ROLE|ALTER\s+ROLE|DROP\s+ROLE|CREATE\s+EXTENSION|CREATE\s+EVENT\s+TRIGGER|CREATE\s+LANGUAGE|SET)\b",
+                s_up,
+            ):
+                return True
+        return False
+
 
 @dataclass(frozen=True)
 class _SQLiteHeaderParseResult:
@@ -755,7 +776,7 @@ class OutlineAnalyzer:
                 kind = "call"
                 language = "sql"
                 if ast.expression:
-                    name = str(ast.expression).split("(")[0].strip()
+                    name = str(ast.expression).split("(")[0].strip().strip("'\"")
         else:
             s_up = sql.strip().upper()
             if s_up.startswith("DO"):

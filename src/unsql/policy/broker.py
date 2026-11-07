@@ -42,9 +42,14 @@ class ApprovalResponse:
     """Explicit human response to an ApprovalRequest."""
 
     approved: bool
-    approval_id: str
+    approval_id: str = "app_default"
     typed_token: str | None = None
     rejection_reason: str | None = None
+    reason: str | None = None
+
+    @property
+    def typed_confirmation(self) -> str | None:
+        return self.typed_token
 
 
 @dataclass(frozen=True)
@@ -150,6 +155,9 @@ class InjectableApprovalBroker:
         )
 
 
+InMemoryApprovalBroker = InjectableApprovalBroker
+
+
 @dataclass
 class _TrustedGrant:
     statement_fingerprint: str
@@ -166,6 +174,10 @@ class TrustedSessionManager:
         self.default_duration_seconds = default_duration_seconds
         self.default_uses = default_uses
         self._grants: dict[str, _TrustedGrant] = {}
+
+    def start(self, duration_seconds: float = 900.0) -> None:
+        """Start or configure trusted session parameters."""
+        self.default_duration_seconds = duration_seconds
 
     def grant(
         self,
