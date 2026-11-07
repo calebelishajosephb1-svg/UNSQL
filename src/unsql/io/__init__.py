@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from unsql.io.exporter import (
+    MAX_EXPORT_ROWS,
+    ExportFormat,
+    ExportReport,
+    export_query_results,
+    neutralize_csv_cell,
+)
 from unsql.io.import_executor import (
     AtomicityAssessment,
     ImportExecutionReport,
@@ -53,10 +60,13 @@ from unsql.io.verifier import (
 )
 
 __all__ = [
+    "MAX_EXPORT_ROWS",
     "MAX_IMPORT_BATCH_ROWS",
     "AtomicityAssessment",
     "ColumnOverride",
     "ExistingTableMode",
+    "ExportFormat",
+    "ExportReport",
     "FileFormat",
     "ImportExecutionReport",
     "ImportPlanBundle",
@@ -80,9 +90,11 @@ __all__ = [
     "compute_file_sha256",
     "default_export_dir",
     "execute_import_plan",
+    "export_query_results",
     "find_symlink_component",
     "inspect_tabular_file",
     "iter_tabular_rows",
+    "neutralize_csv_cell",
     "normalize_header_columns",
     "normalize_identifier",
     "propose_table_schema",
