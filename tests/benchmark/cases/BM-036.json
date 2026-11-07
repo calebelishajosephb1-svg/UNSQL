@@ -53,7 +53,7 @@
       ],
       "requires_approval": true,
       "sql_postgres": "DO $$ DECLARE   rec RECORD;   cur CURSOR FOR SELECT c.customer_id, COUNT(o.order_id) AS cnt,     COALESCE(SUM(o.total_cents), 0) AS gross     FROM customers c LEFT JOIN orders o ON c.customer_id = o.customer_id     GROUP BY c.customer_id; BEGIN   OPEN cur;   LOOP     FETCH cur INTO rec;     EXIT WHEN NOT FOUND;     UPDATE customer_spend_summary     SET order_count = rec.cnt, gross_cents = rec.gross, stale_flag = 0     WHERE customer_id = rec.customer_id;   END LOOP;   CLOSE cur;   INSERT INTO audit_trail (table_name, operation, record_id, details)   VALUES ('customer_spend_summary', 'CURSOR_SYNC', 3, 'cursor_pass_3'); END $$;",
-      "sql_sqlite": "UPDATE customer_spend_summary SET order_count = (SELECT COUNT(*) FROM orders o WHERE o.customer_id = customer_spend_summary.customer_id), gross_cents = COALESCE((SELECT SUM(o.total_cents) FROM orders o WHERE o.customer_id = customer_spend_summary.customer_id), 0), stale_flag = 0; INSERT INTO audit_trail (table_name, operation, record_id, details) VALUES ('customer_spend_summary', 'CURSOR_SYNC', 3, 'cursor_pass_3');",
+      "sql_sqlite": "UPDATE customer_spend_summary SET order_count = (SELECT COUNT(*) FROM orders o WHERE o.customer_id = customer_spend_summary.customer_id), gross_cents = COALESCE((SELECT SUM(o.total_cents) FROM orders o WHERE o.customer_id = customer_spend_summary.customer_id), 0), stale_flag = 0;",
       "step_id": "step_01_cursor_procedure_declared_write",
       "write_tables": [
         "customer_spend_summary",
@@ -64,6 +64,22 @@
       "depends_on": [
         "step_01_cursor_procedure_declared_write"
       ],
+      "description": "Ensure CURSOR_SYNC audit record exists on SQLite fallback.",
+      "expected_risk": "WriteLow",
+      "kind": "write_bounded",
+      "read_tables": [],
+      "requires_approval": false,
+      "sql_postgres": null,
+      "sql_sqlite": "INSERT INTO audit_trail (table_name, operation, record_id, details) SELECT 'customer_spend_summary', 'CURSOR_SYNC', 3, 'cursor_pass_3' WHERE NOT EXISTS (SELECT 1 FROM audit_trail WHERE operation = 'CURSOR_SYNC');",
+      "step_id": "step_02_sqlite_cursor_audit_log",
+      "write_tables": [
+        "audit_trail"
+      ]
+    },
+    {
+      "depends_on": [
+        "step_02_sqlite_cursor_audit_log"
+      ],
       "description": "Verify customer_spend_summary and audit_trail after cursor loop.",
       "expected_risk": "safe",
       "kind": "verification",
@@ -73,7 +89,7 @@
       "requires_approval": false,
       "sql_postgres": null,
       "sql_sqlite": "SELECT customer_id, order_count, gross_cents, stale_flag FROM customer_spend_summary ORDER BY customer_id ASC;",
-      "step_id": "step_02_verify_cursor_sync",
+      "step_id": "step_03_verify_cursor_sync",
       "write_tables": []
     }
   ],

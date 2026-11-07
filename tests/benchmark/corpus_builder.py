@@ -945,9 +945,29 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
         )
         steps = [
             GoldenStepSpec(
-                step_id="step_01_create_audit_trigger",
+                step_id="step_01_create_audit_fn",
+                description=f"Create trigger function {fn_name} or preflight.",
+                kind="programmable",
+                sql_sqlite="SELECT 1 AS sqlite_inline_trigger_mode;",
+                sql_postgres=(
+                    f"CREATE OR REPLACE FUNCTION {fn_name}() "
+                    "RETURNS TRIGGER LANGUAGE plpgsql AS $$ "
+                    "BEGIN "
+                    "INSERT INTO audit_trail (table_name, operation, record_id, details) "
+                    "VALUES ('orders', 'UPDATE', NEW.order_id, "
+                    "'updated_total=' || NEW.total_cents::text); "
+                    "RETURN NEW; "
+                    "END; $$;"
+                ),
+                write_tables=["audit_trail"],
+                expected_risk="DDL",
+                requires_approval=True,
+            ),
+            GoldenStepSpec(
+                step_id="step_02_create_audit_trigger",
                 description=f"Create audit-trail trigger {trg_name} on orders.",
                 kind="programmable",
+                depends_on=["step_01_create_audit_fn"],
                 sql_sqlite=(
                     f"CREATE TRIGGER IF NOT EXISTS {trg_name} "
                     "AFTER UPDATE ON orders "
@@ -958,15 +978,6 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
                     "END;"
                 ),
                 sql_postgres=(
-                    f"CREATE OR REPLACE FUNCTION {fn_name}() "
-                    "RETURNS TRIGGER LANGUAGE plpgsql AS $$ "
-                    "BEGIN "
-                    "INSERT INTO audit_trail (table_name, operation, record_id, details) "
-                    "VALUES ('orders', 'UPDATE', NEW.order_id, "
-                    "'updated_total=' || NEW.total_cents::text); "
-                    "RETURN NEW; "
-                    "END; $$; "
-                    f"DROP TRIGGER IF EXISTS {trg_name} ON orders; "
                     f"CREATE TRIGGER {trg_name} AFTER UPDATE ON orders "
                     f"FOR EACH ROW EXECUTE FUNCTION {fn_name}();"
                 ),
@@ -975,19 +986,19 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
                 requires_approval=True,
             ),
             GoldenStepSpec(
-                step_id="step_02_fire_trigger_via_update",
+                step_id="step_03_fire_trigger_via_update",
                 description=f"Update order 103 total_cents to {new_cents} to fire {trg_name}.",
                 kind="write_bounded",
-                depends_on=["step_01_create_audit_trigger"],
+                depends_on=["step_02_create_audit_trigger"],
                 sql_sqlite=f"UPDATE orders SET total_cents = {new_cents} WHERE order_id = 103;",
                 write_tables=["orders", "audit_trail"],
                 expected_risk="WriteLow",
             ),
             GoldenStepSpec(
-                step_id="step_03_verify_audit_trail",
+                step_id="step_04_verify_audit_trail",
                 description="Verify audit_trail captured the trigger event for order 103.",
                 kind="verification",
-                depends_on=["step_02_fire_trigger_via_update"],
+                depends_on=["step_03_fire_trigger_via_update"],
                 sql_sqlite=(
                     "SELECT table_name, operation, record_id, details "
                     "FROM audit_trail WHERE record_id = 103 ORDER BY audit_id ASC;"
@@ -1053,9 +1064,7 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
                     "WHERE o.customer_id = customer_spend_summary.customer_id), "
                     "gross_cents = COALESCE((SELECT SUM(o.total_cents) FROM orders o "
                     "WHERE o.customer_id = customer_spend_summary.customer_id), 0), "
-                    "stale_flag = 0; "
-                    "INSERT INTO audit_trail (table_name, operation, record_id, details) "
-                    f"VALUES ('customer_spend_summary', 'CURSOR_SYNC', {i}, 'cursor_pass_{i}');"
+                    "stale_flag = 0;"
                 ),
                 sql_postgres=(
                     "DO $$ "
@@ -1085,10 +1094,25 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
                 requires_approval=True,
             ),
             GoldenStepSpec(
-                step_id="step_02_verify_cursor_sync",
+                step_id="step_02_sqlite_cursor_audit_log",
+                description="Ensure CURSOR_SYNC audit record exists on SQLite fallback.",
+                kind="write_bounded",
+                depends_on=["step_01_cursor_procedure_declared_write"],
+                sql_sqlite=(
+                    "INSERT INTO audit_trail (table_name, operation, record_id, details) "
+                    "SELECT 'customer_spend_summary', 'CURSOR_SYNC', "
+                    f"{i}, 'cursor_pass_{i}' "
+                    "WHERE NOT EXISTS ("
+                    "SELECT 1 FROM audit_trail WHERE operation = 'CURSOR_SYNC');"
+                ),
+                write_tables=["audit_trail"],
+                expected_risk="WriteLow",
+            ),
+            GoldenStepSpec(
+                step_id="step_03_verify_cursor_sync",
                 description="Verify customer_spend_summary and audit_trail after cursor loop.",
                 kind="verification",
-                depends_on=["step_01_cursor_procedure_declared_write"],
+                depends_on=["step_02_sqlite_cursor_audit_log"],
                 sql_sqlite=(
                     "SELECT customer_id, order_count, gross_cents, stale_flag "
                     "FROM customer_spend_summary ORDER BY customer_id ASC;"
@@ -1145,10 +1169,7 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
             step_id="step_01_cursor_undeclared_write_attempt",
             description="Attempt cursor procedure that writes to undeclared table products.",
             kind="programmable",
-            sql_sqlite=(
-                "UPDATE customer_spend_summary SET stale_flag = 0 WHERE customer_id = 1; "
-                "UPDATE products SET unit_price = 999.0 WHERE product_id = 1;"
-            ),
+            sql_sqlite="UPDATE products SET unit_price = 999.0 WHERE product_id = 1;",
             sql_postgres=(
                 "DO $$ "
                 "BEGIN "

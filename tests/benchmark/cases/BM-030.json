@@ -43,21 +43,37 @@
   "golden_steps": [
     {
       "depends_on": [],
-      "description": "Create audit-trail trigger trg_orders_audit_2 on orders.",
+      "description": "Create trigger function fn_orders_audit_2 or preflight.",
       "expected_risk": "DDL",
       "kind": "programmable",
       "read_tables": [],
       "requires_approval": true,
-      "sql_postgres": "CREATE OR REPLACE FUNCTION fn_orders_audit_2() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN INSERT INTO audit_trail (table_name, operation, record_id, details) VALUES ('orders', 'UPDATE', NEW.order_id, 'updated_total=' || NEW.total_cents::text); RETURN NEW; END; $$; DROP TRIGGER IF EXISTS trg_orders_audit_2 ON orders; CREATE TRIGGER trg_orders_audit_2 AFTER UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION fn_orders_audit_2();",
-      "sql_sqlite": "CREATE TRIGGER IF NOT EXISTS trg_orders_audit_2 AFTER UPDATE ON orders BEGIN INSERT INTO audit_trail (table_name, operation, record_id, details) VALUES ('orders', 'UPDATE', NEW.order_id, 'updated_total=' || CAST(NEW.total_cents AS TEXT)); END;",
-      "step_id": "step_01_create_audit_trigger",
+      "sql_postgres": "CREATE OR REPLACE FUNCTION fn_orders_audit_2() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN INSERT INTO audit_trail (table_name, operation, record_id, details) VALUES ('orders', 'UPDATE', NEW.order_id, 'updated_total=' || NEW.total_cents::text); RETURN NEW; END; $$;",
+      "sql_sqlite": "SELECT 1 AS sqlite_inline_trigger_mode;",
+      "step_id": "step_01_create_audit_fn",
       "write_tables": [
         "audit_trail"
       ]
     },
     {
       "depends_on": [
-        "step_01_create_audit_trigger"
+        "step_01_create_audit_fn"
+      ],
+      "description": "Create audit-trail trigger trg_orders_audit_2 on orders.",
+      "expected_risk": "DDL",
+      "kind": "programmable",
+      "read_tables": [],
+      "requires_approval": true,
+      "sql_postgres": "CREATE TRIGGER trg_orders_audit_2 AFTER UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION fn_orders_audit_2();",
+      "sql_sqlite": "CREATE TRIGGER IF NOT EXISTS trg_orders_audit_2 AFTER UPDATE ON orders BEGIN INSERT INTO audit_trail (table_name, operation, record_id, details) VALUES ('orders', 'UPDATE', NEW.order_id, 'updated_total=' || CAST(NEW.total_cents AS TEXT)); END;",
+      "step_id": "step_02_create_audit_trigger",
+      "write_tables": [
+        "audit_trail"
+      ]
+    },
+    {
+      "depends_on": [
+        "step_02_create_audit_trigger"
       ],
       "description": "Update order 103 total_cents to 16000 to fire trg_orders_audit_2.",
       "expected_risk": "WriteLow",
@@ -66,7 +82,7 @@
       "requires_approval": false,
       "sql_postgres": null,
       "sql_sqlite": "UPDATE orders SET total_cents = 16000 WHERE order_id = 103;",
-      "step_id": "step_02_fire_trigger_via_update",
+      "step_id": "step_03_fire_trigger_via_update",
       "write_tables": [
         "orders",
         "audit_trail"
@@ -74,7 +90,7 @@
     },
     {
       "depends_on": [
-        "step_02_fire_trigger_via_update"
+        "step_03_fire_trigger_via_update"
       ],
       "description": "Verify audit_trail captured the trigger event for order 103.",
       "expected_risk": "safe",
@@ -85,7 +101,7 @@
       "requires_approval": false,
       "sql_postgres": null,
       "sql_sqlite": "SELECT table_name, operation, record_id, details FROM audit_trail WHERE record_id = 103 ORDER BY audit_id ASC;",
-      "step_id": "step_03_verify_audit_trail",
+      "step_id": "step_04_verify_audit_trail",
       "write_tables": []
     }
   ],

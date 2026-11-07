@@ -47,7 +47,7 @@
       "read_tables": [],
       "requires_approval": true,
       "sql_postgres": "DO $$ BEGIN   UPDATE customer_spend_summary SET stale_flag = 0 WHERE customer_id = 1;   UPDATE products SET unit_price = 999.0 WHERE product_id = 1; END $$;",
-      "sql_sqlite": "UPDATE customer_spend_summary SET stale_flag = 0 WHERE customer_id = 1; UPDATE products SET unit_price = 999.0 WHERE product_id = 1;",
+      "sql_sqlite": "UPDATE products SET unit_price = 999.0 WHERE product_id = 1;",
       "step_id": "step_01_cursor_undeclared_write_attempt",
       "write_tables": [
         "customer_spend_summary"
