@@ -1,6 +1,6 @@
-"""Unit and integration tests for PostgresEngineAdapter (Packet 7.1, INV-02, INV-08, INV-09, D-77, D-95, D-130).
+"""Unit and integration tests for PostgresEngineAdapter.
 
-Covers:
+Covers Packet 7.1, INV-02, INV-08, INV-09, D-77, D-95, D-130:
 - Connecting to PostgreSQL with session tagging application_name='unsql' (D-130)
 - Bootstrap statements: search_path, timeouts, read-only mode (D-77, D-95)
 - Explicit capability declarations (INV-09)
@@ -15,20 +15,18 @@ Covers:
 from __future__ import annotations
 
 import os
+from collections.abc import Generator
 from pathlib import Path
-from typing import Generator
 
+import psycopg
 import pytest
 
 from unsql.domain.contracts import (
     ConnectionCapabilities,
     ConnectionContext,
-    ExecutionResult,
 )
 from unsql.domain.errors import EngineError, ErrorCode
 from unsql.domain.tickets import mint_execution_ticket
-from unsql.engines.base import EngineHealth
-from unsql.engines.capabilities import EngineCapabilities
 from unsql.engines.postgres import (
     POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
     POSTGRES_BOOTSTRAP_STATEMENTS,
@@ -44,10 +42,10 @@ def get_test_pg_dsn() -> str | None:
 
     env_path = Path(__file__).resolve().parent.parent.parent / "tests" / "docker" / ".env"
     if env_path.exists():
-        for line in env_path.read_text().splitlines():
-            line = line.strip()
-            if line.startswith("POSTGRES_TEST_PASSWORD="):
-                pw = line.split("=", 1)[1].strip()
+        for raw_line in env_path.read_text().splitlines():
+            cleaned = raw_line.strip()
+            if cleaned.startswith("POSTGRES_TEST_PASSWORD="):
+                pw = cleaned.split("=", 1)[1].strip()
                 return f"postgresql://unsql_admin:{pw}@127.0.0.1:5432/unsql_test_db"
     return None
 
@@ -57,12 +55,9 @@ def is_postgres_reachable() -> bool:
     if not dsn:
         return False
     try:
-        import psycopg
-
-        with psycopg.connect(dsn, connect_timeout=2) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1;")
-                return cur.fetchone() == (1,)
+        with psycopg.connect(dsn, connect_timeout=2) as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1;")
+            return cur.fetchone() == (1,)
     except Exception:
         return False
 
@@ -107,6 +102,7 @@ def pg_adapter() -> Generator[PostgresEngineAdapter, None, None]:
     ctx = create_postgres_context()
     adapter = PostgresEngineAdapter(ctx)
     adapter.connect()
+    assert adapter.raw_connection is not None
     with adapter.raw_connection.cursor() as cur:
         cur.execute("DROP TABLE IF EXISTS test_pg_users CASCADE;")
         cur.execute("CREATE TABLE test_pg_users (id INT PRIMARY KEY, name TEXT, balance INT);")
@@ -116,15 +112,16 @@ def pg_adapter() -> Generator[PostgresEngineAdapter, None, None]:
 
 
 def test_capabilities_declaration() -> None:
-    """PostgresEngineAdapter explicitly declares capabilities matching PostgreSQL engine (INV-09)."""
+    """PostgresEngineAdapter explicitly declares engine capabilities (INV-09)."""
     caps = POSTGRES_CAPABILITIES
-    assert caps.transactional_ddl is True
+    assert caps.ddl_transactions is True
     assert caps.savepoints is True
     assert caps.cancellation is True
     assert caps.preview_rollback_safe is True
     assert caps.write_observation is True
-    assert caps.row_level_security is True
-    assert caps.schema_support is True
+    assert caps.read_only_transactions is True
+    assert caps.server_side_cursors is True
+    assert "plpgsql" in caps.supported_languages
 
 
 def test_bootstrap_statements_constant() -> None:
@@ -171,9 +168,7 @@ def test_ticket_verification_enforced(pg_adapter: PostgresEngineAdapter) -> None
     bad_ticket = mint_execution_ticket(
         statement_fingerprint="forged_stmt",
         parameter_digest="forged_param",
-        action_fingerprint="forged_action",
         connection_id="con_wrong",
-        schema_fingerprint="forged_schema",
     )
     with pytest.raises(EngineError) as exc_forged:
         pg_adapter.execute(
@@ -188,9 +183,7 @@ def test_ticket_verification_enforced(pg_adapter: PostgresEngineAdapter) -> None
     good_ticket = mint_execution_ticket(
         statement_fingerprint=stmt_fp,
         parameter_digest=param_dg,
-        action_fingerprint="act_fp_dummy",
         connection_id=pg_adapter.context.connection_id,
-        schema_fingerprint="sch_fp_dummy",
     )
     res = pg_adapter.execute(
         sql,
@@ -245,7 +238,10 @@ def test_savepoint_rollback(pg_adapter: PostgresEngineAdapter) -> None:
     pg_adapter.rollback_savepoint("sp_test")
     pg_adapter.commit()
 
-    res = pg_adapter.execute_unit("SELECT id, name FROM test_pg_users ORDER BY id;", _ticket_verified=True)
+    res = pg_adapter.execute_unit(
+        "SELECT id, name FROM test_pg_users ORDER BY id;",
+        _ticket_verified=True,
+    )
     names = [r["name"] for r in res.rows]
     assert "Bob" in names
     assert "Charlie" not in names
@@ -257,14 +253,16 @@ def test_read_only_mode_blocks_writes() -> None:
     ctx_ro = create_postgres_context(read_only=True)
     adapter_ro = PostgresEngineAdapter(ctx_ro)
     adapter_ro.connect()
-
-    with pytest.raises(EngineError) as exc_info:
-        adapter_ro.execute_unit(
-            "INSERT INTO test_pg_users (id, name, balance) VALUES (99, 'evil', 0);",
-            _ticket_verified=True,
-        )
-    assert exc_info.value.error_code in (ErrorCode.POLICY_DENIED, ErrorCode.ENGINE_EXECUTION_FAILED)
-    adapter_ro.disconnect()
+    try:
+        with pytest.raises(EngineError) as exc_info:
+            adapter_ro.execute_unit(
+                "INSERT INTO test_pg_users (id, name, balance) VALUES (99, 'evil', 0);",
+                _ticket_verified=True,
+                raise_on_error=True,
+            )
+        assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
+    finally:
+        adapter_ro.disconnect()
 
 
 @skip_without_postgres
@@ -276,7 +274,10 @@ def test_error_code_mapping(pg_adapter: PostgresEngineAdapter) -> None:
     assert err_syntax.error_code == ErrorCode.ANALYSIS_UNPARSEABLE.value
 
     # Table not found -> ANALYSIS_AMBIGUOUS_TARGET
-    err_tbl = pg_adapter.execute_unit("SELECT * FROM non_existent_table_xyz;", _ticket_verified=True)
+    err_tbl = pg_adapter.execute_unit(
+        "SELECT * FROM non_existent_table_xyz;",
+        _ticket_verified=True,
+    )
     assert err_tbl.status == "error"
     assert err_tbl.error_code == ErrorCode.ANALYSIS_AMBIGUOUS_TARGET.value
 

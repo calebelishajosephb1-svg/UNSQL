@@ -1,6 +1,7 @@
-"""PostgreSQL engine adapter implementation using psycopg (INV-02, INV-08, INV-09, D-77, D-95, D-130).
+"""PostgreSQL engine adapter implementation using psycopg.
 
 Implements EngineAdapter contract for PostgreSQL:
+(INV-02, INV-08, INV-09, D-77, D-95, D-130).
 - Session tagging with application_name='unsql' (D-130).
 - Bootstrap statements enforcing timeouts, explicit search_path, and read-only mode (D-77, D-95).
 - Transaction management, savepoints, and transactional DDL rollback (D-91).
@@ -13,7 +14,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Literal
 
 import psycopg
 from psycopg import errors
@@ -32,22 +33,11 @@ from unsql.domain.contracts import (
 from unsql.domain.errors import EngineError, ErrorCode
 from unsql.domain.tickets import ExecutionTicket
 from unsql.engines.base import EngineAdapter, EngineHealth
-from unsql.engines.capabilities import EngineCapabilities
+from unsql.engines.capabilities import POSTGRES_CAPABILITIES
 from unsql.engines.execution import ExecutionLimits
 from unsql.engines.introspection import compute_sha256
 
 logger = logging.getLogger(__name__)
-
-POSTGRES_CAPABILITIES = EngineCapabilities(
-    transactional_ddl=True,
-    savepoints=True,
-    cancellation=True,
-    preview_rollback_safe=True,
-    write_observation=True,
-    row_level_security=True,
-    strict_types=True,
-    schema_support=True,
-)
 
 POSTGRES_BOOTSTRAP_STATEMENTS: tuple[str, ...] = (
     "SET search_path = public;",
@@ -170,15 +160,18 @@ class PostgresEngineAdapter(EngineAdapter):
         """Signal asynchronous driver cancellation (INV-13, D-23)."""
         if self._conn is not None and not self._conn.closed:
             try:
-                self._conn.canceller().cancel()
+                self._conn.cancel_safe()
             except Exception as exc:
                 logger.warning("Error during PostgreSQL cancellation: %s", exc)
 
-    def begin(self) -> None:
+    def begin(self, *, read_only: bool = False, immediate: bool = False) -> None:
         """Begin an explicit database transaction."""
         if self._conn is None:
             raise EngineError("Not connected", error_code=ErrorCode.ENGINE_CONNECT_FAILED)
-        self._conn.execute("BEGIN;")
+        if read_only or self.context.read_only:
+            self._conn.execute("BEGIN READ ONLY;")
+        else:
+            self._conn.execute("BEGIN;")
         self._in_transaction = True
 
     def commit(self) -> None:
@@ -309,8 +302,8 @@ class PostgresEngineAdapter(EngineAdapter):
                 name=r["column_name"],
                 data_type=r["data_type"].upper(),
                 nullable=r["is_nullable"].upper() == "YES",
-                primary_key=False,
                 default_value=r["column_default"],
+                sensitive=False,
             )
             cols_by_table.setdefault(tname, []).append(c)
 
@@ -327,16 +320,19 @@ class PostgresEngineAdapter(EngineAdapter):
             cur.execute(pk_sql, (schema,))
             pk_rows = cur.fetchall()
 
-        pks_by_table: dict[str, set[str]] = {}
+        constraints_by_table: dict[str, list[TableConstraint]] = {}
+        pks_by_table: dict[str, list[str]] = {}
         for r in pk_rows:
-            pks_by_table.setdefault(r["table_name"], set()).add(r["column_name"])
+            pks_by_table.setdefault(r["table_name"], []).append(r["column_name"])
 
-        # Update primary_key flag on columns
-        for tname, cols in cols_by_table.items():
-            pk_set = pks_by_table.get(tname, set())
-            for idx, c in enumerate(cols):
-                if c.name in pk_set:
-                    cols[idx] = c.model_copy(update={"primary_key": True})
+        for tname, pcols in pks_by_table.items():
+            constraints_by_table.setdefault(tname, []).append(
+                TableConstraint(
+                    name=f"pk_{tname}",
+                    type="primary_key",
+                    columns=sorted(pcols),
+                )
+            )
 
         # 4. Query indexes
         idx_sql = """
@@ -374,22 +370,24 @@ class PostgresEngineAdapter(EngineAdapter):
         tables: list[TableMetadata] = []
         for tr in table_rows:
             tname = tr["relname"]
+            rls_enabled = bool(tr.get("relrowsecurity", False))
             t_cols = cols_by_table.get(tname, [])
+            t_constraints = constraints_by_table.get(tname, [])
             t_indexes = indexes_by_table.get(tname, [])
             tbl_dict = {
                 "name": tname,
                 "columns": [c.model_dump() for c in t_cols],
-                "constraints": [],
+                "constraints": [k.model_dump() for k in t_constraints],
                 "indexes": [i.model_dump() for i in t_indexes],
             }
             obj_fp = compute_sha256(tbl_dict)
             tables.append(
                 TableMetadata(
                     name=tname,
+                    row_level_security=rls_enabled,
                     columns=t_cols,
-                    constraints=[],
+                    constraints=t_constraints,
                     indexes=t_indexes,
-                    row_count=None,
                     object_fingerprint=obj_fp,
                 )
             )
@@ -418,25 +416,45 @@ class PostgresEngineAdapter(EngineAdapter):
             routines=[],
         )
 
-    def _map_postgres_error(self, exc: Exception) -> ErrorCode:
+    def normalize_error(self, exc: Exception) -> EngineError:
+        """Map native PostgreSQL exceptions to structured EngineError codes (D-13)."""
+        msg = str(exc)
+        sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+        code = self._map_postgres_error(exc)
+        return EngineError(
+            message=msg,
+            error_code=code,
+            native_code=sqlstate,
+            native_message=msg,
+        )
+
+    def _map_postgres_error(self, exc: Exception) -> ErrorCode:  # noqa: PLR0911
         """Map psycopg error class to canonical ErrorCode."""
         if isinstance(exc, errors.SyntaxError):
             return ErrorCode.ANALYSIS_UNPARSEABLE
         if isinstance(exc, (errors.UndefinedTable, errors.UndefinedColumn)):
             return ErrorCode.ANALYSIS_AMBIGUOUS_TARGET
-        if isinstance(exc, (errors.UniqueViolation, errors.CheckViolation, errors.NotNullViolation)):
-            return ErrorCode.INTERNAL_STATE_VIOLATION
+        if isinstance(
+            exc,
+            (
+                errors.UniqueViolation,
+                errors.CheckViolation,
+                errors.NotNullViolation,
+                errors.IntegrityError,
+            ),
+        ):
+            return ErrorCode.ENGINE_CONSTRAINT_VIOLATION
         if isinstance(exc, errors.InsufficientPrivilege):
-            return ErrorCode.ENGINE_PERMISSION_DENIED
+            return ErrorCode.POLICY_DENIED
         if isinstance(exc, errors.QueryCanceled):
             return ErrorCode.ENGINE_CANCELLED
         if isinstance(exc, errors.LockNotAvailable):
             return ErrorCode.ENGINE_LOCK_TIMEOUT
         if isinstance(exc, errors.ReadOnlySqlTransaction):
             return ErrorCode.POLICY_DENIED
-        return ErrorCode.ENGINE_EXECUTION_FAILED
+        return ErrorCode.INTERNAL_UNEXPECTED
 
-    def execute_unit(  # noqa: PLR0912, PLR0913
+    def execute_unit(  # noqa: PLR0913
         self,
         sql: str,
         params: Any = None,
@@ -458,19 +476,26 @@ class PostgresEngineAdapter(EngineAdapter):
         if self._conn is None:
             self.connect()
 
-        assert self._conn is not None
+        if self._conn is None:
+            raise EngineError(
+                "PostgreSQL connection is not open",
+                error_code=ErrorCode.ENGINE_CONNECT_FAILED,
+            )
 
         # Verify ticket if enforced and not pre-verified
-        if self.enforce_tickets and not _ticket_verified:
-            if not self.verify_ticket(
+        if (
+            self.enforce_tickets
+            and not _ticket_verified
+            and not self.verify_ticket(
                 ticket,
                 statement_fingerprint=statement_fingerprint or "",
                 parameter_digest=parameter_digest or "",
-            ):
-                raise EngineError(
-                    "Missing or invalid ExecutionTicket (D-70, INV-02)",
-                    error_code=ErrorCode.POLICY_DENIED,
-                )
+            )
+        ):
+            raise EngineError(
+                "Missing or invalid ExecutionTicket (D-70, INV-02)",
+                error_code=ErrorCode.POLICY_DENIED,
+            )
 
         # Parameter translation: convert :name to %(name)s if dict
         exec_sql = sql
@@ -501,6 +526,9 @@ class PostgresEngineAdapter(EngineAdapter):
                         rows = cur.fetchall()
 
                 dur = (time.perf_counter() - start_time) * 1000.0
+                outcome: Literal[
+                    "committed", "rolled_back", "non_transactional", "outcome_unknown"
+                ] = "committed" if not self._in_transaction else "non_transactional"
                 return ExecutionResult(
                     schema_version="1.0",
                     step_id=sid,
@@ -510,7 +538,7 @@ class PostgresEngineAdapter(EngineAdapter):
                     rows=rows,
                     truncated=truncated,
                     execution_time_ms=round(dur, 2),
-                    transaction_outcome="committed" if not self._in_transaction else "non_transactional",
+                    transaction_outcome=outcome,
                     cancellation_state="not_cancelled",
                     verification_result=VerificationResult(passed=True, details="Execution ok"),
                 )

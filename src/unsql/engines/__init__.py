@@ -28,6 +28,11 @@ from unsql.engines.execution import (
 )
 from unsql.engines.guidance import ConnectionGuidance, generate_connection_guidance
 from unsql.engines.introspection import introspect_sqlite
+from unsql.engines.postgres import (
+    POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
+    POSTGRES_BOOTSTRAP_STATEMENTS,
+    PostgresEngineAdapter,
+)
 from unsql.engines.sqlite import SqliteEngineAdapter
 
 __all__ = [
@@ -38,6 +43,8 @@ __all__ = [
     "HARD_MAX_ROWS",
     "MYSQL_CAPABILITIES",
     "ORACLE_CAPABILITIES",
+    "POSTGRES_BOOTSTRAP_READONLY_STATEMENTS",
+    "POSTGRES_BOOTSTRAP_STATEMENTS",
     "POSTGRES_CAPABILITIES",
     "SQLITE_CAPABILITIES",
     "ConnectionGuidance",
@@ -46,6 +53,7 @@ __all__ = [
     "EngineHealth",
     "ExecutionLimits",
     "ParameterStyle",
+    "PostgresEngineAdapter",
     "ResourceDrift",
     "SchemaDriftReport",
     "SqliteEngineAdapter",
