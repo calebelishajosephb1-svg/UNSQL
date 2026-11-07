@@ -26,7 +26,13 @@ from unsql.engines.execution import (
     format_cell_value,
     format_execution_rows,
 )
-from unsql.engines.guidance import ConnectionGuidance, generate_connection_guidance
+from unsql.engines.guidance import (
+    ConnectionGuidance,
+    generate_connection_guidance,
+    generate_pg_dump_guidance,
+    generate_pg_restore_guidance,
+    generate_pgpass_entry,
+)
 from unsql.engines.introspection import introspect_sqlite
 from unsql.engines.postgres import (
     POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
@@ -61,5 +67,8 @@ __all__ = [
     "format_cell_value",
     "format_execution_rows",
     "generate_connection_guidance",
+    "generate_pg_dump_guidance",
+    "generate_pg_restore_guidance",
+    "generate_pgpass_entry",
     "introspect_sqlite",
 ]

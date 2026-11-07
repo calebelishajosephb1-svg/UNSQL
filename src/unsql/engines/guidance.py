@@ -6,6 +6,7 @@ Enforces INV-15, D-15, and D-161.
 from __future__ import annotations
 
 import shlex
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -65,6 +66,32 @@ def _guidance_sqlite(context: ConnectionContext, shell_syntax: ShellType) -> Con
     )
 
 
+def _parse_postgres_conn_info(
+    context: ConnectionContext,
+) -> tuple[str, str, str, str, str | None]:
+    """Parse (host, port, user, db, password) from context.database_name or context properties."""
+    db_raw = context.database_name.strip()
+    host = "127.0.0.1"
+    port = "5432"
+    user = context.role_name or "postgres"
+    db = db_raw or "postgres"
+    password = context.secret_references.get("password")
+
+    if db_raw.startswith(("postgresql://", "postgres://")):
+        parsed = urllib.parse.urlparse(db_raw)
+        if parsed.hostname:
+            host = parsed.hostname
+        if parsed.port:
+            port = str(parsed.port)
+        if parsed.username:
+            user = parsed.username
+        if parsed.password:
+            password = parsed.password
+        db = parsed.path.lstrip("/") if parsed.path and parsed.path != "/" else "postgres"
+
+    return host, port, user, db, password
+
+
 def _guidance_postgres(
     context: ConnectionContext,
     shell_syntax: ShellType,
@@ -72,18 +99,146 @@ def _guidance_postgres(
 ) -> ConnectionGuidance:
     client = "psql"
     notes: list[str] = []
-    host = "127.0.0.1"
-    port = "5432"
-    user = context.role_name or "postgres"
-    db = context.database_name or "postgres"
+    host, port, user, db, password = _parse_postgres_conn_info(context)
 
     args = ["-h", host, "-p", port, "-U", user, "-d", db]
-    env_vars: dict[str, str] = {}
-    has_secret = bool(context.secret_references)
 
-    if has_secret:
+    if context.read_only:
+        args.extend(["-v", "default_transaction_read_only=on"])
+        notes.append("Connecting in read-only mode (default_transaction_read_only=on)")
+
+    if context.schema_name and context.schema_name != "public":
+        args.extend(["-c", f"SET search_path = {context.schema_name};"])
+        notes.append(f"Configured search_path to '{context.schema_name}'")
+
+    env_vars: dict[str, str] = {}
+    if password:
         if reveal_secrets:
-            env_vars["PGPASSWORD"] = context.secret_references.get("password", "[UNRESOLVED]")
+            env_vars["PGPASSWORD"] = password
+            notes.append("WARNING: Plaintext credentials exposed via reveal_secrets")
+            is_redacted = False
+        else:
+            env_vars["PGPASSWORD"] = "[REDACTED]"
+            notes.append("Password withheld by default (INV-15)")
+            is_redacted = True
+    else:
+        is_redacted = False
+
+    quoted_args = " ".join(_quote_arg(a, shell_syntax) for a in args)
+    cmd = f"{client} {quoted_args}"
+    return ConnectionGuidance(
+        client_executable=client,
+        command_line=cmd,
+        environment_variables=env_vars,
+        shell_notes=notes,
+        is_redacted=is_redacted,
+    )
+
+
+def generate_pgpass_entry(
+    context: ConnectionContext,
+    *,
+    reveal_secrets: bool = False,
+) -> str:
+    """Generate a .pgpass formatted entry: hostname:port:database:username:password (D-161)."""
+    host, port, user, db, password = _parse_postgres_conn_info(context)
+    pw_str = password if (reveal_secrets and password) else "[REDACTED]"
+    return f"{host}:{port}:{db}:{user}:{pw_str}"
+
+
+def generate_pg_dump_guidance(  # noqa: PLR0913
+    context: ConnectionContext,
+    *,
+    target_file: str,
+    format_type: Literal["custom", "plain", "directory", "tar"] = "custom",
+    schema_only: bool = False,
+    data_only: bool = False,
+    table: str | None = None,
+    shell_syntax: ShellType = "pwsh",
+    reveal_secrets: bool = False,
+) -> ConnectionGuidance:
+    """Generate shell-safe, secret-safe pg_dump command guidance (INV-15, D-161)."""
+    client = "pg_dump"
+    host, port, user, db, password = _parse_postgres_conn_info(context)
+    notes: list[str] = []
+    args = ["-h", host, "-p", port, "-U", user]
+
+    fmt_flag = {
+        "custom": "-F c",
+        "plain": "-F p",
+        "directory": "-F d",
+        "tar": "-F t",
+    }.get(format_type, "-F c")
+    args.extend(fmt_flag.split())
+
+    if schema_only:
+        args.append("-s")
+        notes.append("Dumping schema definition only (-s)")
+    elif data_only:
+        args.append("-a")
+        notes.append("Dumping data only (-a)")
+
+    if table:
+        args.extend(["-t", table])
+
+    args.extend(["-f", target_file])
+    args.append(db)
+
+    env_vars: dict[str, str] = {}
+    if password:
+        if reveal_secrets:
+            env_vars["PGPASSWORD"] = password
+            notes.append("WARNING: Plaintext credentials exposed via reveal_secrets")
+            is_redacted = False
+        else:
+            env_vars["PGPASSWORD"] = "[REDACTED]"
+            notes.append("Password withheld by default (INV-15)")
+            is_redacted = True
+    else:
+        is_redacted = False
+
+    quoted_args = " ".join(_quote_arg(a, shell_syntax) for a in args)
+    cmd = f"{client} {quoted_args}"
+    return ConnectionGuidance(
+        client_executable=client,
+        command_line=cmd,
+        environment_variables=env_vars,
+        shell_notes=notes,
+        is_redacted=is_redacted,
+    )
+
+
+def generate_pg_restore_guidance(  # noqa: PLR0913
+    context: ConnectionContext,
+    *,
+    source_file: str,
+    clean: bool = False,
+    single_transaction: bool = False,
+    table: str | None = None,
+    shell_syntax: ShellType = "pwsh",
+    reveal_secrets: bool = False,
+) -> ConnectionGuidance:
+    """Generate shell-safe, secret-safe pg_restore command guidance (INV-15, D-161)."""
+    client = "pg_restore"
+    host, port, user, db, password = _parse_postgres_conn_info(context)
+    notes: list[str] = []
+    args = ["-h", host, "-p", port, "-U", user, "-d", db]
+
+    if clean:
+        args.append("--clean")
+        notes.append("Drop database objects before recreating them (--clean)")
+    if single_transaction:
+        args.append("--single-transaction")
+        notes.append("Restore as a single atomic transaction (--single-transaction)")
+    if table:
+        args.extend(["-t", table])
+
+    args.append(source_file)
+
+    env_vars: dict[str, str] = {}
+    if password:
+        if reveal_secrets:
+            env_vars["PGPASSWORD"] = password
             notes.append("WARNING: Plaintext credentials exposed via reveal_secrets")
             is_redacted = False
         else:
