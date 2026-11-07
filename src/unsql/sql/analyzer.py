@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import tomllib
 from dataclasses import dataclass
@@ -24,6 +25,8 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.ids import StepID
 from unsql.sql.parser import ParsedStatement
+
+logger = logging.getLogger(__name__)
 
 StatementKind = Literal[
     "select",
@@ -347,8 +350,19 @@ _SQLGLOT_KEY_TO_SQLITE = {
     "rand": "random",
 }
 
+_SQLGLOT_KEY_TO_POSTGRES = {
+    "time_to_str": "to_char",
+    "timetostr": "to_char",
+    "timestamp_trunc": "date_trunc",
+    "timestamptrunc": "date_trunc",
+    "group_concat": "string_agg",
+    "groupconcat": "string_agg",
+    "str_position": "strpos",
+    "strposition": "strpos",
+}
 
-def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:
+
+def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa: PLR0911
     """Extract canonical function name for dialect."""
     if isinstance(func, exp.Anonymous):
         name = str(func.this).strip().lower()
@@ -366,6 +380,17 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:
             return _SQLGLOT_KEY_TO_SQLITE[sn]
         if func.key.lower() in _SQLGLOT_KEY_TO_SQLITE:
             return _SQLGLOT_KEY_TO_SQLITE[func.key.lower()]
+    elif dialect == "postgres":
+        if sn in _SQLGLOT_KEY_TO_POSTGRES:
+            return _SQLGLOT_KEY_TO_POSTGRES[sn]
+        if func.key.lower() in _SQLGLOT_KEY_TO_POSTGRES:
+            return _SQLGLOT_KEY_TO_POSTGRES[func.key.lower()]
+        try:
+            native_sql = func.sql(dialect="postgres").split("(")[0].strip().lower()
+            if native_sql and not any(ch in native_sql for ch in " ,;:"):
+                return native_sql
+        except Exception as exc:
+            logger.debug("Failed extracting native postgres function name: %s", exc)
 
     return sn
 
@@ -444,12 +469,20 @@ def _classify_ddl_risk(ast: Expr, raw_sql: str) -> RiskClass:
     return "structural"
 
 
-def _classify_select_risk(ast: Expr, raw_sql: str, findings: list[str]) -> RiskClass:
+def _classify_select_risk(ast: Expr, raw_sql: str, findings: list[str]) -> RiskClass:  # noqa: PLR0911
     upper = raw_sql.upper()
     if upper.startswith("EXPLAIN") and "ANALYZE" in upper:
+        if any(term in upper for term in ("DROP", "TRUNCATE")):
+            findings.append("EXPLAIN ANALYZE on destructive statement executes real changes (D-95)")
+            return "destructive_structural"
+        if any(term in upper for term in ("DELETE", "UPDATE", "INSERT")):
+            findings.append("EXPLAIN ANALYZE on mutating statement executes real mutations (D-95)")
+            return "broad_write"
         findings.append("EXPLAIN ANALYZE detected (structural)")
         return "structural"
-    if "FOR UPDATE" in upper or "FOR SHARE" in upper:
+    if ast.find(exp.Lock) or re.search(
+        r"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(?:KEY\s+)?SHARE\b", upper
+    ):
         findings.append("Locking SELECT clause (FOR UPDATE / FOR SHARE)")
         return "broad_write"
     if list(ast.find_all(exp.Into)):
@@ -523,7 +556,8 @@ def analyze_statement(
     read_res, write_res, targets = _extract_resources(ast, kind)
     target_table = write_res[0] if write_res else None
 
-    func_findings, has_denied_func = _validate_functions(ast, dialect=dialect)
+    eff_dialect = statement.dialect if statement.dialect else dialect
+    func_findings, has_denied_func = _validate_functions(ast, dialect=eff_dialect)
     findings: list[str] = list(func_findings)
 
     ctx = _AnalysisContext(

@@ -416,6 +416,42 @@ class PostgresEngineAdapter(EngineAdapter):
             routines=[],
         )
 
+    def explain(
+        self,
+        sql: str,
+        params: Any = None,
+        *,
+        format_json: bool = True,
+        analyze: bool = False,
+    ) -> list[dict[str, Any]] | list[str]:
+        """Execute PostgreSQL EXPLAIN preflight query without executing mutations (D-95)."""
+        if analyze or "ANALYZE" in sql.upper():
+            raise EngineError(
+                "EXPLAIN ANALYZE is forbidden for preflight: it executes mutations (D-95)",
+                error_code=ErrorCode.POLICY_DENIED,
+            )
+        if self._conn is None:
+            self.connect()
+        if self._conn is None:
+            raise EngineError("Not connected", error_code=ErrorCode.ENGINE_CONNECT_FAILED)
+
+        fmt = "(FORMAT JSON)" if format_json else ""
+        explain_sql = f"EXPLAIN {fmt} {sql}".strip()
+
+        with self._conn.cursor() as cur:
+            cur.execute(explain_sql, params)
+            rows = cur.fetchall()
+            if format_json:
+                result: list[dict[str, Any]] = []
+                for r in rows:
+                    plan_data = r.get("QUERY PLAN")
+                    if isinstance(plan_data, list):
+                        result.extend(plan_data)
+                    elif isinstance(plan_data, dict):
+                        result.append(plan_data)
+                return result
+            return [str(next(iter(r.values()))) for r in rows]
+
     def normalize_error(self, exc: Exception) -> EngineError:
         """Map native PostgreSQL exceptions to structured EngineError codes (D-13)."""
         msg = str(exc)
@@ -428,8 +464,26 @@ class PostgresEngineAdapter(EngineAdapter):
             native_message=msg,
         )
 
-    def _map_postgres_error(self, exc: Exception) -> ErrorCode:  # noqa: PLR0911
-        """Map psycopg error class to canonical ErrorCode."""
+    def _map_postgres_error(self, exc: Exception) -> ErrorCode:  # noqa: PLR0911, PLR0912
+        """Map psycopg error class or SQLSTATE to canonical ErrorCode."""
+        sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+        if sqlstate:
+            state = str(sqlstate).strip().upper()
+            if state == "42601":
+                return ErrorCode.ANALYSIS_UNPARSEABLE
+            if state in ("42P01", "42703"):
+                return ErrorCode.ANALYSIS_AMBIGUOUS_TARGET
+            if state in ("23505", "23503", "23502", "23514"):
+                return ErrorCode.ENGINE_CONSTRAINT_VIOLATION
+            if state in ("42501", "25006"):
+                return ErrorCode.POLICY_DENIED
+            if state == "57014":
+                return ErrorCode.ENGINE_CANCELLED
+            if state == "55P03":
+                return ErrorCode.ENGINE_LOCK_TIMEOUT
+            if state in ("57P01", "57P02", "57P03"):
+                return ErrorCode.ENGINE_CONNECT_FAILED
+
         if isinstance(exc, errors.SyntaxError):
             return ErrorCode.ANALYSIS_UNPARSEABLE
         if isinstance(exc, (errors.UndefinedTable, errors.UndefinedColumn)):
@@ -444,14 +498,14 @@ class PostgresEngineAdapter(EngineAdapter):
             ),
         ):
             return ErrorCode.ENGINE_CONSTRAINT_VIOLATION
-        if isinstance(exc, errors.InsufficientPrivilege):
+        if isinstance(exc, (errors.InsufficientPrivilege, errors.ReadOnlySqlTransaction)):
             return ErrorCode.POLICY_DENIED
         if isinstance(exc, errors.QueryCanceled):
             return ErrorCode.ENGINE_CANCELLED
         if isinstance(exc, errors.LockNotAvailable):
             return ErrorCode.ENGINE_LOCK_TIMEOUT
-        if isinstance(exc, errors.ReadOnlySqlTransaction):
-            return ErrorCode.POLICY_DENIED
+        if isinstance(exc, errors.OperationalError):
+            return ErrorCode.ENGINE_CONNECT_FAILED
         return ErrorCode.INTERNAL_UNEXPECTED
 
     def execute_unit(  # noqa: PLR0913
