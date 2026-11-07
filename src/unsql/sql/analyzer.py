@@ -553,14 +553,13 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
 
 
 def _classify_ddl_risk(ast: Expr, raw_sql: str) -> RiskClass:
-    if isinstance(ast, exp.Drop):
+    upper = raw_sql.strip().upper()
+    if isinstance(ast, exp.Drop) or upper.startswith("DROP "):
         return "destructive_structural"
-    if isinstance(ast, exp.TruncateTable) or "TRUNCATE" in raw_sql.upper():
+    if isinstance(ast, exp.TruncateTable) or "TRUNCATE" in upper:
         return "destructive_structural"
-    if isinstance(ast, exp.Alter):
-        upper = raw_sql.upper()
-        if any(w in upper for w in ("DROP", "MODIFY", "TYPE")):
-            return "destructive_structural"
+    if isinstance(ast, exp.Alter) and any(w in upper for w in ("DROP", "MODIFY", "TYPE")):
+        return "destructive_structural"
     return "structural"
 
 

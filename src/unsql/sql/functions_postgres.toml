@@ -93,6 +93,7 @@ scalar = [
     "regexp_split_to_array",
     "regexp_split_to_table",
     # Array functions
+    "array",
     "array_length",
     "array_lower",
     "array_upper",
