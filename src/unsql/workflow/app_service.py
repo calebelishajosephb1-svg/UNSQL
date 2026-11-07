@@ -34,6 +34,7 @@ from unsql.workflow.sessions import (
     get_session_transcript,
     list_audit_sessions,
 )
+from unsql.workflow.unsql_md import init_unsql_md
 
 
 class AppService:
@@ -100,6 +101,7 @@ class AppService:
             "/report": self._handle_report_command,
             "/sessions": self._handle_sessions_command,
             "/session": self._handle_sessions_command,
+            "/init": self._handle_init_command,
         }
         if cmd in handlers:
             return handlers[cmd](args)
@@ -328,6 +330,48 @@ class AppService:
             output=f"Unknown sessions subcommand '{subcmd}'. Usage: /sessions [list | show <id>]",
             command_name="/sessions",
         )
+
+    def _handle_init_command(self, args: list[str]) -> CommandResult:
+        overwrite = False
+        target_dir = Path.cwd()
+        if args:
+            first = args[0].lower()
+            if first in {"overwrite", "force"}:
+                overwrite = True
+            else:
+                target_dir = Path(args[0])
+                if len(args) > 1 and args[1].lower() in {"overwrite", "force"}:
+                    overwrite = True
+
+        target_file = target_dir / "UNSQL.md"
+        if target_file.exists() and not overwrite:
+            return CommandResult(
+                success=False,
+                output=(
+                    "UNSQL.md already exists in current directory. "
+                    "Use '/init overwrite' to replace it."
+                ),
+                command_name="/init",
+            )
+
+        try:
+            snapshot = self.gateway.adapter.introspect()
+            path, _ = init_unsql_md(
+                working_dir=target_dir,
+                snapshot=snapshot,
+                overwrite=overwrite,
+            )
+            return CommandResult(
+                success=True,
+                output=f"Initialized UNSQL.md at '{path}' and recorded hash trust.",
+                command_name="/init",
+            )
+        except Exception as exc:
+            return CommandResult(
+                success=False,
+                output=f"Failed to initialize UNSQL.md: {exc}",
+                command_name="/init",
+            )
 
     def list_sessions(
         self,
