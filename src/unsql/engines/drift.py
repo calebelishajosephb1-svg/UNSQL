@@ -9,10 +9,13 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from unsql.domain.contracts import (
+    MaterializedViewMetadata,
     RoutineMetadata,
     SchemaSnapshot,
+    SequenceMetadata,
     TableMetadata,
     TriggerMetadata,
+    TypeMetadata,
     ViewMetadata,
 )
 
@@ -21,7 +24,15 @@ from unsql.domain.contracts import (
 class ResourceDrift:
     """Detailed structural difference for a specific database object."""
 
-    kind: Literal["table", "view", "trigger", "routine"]
+    kind: Literal[
+        "table",
+        "view",
+        "trigger",
+        "routine",
+        "sequence",
+        "type",
+        "materialized_view",
+    ]
     name: str
     change_type: Literal["added", "removed", "modified"]
     details: list[str] = field(default_factory=list)
@@ -245,6 +256,102 @@ def _diff_routines(
     return added, removed, modified
 
 
+def _diff_sequences(
+    base_sequences: list[SequenceMetadata],
+    target_sequences: list[SequenceMetadata],
+) -> tuple[list[str], list[str], list[ResourceDrift]]:
+    added: list[str] = []
+    removed: list[str] = []
+    modified: list[ResourceDrift] = []
+
+    b_map = {s.name: s for s in base_sequences}
+    t_map = {s.name: s for s in target_sequences}
+
+    for name in sorted(t_map.keys() - b_map.keys()):
+        added.append(f"sequence:{name}")
+    for name in sorted(b_map.keys() - t_map.keys()):
+        removed.append(f"sequence:{name}")
+    for name in sorted(b_map.keys() & t_map.keys()):
+        bs = b_map[name]
+        ts = t_map[name]
+        if bs.object_fingerprint != ts.object_fingerprint:
+            modified.append(
+                ResourceDrift(
+                    kind="sequence",
+                    name=name,
+                    change_type="modified",
+                    details=["sequence definition modified"],
+                    old_fingerprint=bs.object_fingerprint,
+                    new_fingerprint=ts.object_fingerprint,
+                )
+            )
+    return added, removed, modified
+
+
+def _diff_types(
+    base_types: list[TypeMetadata],
+    target_types: list[TypeMetadata],
+) -> tuple[list[str], list[str], list[ResourceDrift]]:
+    added: list[str] = []
+    removed: list[str] = []
+    modified: list[ResourceDrift] = []
+
+    b_map = {t.name: t for t in base_types}
+    t_map = {t.name: t for t in target_types}
+
+    for name in sorted(t_map.keys() - b_map.keys()):
+        added.append(f"type:{name}")
+    for name in sorted(b_map.keys() - t_map.keys()):
+        removed.append(f"type:{name}")
+    for name in sorted(b_map.keys() & t_map.keys()):
+        bt = b_map[name]
+        tt = t_map[name]
+        if bt.object_fingerprint != tt.object_fingerprint:
+            modified.append(
+                ResourceDrift(
+                    kind="type",
+                    name=name,
+                    change_type="modified",
+                    details=["type or enum definition modified"],
+                    old_fingerprint=bt.object_fingerprint,
+                    new_fingerprint=tt.object_fingerprint,
+                )
+            )
+    return added, removed, modified
+
+
+def _diff_materialized_views(
+    base_mvs: list[MaterializedViewMetadata],
+    target_mvs: list[MaterializedViewMetadata],
+) -> tuple[list[str], list[str], list[ResourceDrift]]:
+    added: list[str] = []
+    removed: list[str] = []
+    modified: list[ResourceDrift] = []
+
+    b_map = {m.name: m for m in base_mvs}
+    t_map = {m.name: m for m in target_mvs}
+
+    for name in sorted(t_map.keys() - b_map.keys()):
+        added.append(f"materialized_view:{name}")
+    for name in sorted(b_map.keys() - t_map.keys()):
+        removed.append(f"materialized_view:{name}")
+    for name in sorted(b_map.keys() & t_map.keys()):
+        bm = b_map[name]
+        tm = t_map[name]
+        if bm.object_fingerprint != tm.object_fingerprint:
+            modified.append(
+                ResourceDrift(
+                    kind="materialized_view",
+                    name=name,
+                    change_type="modified",
+                    details=["materialized view definition modified"],
+                    old_fingerprint=bm.object_fingerprint,
+                    new_fingerprint=tm.object_fingerprint,
+                )
+            )
+    return added, removed, modified
+
+
 def detect_schema_drift(base: SchemaSnapshot, target: SchemaSnapshot) -> SchemaDriftReport:
     """Compare two SchemaSnapshots and produce a structured differential report (D-75)."""
     if base.schema_fingerprint == target.schema_fingerprint:
@@ -277,6 +384,23 @@ def detect_schema_drift(base: SchemaSnapshot, target: SchemaSnapshot) -> SchemaD
     added_resources.extend(r_add)
     removed_resources.extend(r_rem)
     modified_resources.extend(r_mod)
+
+    seq_add, seq_rem, seq_mod = _diff_sequences(base.sequences, target.sequences)
+    added_resources.extend(seq_add)
+    removed_resources.extend(seq_rem)
+    modified_resources.extend(seq_mod)
+
+    typ_add, typ_rem, typ_mod = _diff_types(base.types, target.types)
+    added_resources.extend(typ_add)
+    removed_resources.extend(typ_rem)
+    modified_resources.extend(typ_mod)
+
+    mv_add, mv_rem, mv_mod = _diff_materialized_views(
+        base.materialized_views, target.materialized_views
+    )
+    added_resources.extend(mv_add)
+    removed_resources.extend(mv_rem)
+    modified_resources.extend(mv_mod)
 
     has_drift = bool(added_resources or removed_resources or modified_resources)
     return SchemaDriftReport(

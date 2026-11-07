@@ -156,6 +156,38 @@ class RoutineMetadata(BaseModel):
     object_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class SequenceMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    name: str
+    schema_name: str = "public"
+    data_type: str = "bigint"
+    start_value: int = 1
+    increment_by: int = 1
+    min_value: int | None = None
+    max_value: int | None = None
+    object_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class TypeMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    name: str
+    schema_name: str = "public"
+    kind: Literal["enum", "composite", "domain", "base"]
+    base_type: str | None = None
+    values: list[str] = Field(default_factory=list)
+    object_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class MaterializedViewMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    name: str
+    schema_name: str = "public"
+    columns: list[TableColumn] = Field(default_factory=list)
+    populated: bool = True
+    source_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    object_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class SchemaSnapshot(ContractModel):
     """Complete captured schema metadata with stable cryptographic fingerprint."""
 
@@ -166,6 +198,9 @@ class SchemaSnapshot(ContractModel):
     views: list[ViewMetadata]
     triggers: list[TriggerMetadata]
     routines: list[RoutineMetadata]
+    sequences: list[SequenceMetadata] = Field(default_factory=list)
+    types: list[TypeMetadata] = Field(default_factory=list)
+    materialized_views: list[MaterializedViewMetadata] = Field(default_factory=list)
 
 
 # --- StatementProposal ---

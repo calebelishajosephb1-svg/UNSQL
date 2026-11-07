@@ -13,13 +13,16 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from unsql.domain.contracts import (
+    MaterializedViewMetadata,
     RoutineMetadata,
     SchemaSnapshot,
+    SequenceMetadata,
     TableColumn,
     TableConstraint,
     TableIndex,
     TableMetadata,
     TriggerMetadata,
+    TypeMetadata,
     ViewMetadata,
 )
 
@@ -279,6 +282,39 @@ def _introspect_triggers(cursor: sqlite3.Cursor) -> list[TriggerMetadata]:
     return triggers
 
 
+def _introspect_sqlite_sequences(cursor: sqlite3.Cursor) -> list[SequenceMetadata]:
+    """Introspect sqlite_sequence table if present (auto-increment counters)."""
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence';")
+    if not cursor.fetchone():
+        return []
+
+    cursor.execute("SELECT name, seq FROM sqlite_sequence ORDER BY name;")
+    sequences: list[SequenceMetadata] = []
+    for row in cursor.fetchall():
+        s_name = str(row[0])
+        seq_val = int(row[1]) if row[1] is not None else 0
+        s_dict = {
+            "name": s_name,
+            "schema_name": "main",
+            "data_type": "integer",
+            "start_value": 1,
+            "increment_by": 1,
+            "last_value": seq_val,
+        }
+        s_fp = compute_sha256(s_dict)
+        sequences.append(
+            SequenceMetadata(
+                name=s_name,
+                schema_name="main",
+                data_type="integer",
+                start_value=1,
+                increment_by=1,
+                object_fingerprint=s_fp,
+            )
+        )
+    return sequences
+
+
 def introspect_sqlite(adapter: SqliteEngineAdapter) -> SchemaSnapshot:
     """Extract complete normalized schema snapshot from connected SQLite database."""
     conn = adapter.raw_connection
@@ -289,15 +325,21 @@ def introspect_sqlite(adapter: SqliteEngineAdapter) -> SchemaSnapshot:
     tables = _introspect_tables(cursor)
     views = _introspect_views(cursor)
     triggers = _introspect_triggers(cursor)
+    sequences = _introspect_sqlite_sequences(cursor)
     cursor.close()
 
     routines: list[RoutineMetadata] = []
+    types: list[TypeMetadata] = []
+    materialized_views: list[MaterializedViewMetadata] = []
 
     schema_dict = {
         "tables": [t.object_fingerprint for t in tables],
         "views": [v.object_fingerprint for v in views],
         "triggers": [tr.object_fingerprint for tr in triggers],
         "routines": [r.object_fingerprint for r in routines],
+        "sequences": [s.object_fingerprint for s in sequences],
+        "types": [tp.object_fingerprint for tp in types],
+        "materialized_views": [mv.object_fingerprint for mv in materialized_views],
     }
     schema_fp = compute_sha256(schema_dict)
     capture_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -310,4 +352,7 @@ def introspect_sqlite(adapter: SqliteEngineAdapter) -> SchemaSnapshot:
         views=views,
         triggers=triggers,
         routines=routines,
+        sequences=sequences,
+        types=types,
+        materialized_views=materialized_views,
     )

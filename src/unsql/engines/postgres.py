@@ -12,6 +12,7 @@ Implements EngineAdapter contract for PostgreSQL:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import re
 import time
@@ -24,12 +25,18 @@ from psycopg.rows import dict_row
 from unsql.domain.contracts import (
     ConnectionContext,
     ExecutionResult,
+    MaterializedViewMetadata,
+    RoutineMetadata,
     SchemaSnapshot,
+    SequenceMetadata,
     TableColumn,
     TableConstraint,
     TableIndex,
     TableMetadata,
+    TriggerMetadata,
+    TypeMetadata,
     VerificationResult,
+    ViewMetadata,
 )
 from unsql.domain.errors import EngineError, ErrorCode
 from unsql.domain.tickets import ExecutionTicket
@@ -278,134 +285,20 @@ class PostgresEngineAdapter(EngineAdapter):
             ]
 
     def introspect(self) -> SchemaSnapshot:
-        """Extract complete schema snapshot and compute canonical fingerprint (D-75, D-95)."""
+        """Extract schema snapshot and compute canonical fingerprint (D-75, D-95, D-121)."""
         if self._conn is None:
             raise EngineError("Not connected", error_code=ErrorCode.ENGINE_CONNECT_FAILED)
 
         schema = self.context.schema_name or "public"
         capture_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
-        # 1. Query tables and RLS flags (D-95)
-        table_sql = """
-            SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
-            FROM pg_class c
-            JOIN pg_namespace n ON c.relnamespace = n.oid
-            WHERE n.nspname = %s AND c.relkind IN ('r', 'p')
-            ORDER BY c.relname;
-        """
-        with self._conn.cursor() as cur:
-            cur.execute(table_sql, (schema,))
-            table_rows = cur.fetchall()
-
-        # 2. Query columns
-        col_sql = """
-            SELECT 
-                table_name, column_name, ordinal_position,
-                is_nullable, data_type, column_default
-            FROM information_schema.columns
-            WHERE table_schema = %s
-            ORDER BY table_name, ordinal_position;
-        """
-        with self._conn.cursor() as cur:
-            cur.execute(col_sql, (schema,))
-            col_rows = cur.fetchall()
-
-        cols_by_table: dict[str, list[TableColumn]] = {}
-        for r in col_rows:
-            tname = r["table_name"]
-            c = TableColumn(
-                name=r["column_name"],
-                data_type=r["data_type"].upper(),
-                nullable=r["is_nullable"].upper() == "YES",
-                default_value=r["column_default"],
-                sensitive=False,
-            )
-            cols_by_table.setdefault(tname, []).append(c)
-
-        # 3. Query primary keys
-        pk_sql = """
-            SELECT tc.table_name, kcu.column_name
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-              AND tc.table_schema = kcu.table_schema
-            WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = %s;
-        """
-        with self._conn.cursor() as cur:
-            cur.execute(pk_sql, (schema,))
-            pk_rows = cur.fetchall()
-
-        constraints_by_table: dict[str, list[TableConstraint]] = {}
-        pks_by_table: dict[str, list[str]] = {}
-        for r in pk_rows:
-            pks_by_table.setdefault(r["table_name"], []).append(r["column_name"])
-
-        for tname, pcols in pks_by_table.items():
-            constraints_by_table.setdefault(tname, []).append(
-                TableConstraint(
-                    name=f"pk_{tname}",
-                    type="primary_key",
-                    columns=sorted(pcols),
-                )
-            )
-
-        # 4. Query indexes
-        idx_sql = """
-            SELECT
-                t.relname AS table_name,
-                i.relname AS index_name,
-                ix.indisunique AS is_unique,
-                ARRAY(
-                    SELECT pg_get_indexdef(ix.indexrelid, k + 1, true)
-                    FROM generate_subscripts(ix.indkey, 1) as k
-                    ORDER BY k
-                ) AS column_names
-            FROM pg_index ix
-            JOIN pg_class t ON t.oid = ix.indrelid
-            JOIN pg_class i ON i.oid = ix.indexrelid
-            JOIN pg_namespace n ON n.oid = t.relnamespace
-            WHERE n.nspname = %s AND NOT ix.indisprimary
-            ORDER BY t.relname, i.relname;
-        """
-        with self._conn.cursor() as cur:
-            cur.execute(idx_sql, (schema,))
-            idx_rows = cur.fetchall()
-
-        indexes_by_table: dict[str, list[TableIndex]] = {}
-        for r in idx_rows:
-            tname = r["table_name"]
-            idx_obj = TableIndex(
-                name=r["index_name"],
-                columns=list(r["column_names"]),
-                unique=r["is_unique"],
-                partial=False,
-            )
-            indexes_by_table.setdefault(tname, []).append(idx_obj)
-
-        tables: list[TableMetadata] = []
-        for tr in table_rows:
-            tname = tr["relname"]
-            rls_enabled = bool(tr.get("relrowsecurity", False))
-            t_cols = cols_by_table.get(tname, [])
-            t_constraints = constraints_by_table.get(tname, [])
-            t_indexes = indexes_by_table.get(tname, [])
-            tbl_dict = {
-                "name": tname,
-                "columns": [c.model_dump() for c in t_cols],
-                "constraints": [k.model_dump() for k in t_constraints],
-                "indexes": [i.model_dump() for i in t_indexes],
-            }
-            obj_fp = compute_sha256(tbl_dict)
-            tables.append(
-                TableMetadata(
-                    name=tname,
-                    row_level_security=rls_enabled,
-                    columns=t_cols,
-                    constraints=t_constraints,
-                    indexes=t_indexes,
-                    object_fingerprint=obj_fp,
-                )
-            )
+        tables, cols_by_table = _query_pg_tables(self._conn, schema)
+        views = _query_pg_views(self._conn, schema, cols_by_table)
+        triggers = _query_pg_triggers(self._conn, schema)
+        routines = _query_pg_routines(self._conn, schema)
+        sequences = _query_pg_sequences(self._conn, schema)
+        types = _query_pg_types(self._conn, schema)
+        materialized_views = _query_pg_materialized_views(self._conn, schema, cols_by_table)
 
         schema_dict = {
             "connection_id": self.context.connection_id,
@@ -414,9 +307,30 @@ class PostgresEngineAdapter(EngineAdapter):
                 {"name": t.name, "object_fingerprint": t.object_fingerprint}
                 for t in sorted(tables, key=lambda x: x.name)
             ],
-            "views": [],
-            "triggers": [],
-            "routines": [],
+            "views": [
+                {"name": v.name, "object_fingerprint": v.object_fingerprint}
+                for v in sorted(views, key=lambda x: x.name)
+            ],
+            "triggers": [
+                {"name": tr.name, "object_fingerprint": tr.object_fingerprint}
+                for tr in sorted(triggers, key=lambda x: x.name)
+            ],
+            "routines": [
+                {"name": r.name, "object_fingerprint": r.object_fingerprint}
+                for r in sorted(routines, key=lambda x: x.name)
+            ],
+            "sequences": [
+                {"name": s.name, "object_fingerprint": s.object_fingerprint}
+                for s in sorted(sequences, key=lambda x: x.name)
+            ],
+            "types": [
+                {"name": tp.name, "object_fingerprint": tp.object_fingerprint}
+                for tp in sorted(types, key=lambda x: x.name)
+            ],
+            "materialized_views": [
+                {"name": mv.name, "object_fingerprint": mv.object_fingerprint}
+                for mv in sorted(materialized_views, key=lambda x: x.name)
+            ],
         }
         schema_fp = compute_sha256(schema_dict)
 
@@ -426,9 +340,12 @@ class PostgresEngineAdapter(EngineAdapter):
             capture_time=capture_time,
             schema_fingerprint=schema_fp,
             tables=tables,
-            views=[],
-            triggers=[],
-            routines=[],
+            views=views,
+            triggers=triggers,
+            routines=routines,
+            sequences=sequences,
+            types=types,
+            materialized_views=materialized_views,
         )
 
     def explain(
@@ -653,3 +570,427 @@ class PostgresEngineAdapter(EngineAdapter):
             ):
                 with contextlib.suppress(Exception), self._conn.cursor() as cur_rst:
                     cur_rst.execute("SET statement_timeout = 30000;")
+
+
+def _query_pg_tables(
+    conn: psycopg.Connection[dict[str, Any]], schema: str
+) -> tuple[list[TableMetadata], dict[str, list[TableColumn]]]:
+    table_sql = """
+        SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+        FROM pg_class c
+        JOIN pg_namespace n ON c.relnamespace = n.oid
+        WHERE n.nspname = %s AND c.relkind IN ('r', 'p')
+        ORDER BY c.relname;
+    """
+    with conn.cursor() as cur:
+        cur.execute(table_sql, (schema,))
+        table_rows = cur.fetchall()
+
+    col_sql = """
+        SELECT 
+            table_name, column_name, ordinal_position,
+            is_nullable, data_type, column_default
+        FROM information_schema.columns
+        WHERE table_schema = %s
+        ORDER BY table_name, ordinal_position;
+    """
+    with conn.cursor() as cur:
+        cur.execute(col_sql, (schema,))
+        col_rows = cur.fetchall()
+
+    cols_by_table: dict[str, list[TableColumn]] = {}
+    for r in col_rows:
+        tname = r["table_name"]
+        c = TableColumn(
+            name=r["column_name"],
+            data_type=r["data_type"].upper(),
+            nullable=r["is_nullable"].upper() == "YES",
+            default_value=r["column_default"],
+            sensitive=False,
+        )
+        cols_by_table.setdefault(tname, []).append(c)
+
+    pk_sql = """
+        SELECT tc.table_name, kcu.column_name
+        FROM information_schema.table_constraints tc
+        JOIN information_schema.key_column_usage kcu
+          ON tc.constraint_name = kcu.constraint_name
+          AND tc.table_schema = kcu.table_schema
+        WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = %s;
+    """
+    with conn.cursor() as cur:
+        cur.execute(pk_sql, (schema,))
+        pk_rows = cur.fetchall()
+
+    constraints_by_table: dict[str, list[TableConstraint]] = {}
+    pks_by_table: dict[str, list[str]] = {}
+    for r in pk_rows:
+        pks_by_table.setdefault(r["table_name"], []).append(r["column_name"])
+
+    for tname, pcols in pks_by_table.items():
+        constraints_by_table.setdefault(tname, []).append(
+            TableConstraint(
+                name=f"pk_{tname}",
+                type="primary_key",
+                columns=sorted(pcols),
+            )
+        )
+
+    idx_sql = """
+        SELECT
+            t.relname AS table_name,
+            i.relname AS index_name,
+            ix.indisunique AS is_unique,
+            ARRAY(
+                SELECT pg_get_indexdef(ix.indexrelid, k + 1, true)
+                FROM generate_subscripts(ix.indkey, 1) as k
+                ORDER BY k
+            ) AS column_names
+        FROM pg_index ix
+        JOIN pg_class t ON t.oid = ix.indrelid
+        JOIN pg_class i ON i.oid = ix.indexrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = %s AND NOT ix.indisprimary
+        ORDER BY t.relname, i.relname;
+    """
+    with conn.cursor() as cur:
+        cur.execute(idx_sql, (schema,))
+        idx_rows = cur.fetchall()
+
+    indexes_by_table: dict[str, list[TableIndex]] = {}
+    for r in idx_rows:
+        tname = r["table_name"]
+        idx_obj = TableIndex(
+            name=r["index_name"],
+            columns=list(r["column_names"]),
+            unique=r["is_unique"],
+            partial=False,
+        )
+        indexes_by_table.setdefault(tname, []).append(idx_obj)
+
+    tables: list[TableMetadata] = []
+    for tr in table_rows:
+        tname = tr["relname"]
+        rls_enabled = bool(tr.get("relrowsecurity", False))
+        t_cols = cols_by_table.get(tname, [])
+        t_constraints = constraints_by_table.get(tname, [])
+        t_indexes = indexes_by_table.get(tname, [])
+        tbl_dict = {
+            "name": tname,
+            "columns": [c.model_dump() for c in t_cols],
+            "constraints": [k.model_dump() for k in t_constraints],
+            "indexes": [i.model_dump() for i in t_indexes],
+        }
+        obj_fp = compute_sha256(tbl_dict)
+        tables.append(
+            TableMetadata(
+                name=tname,
+                row_level_security=rls_enabled,
+                columns=t_cols,
+                constraints=t_constraints,
+                indexes=t_indexes,
+                object_fingerprint=obj_fp,
+            )
+        )
+    return tables, cols_by_table
+
+
+def _query_pg_views(
+    conn: psycopg.Connection[dict[str, Any]],
+    schema: str,
+    cols_by_table: dict[str, list[TableColumn]],
+) -> list[ViewMetadata]:
+    view_sql = """
+        SELECT c.relname AS view_name, pg_get_viewdef(c.oid) AS definition
+        FROM pg_class c
+        JOIN pg_namespace n ON c.relnamespace = n.oid
+        WHERE n.nspname = %s AND c.relkind = 'v'
+        ORDER BY c.relname;
+    """
+    views: list[ViewMetadata] = []
+    with conn.cursor() as cur:
+        cur.execute(view_sql, (schema,))
+        for vr in cur.fetchall():
+            v_name = vr["view_name"]
+            v_cols = cols_by_table.get(v_name, [])
+            v_def = vr["definition"] or ""
+            v_hash = hashlib.sha256(v_def.encode("utf-8")).hexdigest()
+            v_dict = {
+                "name": v_name,
+                "columns": [c.model_dump() for c in v_cols],
+                "source_hash": v_hash,
+            }
+            v_fp = compute_sha256(v_dict)
+            views.append(ViewMetadata(name=v_name, columns=v_cols, object_fingerprint=v_fp))
+    return views
+
+
+def _query_pg_triggers(
+    conn: psycopg.Connection[dict[str, Any]], schema: str
+) -> list[TriggerMetadata]:
+    trig_sql = """
+        SELECT 
+            t.tgname AS trigger_name,
+            c.relname AS table_name,
+            CASE 
+                WHEN (t.tgtype::int & 2) = 2 THEN 'before'
+                WHEN (t.tgtype::int & 64) = 64 THEN 'instead_of'
+                ELSE 'after'
+            END AS timing,
+            ARRAY[
+                CASE WHEN (t.tgtype::int & 4) = 4 THEN 'insert' ELSE NULL END,
+                CASE WHEN (t.tgtype::int & 8) = 8 THEN 'delete' ELSE NULL END,
+                CASE WHEN (t.tgtype::int & 16) = 16 THEN 'update' ELSE NULL END
+            ] AS raw_events,
+            pg_get_expr(t.tgqual, t.tgrelid) AS when_clause,
+            pg_get_triggerdef(t.oid, true) AS trigger_def
+        FROM pg_trigger t
+        JOIN pg_class c ON t.tgrelid = c.oid
+        JOIN pg_namespace n ON c.relnamespace = n.oid
+        WHERE NOT t.tgisinternal
+          AND n.nspname = %s
+        ORDER BY c.relname, t.tgname;
+    """
+    triggers: list[TriggerMetadata] = []
+    with conn.cursor() as cur:
+        cur.execute(trig_sql, (schema,))
+        for tr in cur.fetchall():
+            tr_name = tr["trigger_name"]
+            tbl_name = tr["table_name"]
+            timing_val = tr["timing"]
+            raw_ev = tr["raw_events"] or []
+            ev_list: list[Literal["insert", "update", "delete"]] = [
+                e for e in raw_ev if e in ("insert", "update", "delete")
+            ]
+            if not ev_list:
+                ev_list = ["insert"]
+            when_txt = tr["when_clause"]
+            tr_def = tr["trigger_def"] or ""
+            tr_hash = hashlib.sha256(tr_def.encode("utf-8")).hexdigest()
+            tr_dict = {
+                "name": tr_name,
+                "table_name": tbl_name,
+                "timing": timing_val,
+                "events": ev_list,
+                "when_clause": when_txt,
+                "source_hash": tr_hash,
+            }
+            tr_fp = compute_sha256(tr_dict)
+            triggers.append(
+                TriggerMetadata(
+                    name=tr_name,
+                    table_name=tbl_name,
+                    timing=timing_val,
+                    events=ev_list,
+                    when_clause=when_txt,
+                    source_hash=tr_hash,
+                    object_fingerprint=tr_fp,
+                )
+            )
+    return triggers
+
+
+def _query_pg_routines(
+    conn: psycopg.Connection[dict[str, Any]], schema: str
+) -> list[RoutineMetadata]:
+    routine_sql = """
+        SELECT 
+            p.proname AS routine_name,
+            CASE WHEN p.prokind = 'p' THEN 'procedure' ELSE 'function' END AS kind,
+            l.lanname AS language,
+            CASE 
+                WHEN p.provolatile = 'i' THEN 'immutable'
+                WHEN p.provolatile = 's' THEN 'stable'
+                ELSE 'volatile'
+            END AS volatility,
+            p.prosecdef AS security_definer,
+            pg_get_functiondef(p.oid) AS routine_def
+        FROM pg_proc p
+        JOIN pg_namespace n ON p.pronamespace = n.oid
+        JOIN pg_language l ON p.prolang = l.oid
+        WHERE n.nspname = %s
+          AND p.prokind IN ('f', 'p')
+        ORDER BY p.proname;
+    """
+    routines: list[RoutineMetadata] = []
+    with conn.cursor() as cur:
+        cur.execute(routine_sql, (schema,))
+        for rr in cur.fetchall():
+            r_name = rr["routine_name"]
+            r_kind = rr["kind"]
+            r_lang = rr["language"]
+            r_vol = rr["volatility"]
+            r_secdef = bool(rr["security_definer"])
+            r_def = rr["routine_def"] or ""
+            r_hash = hashlib.sha256(r_def.encode("utf-8")).hexdigest()
+            r_dict = {
+                "name": r_name,
+                "kind": r_kind,
+                "language": r_lang,
+                "compile_status": "valid",
+                "volatility": r_vol,
+                "security_definer": r_secdef,
+                "source_hash": r_hash,
+            }
+            r_fp = compute_sha256(r_dict)
+            routines.append(
+                RoutineMetadata(
+                    name=r_name,
+                    kind=r_kind,
+                    language=r_lang,
+                    compile_status="valid",
+                    volatility=r_vol,
+                    security_definer=r_secdef,
+                    source_hash=r_hash,
+                    object_fingerprint=r_fp,
+                )
+            )
+    return routines
+
+
+def _query_pg_sequences(
+    conn: psycopg.Connection[dict[str, Any]], schema: str
+) -> list[SequenceMetadata]:
+    seq_sql = """
+        SELECT 
+            sequencename,
+            data_type,
+            start_value,
+            min_value,
+            max_value,
+            increment_by
+        FROM pg_sequences
+        WHERE schemaname = %s
+        ORDER BY sequencename;
+    """
+    sequences: list[SequenceMetadata] = []
+    with conn.cursor() as cur:
+        cur.execute(seq_sql, (schema,))
+        for sr in cur.fetchall():
+            s_name = sr["sequencename"]
+            s_dtype = sr["data_type"] or "bigint"
+            s_start = int(sr["start_value"]) if sr["start_value"] is not None else 1
+            s_inc = int(sr["increment_by"]) if sr["increment_by"] is not None else 1
+            s_min = int(sr["min_value"]) if sr["min_value"] is not None else None
+            s_max = int(sr["max_value"]) if sr["max_value"] is not None else None
+            s_dict = {
+                "name": s_name,
+                "schema_name": schema,
+                "data_type": s_dtype,
+                "start_value": s_start,
+                "increment_by": s_inc,
+                "min_value": s_min,
+                "max_value": s_max,
+            }
+            s_fp = compute_sha256(s_dict)
+            sequences.append(
+                SequenceMetadata(
+                    name=s_name,
+                    schema_name=schema,
+                    data_type=s_dtype,
+                    start_value=s_start,
+                    increment_by=s_inc,
+                    min_value=s_min,
+                    max_value=s_max,
+                    object_fingerprint=s_fp,
+                )
+            )
+    return sequences
+
+
+def _query_pg_types(conn: psycopg.Connection[dict[str, Any]], schema: str) -> list[TypeMetadata]:
+    type_sql = """
+        SELECT 
+            t.typname AS type_name,
+            CASE 
+                WHEN t.typtype = 'e' THEN 'enum'
+                WHEN t.typtype = 'd' THEN 'domain'
+                WHEN t.typtype = 'c' THEN 'composite'
+                ELSE 'base'
+            END AS kind,
+            format_type(t.typbasetype, t.typtypmod) AS base_type,
+            ARRAY(
+                SELECT e.enumlabel
+                FROM pg_enum e
+                WHERE e.enumtypid = t.oid
+                ORDER BY e.enumsortorder
+            ) AS enum_values
+        FROM pg_type t
+        JOIN pg_namespace n ON t.typnamespace = n.oid
+        LEFT JOIN pg_class c ON t.typrelid = c.oid
+        WHERE n.nspname = %s
+          AND (t.typtype IN ('e', 'd') OR (t.typtype = 'c' AND c.relkind = 'c'))
+        ORDER BY t.typname;
+    """
+    types: list[TypeMetadata] = []
+    with conn.cursor() as cur:
+        cur.execute(type_sql, (schema,))
+        for tr in cur.fetchall():
+            t_name = tr["type_name"]
+            t_kind = tr["kind"]
+            t_base = tr["base_type"] if tr["base_type"] != "-" else None
+            t_vals = [str(x) for x in (tr["enum_values"] or [])]
+            t_dict = {
+                "name": t_name,
+                "schema_name": schema,
+                "kind": t_kind,
+                "base_type": t_base,
+                "values": t_vals,
+            }
+            t_fp = compute_sha256(t_dict)
+            types.append(
+                TypeMetadata(
+                    name=t_name,
+                    schema_name=schema,
+                    kind=t_kind,
+                    base_type=t_base,
+                    values=t_vals,
+                    object_fingerprint=t_fp,
+                )
+            )
+    return types
+
+
+def _query_pg_materialized_views(
+    conn: psycopg.Connection[dict[str, Any]],
+    schema: str,
+    cols_by_table: dict[str, list[TableColumn]],
+) -> list[MaterializedViewMetadata]:
+    mv_sql = """
+        SELECT 
+            c.relname AS mv_name,
+            c.relispopulated AS populated,
+            pg_get_viewdef(c.oid) AS definition
+        FROM pg_class c
+        JOIN pg_namespace n ON c.relnamespace = n.oid
+        WHERE n.nspname = %s AND c.relkind = 'm'
+        ORDER BY c.relname;
+    """
+    materialized_views: list[MaterializedViewMetadata] = []
+    with conn.cursor() as cur:
+        cur.execute(mv_sql, (schema,))
+        for mr in cur.fetchall():
+            mv_name = mr["mv_name"]
+            mv_pop = bool(mr["populated"])
+            mv_def = mr["definition"] or ""
+            mv_hash = hashlib.sha256(mv_def.encode("utf-8")).hexdigest()
+            mv_cols = cols_by_table.get(mv_name, [])
+            mv_dict = {
+                "name": mv_name,
+                "schema_name": schema,
+                "columns": [c.model_dump() for c in mv_cols],
+                "populated": mv_pop,
+                "source_hash": mv_hash,
+            }
+            mv_fp = compute_sha256(mv_dict)
+            materialized_views.append(
+                MaterializedViewMetadata(
+                    name=mv_name,
+                    schema_name=schema,
+                    columns=mv_cols,
+                    populated=mv_pop,
+                    source_hash=mv_hash,
+                    object_fingerprint=mv_fp,
+                )
+            )
+    return materialized_views
