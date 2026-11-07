@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from unsql.io.import_executor import (
+    AtomicityAssessment,
+    ImportExecutionReport,
+    assess_import_atomicity,
+    execute_import_plan,
+)
 from unsql.io.import_planner import (
     MAX_IMPORT_BATCH_ROWS,
     ExistingTableMode,
@@ -44,9 +50,11 @@ from unsql.io.schema_proposal import (
 
 __all__ = [
     "MAX_IMPORT_BATCH_ROWS",
+    "AtomicityAssessment",
     "ColumnOverride",
     "ExistingTableMode",
     "FileFormat",
+    "ImportExecutionReport",
     "ImportPlanBundle",
     "InferredColumnSpec",
     "InspectionLimits",
@@ -61,10 +69,12 @@ __all__ = [
     "SchemaProposal",
     "SheetInfo",
     "apply_schema_overrides",
+    "assess_import_atomicity",
     "build_import_plan",
     "coerce_cell_value",
     "compute_file_sha256",
     "default_export_dir",
+    "execute_import_plan",
     "find_symlink_component",
     "inspect_tabular_file",
     "iter_tabular_rows",
