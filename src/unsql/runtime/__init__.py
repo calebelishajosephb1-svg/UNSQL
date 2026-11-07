@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from unsql.runtime.cancellation import (
+    CancellationCoordinator,
+    CancellationToken,
+    ExecutionOutcomeState,
+    SafeBoundary,
+    StepCancelledError,
+)
 from unsql.runtime.dag import (
     PlanCycleError,
     PlanDAG,
@@ -55,9 +62,12 @@ __all__ = [
     "STEP_TRANSITIONS",
     "TURN_TERMINAL_STATES",
     "TURN_TRANSITIONS",
+    "CancellationCoordinator",
+    "CancellationToken",
     "DerivedResultTracker",
     "ExecutionGateway",
     "ExecutionGatewayResponse",
+    "ExecutionOutcomeState",
     "GroundingManager",
     "GroundingSnapshot",
     "IllegalStateTransitionError",
@@ -74,10 +84,12 @@ __all__ = [
     "RequestKind",
     "ResultReference",
     "RoutingDecision",
+    "SafeBoundary",
     "SessionOrchestrator",
     "SingleStepPlanProposal",
     "SingleStepPlanner",
     "StaleDerivedResultError",
+    "StepCancelledError",
     "StepState",
     "StepStateMachine",
     "TransactionCoordinator",

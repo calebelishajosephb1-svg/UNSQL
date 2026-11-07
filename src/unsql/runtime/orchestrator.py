@@ -26,6 +26,7 @@ from unsql.events.bus import Event, EventBus
 from unsql.policy.modes import ExecutionMode
 from unsql.providers.base import ProviderAdapter
 from unsql.providers.contracts import ChatMessage, GenerationRequest, MessageRole
+from unsql.runtime.cancellation import CancellationToken
 from unsql.runtime.dag import PlanDAG, resolve_parameter_references
 from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
@@ -91,18 +92,38 @@ class SessionOrchestrator:
         )
         self.event_bus.publish(evt)
 
-    def execute_turn(  # noqa: PLR0912, PLR0915
+    def execute_turn(  # noqa: PLR0911, PLR0912, PLR0915
         self,
         user_prompt: str,
         *,
         provider: ProviderAdapter | None = None,
         mode: ExecutionMode | None = None,
         turn_id: str | None = None,
+        cancellation_token: CancellationToken | None = None,
     ) -> TurnResult:
         """Execute a complete single-step turn through the full safe lifecycle."""
         tid = turn_id or TurnID.generate().value
         start_time = time.perf_counter()
         turn_sm = TurnStateMachine(turn_id=tid, initial_state=TurnState.RECEIVED)
+
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            dur = (time.perf_counter() - start_time) * 1000.0
+            turn_sm.transition_to(TurnState.CANCELLED, reason="Cancelled before turn start")
+            summary = "Turn cancelled before start at safe boundary."
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Cancelled", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Cancelled",
+                step_results=[],
+                duration_ms=round(dur, 2),
+            )
 
         self._emit_event(
             "turn.received",
@@ -284,6 +305,26 @@ class SessionOrchestrator:
                 provider=active_provider,
                 mode=mode,
                 turn_id=tid,
+                cancellation_token=cancellation_token,
+            )
+
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            dur = (time.perf_counter() - start_time) * 1000.0
+            turn_sm.transition_to(TurnState.CANCELLED, reason="Cancelled before model call")
+            summary = "Turn cancelled before model call."
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Cancelled", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Cancelled",
+                step_results=[],
+                duration_ms=round(dur, 2),
             )
 
         if active_provider is None:
@@ -296,6 +337,7 @@ class SessionOrchestrator:
             provider=active_provider,
             mode=mode,
             turn_id=tid,
+            cancellation_token=cancellation_token,
         )
 
     def execute_plan(  # noqa: PLR0912, PLR0913, PLR0915
@@ -308,11 +350,41 @@ class SessionOrchestrator:
         provider: ProviderAdapter | None = None,
         mode: ExecutionMode | None = None,
         turn_id: str | None = None,
+        cancellation_token: CancellationToken | None = None,
     ) -> TurnResult:
         """Execute a validated multi-step plan advancing through ready-step topological order."""
         tid = turn_id or TurnID.generate().value
         start_time = time.perf_counter()
         turn_sm = TurnStateMachine(turn_id=tid, initial_state=TurnState.RECEIVED)
+
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            dur = (time.perf_counter() - start_time) * 1000.0
+            turn_sm.transition_to(TurnState.CANCELLED, reason="Cancelled before plan execution")
+            cancelled_results: list[dict[str, Any]] = [
+                {
+                    "step_id": s.step_id,
+                    "status": "cancelled",
+                    "rows_affected": 0,
+                    "error": "Cancelled before start",
+                }
+                for s in plan.steps
+            ]
+            summary = f"Plan {plan.plan_id} cancelled before start."
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Cancelled", "summary": summary},
+                turn_id=tid,
+                plan_id=plan.plan_id,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=plan.plan_id,
+                outcome="Cancelled",
+                step_results=cancelled_results,
+                duration_ms=round(dur, 2),
+            )
 
         self._emit_event(
             "turn.received",
@@ -388,11 +460,15 @@ class SessionOrchestrator:
         active_provider = provider or self.default_provider
 
         while True:
+            if cancellation_token is not None and cancellation_token.is_cancelled:
+                break
             ready_ids = dag.get_ready_step_ids(completed=completed_ids, failed=failed_ids)
             if not ready_ids:
                 break
 
             for sid in ready_ids:
+                if cancellation_token is not None and cancellation_token.is_cancelled:
+                    break
                 step = dag.step_map[sid]
                 step_sm = StepStateMachine(step_id=step.step_id, initial_state=StepState.STEP_READY)
                 self._emit_event(
@@ -573,10 +649,16 @@ class SessionOrchestrator:
                 break
 
         # Invalidate / mark remaining unexecuted steps
+        was_cancelled = cancellation_token is not None and cancellation_token.is_cancelled
         blocked_ids = dag.get_blocked_step_ids(failed_ids)
         for step in plan.steps:
             if step.step_id not in completed_ids and step.step_id not in failed_ids:
-                status = "blocked_by_failure" if step.step_id in blocked_ids else "skipped"
+                if was_cancelled:
+                    status = "cancelled"
+                elif step.step_id in blocked_ids:
+                    status = "blocked_by_failure"
+                else:
+                    status = "skipped"
                 step_results.append(
                     {
                         "step_id": step.step_id,
@@ -587,9 +669,22 @@ class SessionOrchestrator:
                 )
 
         dur = (time.perf_counter() - start_time) * 1000.0
-        if len(completed_ids) == len(plan.steps):
+        has_unknown = any(r.get("status") == "outcome_unknown" for r in step_results)
+        if has_unknown:
+            turn_sm.transition_to(
+                TurnState.OUTCOME_UNKNOWN, reason="One or more steps had outcome unknown"
+            )
+            outcome: Literal["Success", "Partial", "Failed", "Cancelled", "Unknown"] = "Unknown"
+            summary = f"Plan {plan.plan_id} ended with unknown outcome."
+        elif was_cancelled:
+            turn_sm.transition_to(TurnState.CANCELLED, reason="Turn was cancelled")
+            outcome = "Cancelled"
+            count_done = len(completed_ids)
+            total_steps = len(plan.steps)
+            summary = f"Plan {plan.plan_id} cancelled ({count_done}/{total_steps} steps completed)."
+        elif len(completed_ids) == len(plan.steps):
             turn_sm.transition_to(TurnState.TURN_SUCCEEDED, reason="All plan steps executed")
-            outcome: Literal["Success", "Partial", "Failed", "Cancelled", "Unknown"] = "Success"
+            outcome = "Success"
             summary = f"Successfully executed plan {plan.plan_id} ({len(plan.steps)} steps)."
         elif completed_ids:
             turn_sm.transition_to(TurnState.TURN_FAILED, reason="Some steps failed")
