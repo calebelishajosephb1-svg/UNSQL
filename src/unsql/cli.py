@@ -12,7 +12,9 @@ import argparse
 import io
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
+from unsql.config.loader import get_default_user_data_dir
 from unsql.domain.contracts import (
     Actor,
     ConnectionCapabilities,
@@ -197,6 +199,33 @@ def _handle_run(  # noqa: PLR0911, PLR0912
         adapter.disconnect()
 
 
+def _handle_report(
+    parsed: argparse.Namespace,
+    stdout: io.StringIO,
+    stderr: io.StringIO,
+) -> int:
+    """Handle 'unsql report <turn_id>' subcommand (D-138)."""
+    turn_id = getattr(parsed, "turn_id", None)
+    if not turn_id:
+        stderr.write("Usage: unsql report <turn_id>\n")
+        return 1
+
+    reports_dir = get_default_user_data_dir() / "reports"
+    report_file = reports_dir / f"{turn_id}.md"
+
+    if report_file.exists():
+        stdout.write(report_file.read_text(encoding="utf-8"))
+        return 0
+
+    target_path = Path(turn_id)
+    if target_path.exists() and target_path.is_file():
+        stdout.write(target_path.read_text(encoding="utf-8"))
+        return 0
+
+    stderr.write(f"Turn report not found for '{turn_id}'\n")
+    return 1
+
+
 def run_cli(args: Sequence[str] | None = None) -> tuple[int, str, str]:
     """In-process execution of CLI commands returning (exit_code, stdout_str, stderr_str)."""
     parser = build_cli_parser()
@@ -217,6 +246,10 @@ def run_cli(args: Sequence[str] | None = None) -> tuple[int, str, str]:
 
     if parsed.subcommand == "run":
         code = _handle_run(parsed, out_buf, err_buf)
+        return code, out_buf.getvalue(), err_buf.getvalue()
+
+    if parsed.subcommand == "report":
+        code = _handle_report(parsed, out_buf, err_buf)
         return code, out_buf.getvalue(), err_buf.getvalue()
 
     out_buf.write(

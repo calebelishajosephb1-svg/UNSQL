@@ -27,6 +27,7 @@ from unsql.workflow.plan_files import (
     verify_plan_fingerprint,
     write_plan_files,
 )
+from unsql.workflow.reports import generate_and_save_turn_report
 
 
 class AppService:
@@ -87,6 +88,8 @@ class AppService:
             return self._handle_mode_command(args)
         if cmd == "/plan":
             return self._handle_plan_command(args)
+        if cmd == "/report":
+            return self._handle_report_command(args)
 
         # Delegate to orchestrator command handler
         return self.orchestrator.command_handler.handle(
@@ -244,3 +247,41 @@ class AppService:
     ) -> tuple[bool, str | None]:
         """Verify that a plan's schema fingerprint matches the live database schema (D-137)."""
         return verify_plan_fingerprint(plan, current_fingerprint)
+
+    def _handle_report_command(self, args: list[str]) -> CommandResult:
+        if not args:
+            return CommandResult(
+                success=False,
+                output="Usage: /report <turn_id | path_to_report.md>",
+                command_name="/report",
+            )
+        target = args[0]
+        target_path = Path(target)
+        if target_path.exists() and target_path.is_file():
+            content = target_path.read_text(encoding="utf-8")
+            return CommandResult(success=True, output=content, command_name="/report")
+
+        reports_dir = get_default_user_data_dir() / "reports"
+        candidate = reports_dir / f"{target}.md"
+        if candidate.exists():
+            content = candidate.read_text(encoding="utf-8")
+            return CommandResult(success=True, output=content, command_name="/report")
+
+        return CommandResult(
+            success=False,
+            output=f"Report not found for '{target}'.",
+            command_name="/report",
+        )
+
+    def generate_turn_report(
+        self,
+        turn_id: str,
+        session_id: str,
+        data_dir: Path | str | None = None,
+    ) -> Path:
+        """Generate and save turn report markdown from audit events (D-138)."""
+        return generate_and_save_turn_report(
+            turn_id=turn_id,
+            session_id=session_id,
+            data_dir=data_dir,
+        )

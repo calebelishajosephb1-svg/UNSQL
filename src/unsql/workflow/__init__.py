@@ -18,6 +18,10 @@ from unsql.workflow.plan_files import (
     verify_plan_fingerprint,
     write_plan_files,
 )
+from unsql.workflow.reports import (
+    generate_and_save_turn_report,
+    render_turn_report_markdown,
+)
 from unsql.workflow.safety_net import (
     MAX_AUTO_SAFETY_NET_ROWS,
     MAX_INTERACTIVE_SAFETY_NET_ROWS,
@@ -55,11 +59,13 @@ __all__ = [
     "build_compensating_sql",
     "evaluate_safety_net",
     "execute_safety_net_export",
+    "generate_and_save_turn_report",
     "identify_drifted_steps",
     "load_plan_from_file",
     "purge_expired_undo_journals",
     "render_plan_json",
     "render_plan_markdown",
+    "render_turn_report_markdown",
     "verify_plan_fingerprint",
     "write_plan_files",
 ]
