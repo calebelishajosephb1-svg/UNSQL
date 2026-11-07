@@ -18,6 +18,14 @@ from unsql.workflow.plan_files import (
     verify_plan_fingerprint,
     write_plan_files,
 )
+from unsql.workflow.safety_net import (
+    MAX_AUTO_SAFETY_NET_ROWS,
+    MAX_INTERACTIVE_SAFETY_NET_ROWS,
+    SafetyNetConfig,
+    SafetyNetDecision,
+    evaluate_safety_net,
+    execute_safety_net_export,
+)
 from unsql.workflow.undo import (
     MAX_UNDO_ROWS,
     UndoJournalEntry,
@@ -29,9 +37,13 @@ from unsql.workflow.undo import (
 )
 
 __all__ = [
+    "MAX_AUTO_SAFETY_NET_ROWS",
+    "MAX_INTERACTIVE_SAFETY_NET_ROWS",
     "MAX_UNDO_ROWS",
     "AppService",
     "EnforcedBy",
+    "SafetyNetConfig",
+    "SafetyNetDecision",
     "TwoAxisAccess",
     "TwoAxisStatus",
     "UndoJournalEntry",
@@ -41,6 +53,8 @@ __all__ = [
     "WorkflowModeManager",
     "assess_undo_availability",
     "build_compensating_sql",
+    "evaluate_safety_net",
+    "execute_safety_net_export",
     "identify_drifted_steps",
     "load_plan_from_file",
     "purge_expired_undo_journals",
