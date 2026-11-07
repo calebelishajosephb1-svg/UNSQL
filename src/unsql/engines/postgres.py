@@ -611,9 +611,9 @@ class PostgresEngineAdapter(EngineAdapter):
                 )
         except Exception as exc:
             dur = (time.perf_counter() - start_time) * 1000.0
-            err_code = self._map_postgres_error(exc)
+            norm_err = self.normalize_error(exc)
             if raise_on_error:
-                raise EngineError(str(exc), error_code=err_code) from exc
+                raise norm_err from exc
 
             return ExecutionResult(
                 schema_version="1.0",
@@ -627,7 +627,7 @@ class PostgresEngineAdapter(EngineAdapter):
                 transaction_outcome="rolled_back" if self._in_transaction else "non_transactional",
                 cancellation_state="not_cancelled",
                 verification_result=VerificationResult(passed=False, details=str(exc)),
-                error_code=err_code.value,
+                error_code=norm_err.error_code.value,
                 error_message=str(exc),
             )
         finally:
