@@ -31,6 +31,12 @@ from unsql.runtime.repair import (
     RepairBudgetTracker,
     RepairCoordinator,
 )
+from unsql.runtime.resume import (
+    ResumeCoordinator,
+    ResumePlanResult,
+    StepResumeStatus,
+    UnsafeResumeError,
+)
 from unsql.runtime.router import IntentRouter, RequestKind, RoutingDecision
 from unsql.runtime.state_machine import (
     STEP_TERMINAL_STATES,
@@ -83,6 +89,8 @@ __all__ = [
     "RepairCoordinator",
     "RequestKind",
     "ResultReference",
+    "ResumeCoordinator",
+    "ResumePlanResult",
     "RoutingDecision",
     "SafeBoundary",
     "SessionOrchestrator",
@@ -90,11 +98,13 @@ __all__ = [
     "SingleStepPlanner",
     "StaleDerivedResultError",
     "StepCancelledError",
+    "StepResumeStatus",
     "StepState",
     "StepStateMachine",
     "TransactionCoordinator",
     "TurnState",
     "TurnStateMachine",
+    "UnsafeResumeError",
     "UnsupportedProjectionError",
     "VerificationReport",
     "aggregate_turn_outcome",
