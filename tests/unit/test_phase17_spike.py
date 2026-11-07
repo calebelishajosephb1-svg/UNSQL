@@ -12,9 +12,10 @@ Tests:
 from __future__ import annotations
 
 import sqlite3
+
+import psycopg
 import pytest
 import sqlglot
-import psycopg
 
 from tests.unit.test_postgres_adapter import PG_AVAILABLE, create_postgres_context
 from unsql.engines.postgres import PostgresEngineAdapter
@@ -48,12 +49,7 @@ def test_spike_1_sqlglot_programmable_parsing() -> None:
 
 def test_spike_2_sqlite_complete_statement() -> None:
     """Spike 2: Verify sqlite3.complete_statement on triggers (D-119)."""
-    trig_with_semi = (
-        "CREATE TRIGGER tr AFTER INSERT ON t "
-        "BEGIN "
-        "UPDATE a SET x = 1; "
-        "END;"
-    )
+    trig_with_semi = "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE a SET x = 1; END;"
     assert sqlite3.complete_statement(trig_with_semi) is True
 
     # Without trailing semicolon, complete_statement returns False
