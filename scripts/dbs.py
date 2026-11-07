@@ -149,7 +149,7 @@ def down_containers(runner: Any = subprocess.run) -> int:
 
     print("Stopping test database containers...")
     res = runner(cmd, check=False)
-    return res.returncode
+    return int(res.returncode)
 
 
 def status_containers(runner: Any = subprocess.run, as_json: bool = False) -> int:
@@ -203,7 +203,7 @@ def clean_containers(runner: Any = subprocess.run) -> int:
 
     print("Cleaning test containers, volumes, and networks...")
     res = runner(cmd, check=False)
-    return res.returncode
+    return int(res.returncode)
 
 
 def main() -> int:

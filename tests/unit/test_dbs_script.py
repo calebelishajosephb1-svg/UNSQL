@@ -17,14 +17,18 @@ from scripts.dbs import (
 
 def test_docker_available_true() -> None:
     """check_docker_available returns True when docker version exits 0."""
-    ret = subprocess.CompletedProcess(args=["docker", "version"], returncode=0)
+    ret: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
+        args=["docker", "version"], returncode=0
+    )
     runner = MagicMock(return_value=ret)
     assert check_docker_available(runner) is True
 
 
 def test_docker_available_false_on_error() -> None:
     """check_docker_available returns False when docker version fails or is missing."""
-    ret = subprocess.CompletedProcess(args=["docker", "version"], returncode=1)
+    ret: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
+        args=["docker", "version"], returncode=1
+    )
     runner = MagicMock(return_value=ret)
     assert check_docker_available(runner) is False
 
@@ -42,7 +46,9 @@ def test_up_profile_rejects_invalid_profile() -> None:
 
 def test_up_profile_fails_if_docker_unavailable() -> None:
     """up_profile aborts if docker is unavailable."""
-    ret = subprocess.CompletedProcess(args=["docker", "version"], returncode=1)
+    ret: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
+        args=["docker", "version"], returncode=1
+    )
     runner = MagicMock(return_value=ret)
     code = up_profile("core", runner=runner)
     assert code == 1
