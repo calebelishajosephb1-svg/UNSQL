@@ -191,6 +191,16 @@ class SqliteEngineAdapter(EngineAdapter):
         except Exception as exc:
             raise self.normalize_error(exc) from exc
 
+    @property
+    def in_transaction(self) -> bool:
+        """Return True if a transaction is currently in flight."""
+        return self._in_transaction
+
+    @property
+    def is_in_transaction(self) -> bool:
+        """Return True if a transaction is currently in flight."""
+        return self._in_transaction
+
     def commit(self) -> None:
         """Commit the active transaction."""
         if self._conn is None:
@@ -226,6 +236,10 @@ class SqliteEngineAdapter(EngineAdapter):
         finally:
             self._in_transaction = False
             self._savepoint_stack.clear()
+
+    begin_transaction = begin
+    commit_transaction = commit
+    rollback_transaction = rollback
 
     def create_savepoint(self, name: str) -> None:
         """Create a named savepoint within active transaction."""

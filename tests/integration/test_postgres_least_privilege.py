@@ -10,13 +10,13 @@ Proves that:
 
 from __future__ import annotations
 
-from tests.samples import sample
 from collections.abc import Generator
 from typing import Any
 
 import psycopg
 import pytest
 
+from tests.samples import sample
 from tests.unit.test_postgres_adapter import PG_AVAILABLE, create_postgres_context
 from unsql.domain.contracts import ConnectionCapabilities, ConnectionContext
 from unsql.domain.errors import EngineError, ErrorCode
@@ -58,13 +58,13 @@ def setup_least_privilege_roles() -> Generator[None, None, None]:
             cur.execute("INSERT INTO test_priv_table VALUES (1, 'initial_record');")
 
             # 1. Read-only role: strictly SELECT on test_priv_table
-            cur.execute(f'CREATE ROLE unsql_test_readonly WITH LOGIN PASSWORD \'{sample("password", 2)}\';')
+            cur.execute(f'CREATE ROLE unsql_test_readonly WITH LOGIN PASSWORD \'{sample("password", 1)}\';')
             cur.execute("GRANT USAGE ON SCHEMA public TO unsql_test_readonly;")
             cur.execute("GRANT SELECT ON TABLE test_priv_table TO unsql_test_readonly;")
 
             # 2. Controlled-write role: SELECT, INSERT, UPDATE (no DELETE, no DDL)
             cur.execute(
-                f'CREATE ROLE unsql_test_writer WITH LOGIN PASSWORD \'{sample("password", 3)}\';'
+                f'CREATE ROLE unsql_test_writer WITH LOGIN PASSWORD \'{sample("password", 2)}\';'
             )
             cur.execute("GRANT USAGE ON SCHEMA public TO unsql_test_writer;")
             cur.execute(
@@ -84,9 +84,10 @@ def setup_least_privilege_roles() -> Generator[None, None, None]:
         admin_adapter.disconnect()
 
 
+@pytest.mark.invariant("INV-08", "positive")
 def test_readonly_user_positive_select(setup_least_privilege_roles: None) -> None:
     """Read-only user can query authorized table."""
-    dsn = f'postgresql://unsql_test_readonly:{sample("password", 2)}@127.0.0.1:5432/unsql_test_db'
+    dsn = f'postgresql://unsql_test_readonly:{sample("password", 1)}@127.0.0.1:5432/unsql_test_db'
     ctx = ConnectionContext(
         connection_id=str(ConnectionID.generate()),
         engine="postgres",
@@ -116,6 +117,7 @@ def test_readonly_user_positive_select(setup_least_privilege_roles: None) -> Non
         adapter.disconnect()
 
 
+@pytest.mark.invariant("INV-08", "negative")
 def test_inv08_readonly_user_negative_control_mutation_blocked(
     setup_least_privilege_roles: None,
 ) -> None:
@@ -124,7 +126,7 @@ def test_inv08_readonly_user_negative_control_mutation_blocked(
     Even if read_only=False at the client configuration level and ticket verification
     is bypassed, the PostgreSQL server natively rejects the mutation with SQLSTATE 42501.
     """
-    dsn = f'postgresql://unsql_test_readonly:{sample("password", 2)}@127.0.0.1:5432/unsql_test_db'
+    dsn = f'postgresql://unsql_test_readonly:{sample("password", 1)}@127.0.0.1:5432/unsql_test_db'
     # Deliberately configure client as read_only=False to test native database enforcement
     ctx_bypassed = ConnectionContext(
         connection_id=str(ConnectionID.generate()),
@@ -190,11 +192,13 @@ def test_inv08_readonly_user_negative_control_mutation_blocked(
         adapter.disconnect()
 
 
+@pytest.mark.invariant("INV-08", "negative")
+@pytest.mark.invariant("INV-08", "positive")
 def test_controlled_writer_permissions_and_boundaries(
     setup_least_privilege_roles: None,
 ) -> None:
     """Writer role has bounded DML privileges but is blocked from DELETE and DDL (INV-08)."""
-    dsn = f'postgresql://unsql_test_writer:{sample("password", 3)}@127.0.0.1:5432/unsql_test_db'
+    dsn = f'postgresql://unsql_test_writer:{sample("password", 2)}@127.0.0.1:5432/unsql_test_db'
     ctx = ConnectionContext(
         connection_id=str(ConnectionID.generate()),
         engine="postgres",
