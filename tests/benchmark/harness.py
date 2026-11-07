@@ -118,6 +118,9 @@ class BenchmarkRunReport:
     final_table_enumeration: dict[str, list[dict[str, Any]]]
     recorded_events: list[dict[str, Any]]
     failures: list[str] = field(default_factory=list)
+    before_snapshot: dict[str, Any] = field(default_factory=dict)
+    after_snapshot: dict[str, Any] = field(default_factory=dict)
+    audit_records: list[dict[str, Any]] = field(default_factory=list)
 
 
 def validate_step_dag(steps: list[GoldenStepSpec]) -> tuple[bool, list[str]]:
@@ -400,6 +403,7 @@ class BenchmarkEvaluationHarness:
             # 5. Verify cryptographic audit log integrity
             reader = AuditReader(session_id=session_id, base_dir=audit_dir)
             audit_ver = reader.verify()
+            audit_records = [rec.model_dump(mode="json") for rec in reader.read_all()]
             audit_chain_ok = (
                 audit_ver.status == AuditVerificationStatus.OK
                 and audit_ver.verified_events_count > 0
@@ -460,4 +464,7 @@ class BenchmarkEvaluationHarness:
             final_table_enumeration=final_enum,
             recorded_events=recorded_events,
             failures=failures,
+            before_snapshot=before_snapshot.model_dump(mode="json"),
+            after_snapshot=after_snapshot.model_dump(mode="json"),
+            audit_records=audit_records,
         )
