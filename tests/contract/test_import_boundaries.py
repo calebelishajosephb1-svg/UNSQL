@@ -39,6 +39,7 @@ PACKAGE_RANKS: dict[str, int] = {
     "planning": 4,
     "runtime": 5,
     "workflow": 6,
+    "io": 6,
     "ingest": 6,
     "export": 6,
     "extensions": 6,
@@ -143,6 +144,11 @@ def test_all_src_imports_comply_with_layering() -> None:
     violations: list[str] = []
     for py_file in SRC_UNSQL.rglob("*.py"):
         rel_path = str(py_file.relative_to(REPO_ROOT / "src"))
+        parts = Path(rel_path).parts
+        if len(parts) >= 3 and parts[0] == "unsql" and parts[1] not in PACKAGE_RANKS:
+            violations.append(
+                f"Unknown package '{parts[1]}' in '{rel_path}' is absent from PACKAGE_RANKS (D-154)."
+            )
         imports = get_imported_modules(py_file)
         for imp in imports:
             error = validate_import(rel_path, imp)
