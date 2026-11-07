@@ -312,6 +312,67 @@ class ExecutionResult(ContractModel):
     error_message: str | None = None
 
 
+# --- Preview and Observation (D-122) ---
+
+
+class TableDelta(BaseModel):
+    """Observed row changes per table during preview run or transaction execution."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    table_name: str
+    inserted: int = Field(default=0, ge=0)
+    updated: int = Field(default=0, ge=0)
+    deleted: int = Field(default=0, ge=0)
+    inserts: int = Field(default=0, ge=0)
+    updates: int = Field(default=0, ge=0)
+    deletes: int = Field(default=0, ge=0)
+
+    @property
+    def total_changes(self) -> int:
+        ins = max(self.inserted, self.inserts)
+        upd = max(self.updated, self.updates)
+        dels = max(self.deleted, self.deletes)
+        return ins + upd + dels
+
+
+class PreviewResult(BaseModel):
+    """Result of rolled-back transaction preview run and write observation (D-122)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    status: Literal["observed", "unobserved", "skipped", "failed", "outcome_unknown"]
+    is_observed: bool = False
+    table_deltas: list[TableDelta] = Field(default_factory=list)
+    schema_fingerprint_before: str = ""
+    schema_fingerprint_after: str = ""
+    schema_changed: bool = False
+    sequence_advances: list[str] = Field(default_factory=list)
+    partition_mappings: dict[str, str] = Field(default_factory=dict)
+    total_rows_affected: int = Field(default=0, ge=0)
+    total_changes: int = 0
+    rolled_back: bool = True
+    error: str | None = None
+    failure_reason: str | None = None
+    notices: list[str] = Field(default_factory=list)
+    execution_time_ms: float = Field(default=0.0, ge=0.0)
+    duration_ms: float = Field(default=0.0, ge=0.0)
+
+    @model_validator(mode="after")
+    def _sync_preview_fields(self) -> PreviewResult:
+        if self.status == "observed" and not self.is_observed:
+            object.__setattr__(self, "is_observed", True)
+        if self.duration_ms > 0 and self.execution_time_ms == 0.0:
+            object.__setattr__(self, "execution_time_ms", self.duration_ms)
+        elif self.execution_time_ms > 0 and self.duration_ms == 0.0:
+            object.__setattr__(self, "duration_ms", self.execution_time_ms)
+        if self.failure_reason and not self.error:
+            object.__setattr__(self, "error", self.failure_reason)
+        elif self.error and not self.failure_reason:
+            object.__setattr__(self, "failure_reason", self.error)
+        return self
+
+
 # --- Plan ---
 
 

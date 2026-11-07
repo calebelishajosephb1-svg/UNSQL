@@ -26,6 +26,7 @@ from unsql.runtime.planner import (
     SingleStepPlanner,
     SingleStepPlanProposal,
 )
+from unsql.runtime.preview import PreviewRunner
 from unsql.runtime.repair import (
     RepairBudgetExceededError,
     RepairBudgetTracker,
@@ -83,6 +84,7 @@ __all__ = [
     "PlanValidationError",
     "PlanValidator",
     "PostconditionFailure",
+    "PreviewRunner",
     "RawStatementProposalPayload",
     "RepairBudgetExceededError",
     "RepairBudgetTracker",
