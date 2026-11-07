@@ -47,6 +47,10 @@ from unsql.io.schema_proposal import (
     propose_table_schema,
     sql_type_for_engine,
 )
+from unsql.io.verifier import (
+    ImportVerificationReport,
+    verify_imported_table,
+)
 
 __all__ = [
     "MAX_IMPORT_BATCH_ROWS",
@@ -56,6 +60,7 @@ __all__ = [
     "FileFormat",
     "ImportExecutionReport",
     "ImportPlanBundle",
+    "ImportVerificationReport",
     "InferredColumnSpec",
     "InspectionLimits",
     "InspectionReport",
@@ -84,4 +89,5 @@ __all__ = [
     "resolve_export_path",
     "resolve_import_path",
     "sql_type_for_engine",
+    "verify_imported_table",
 ]
