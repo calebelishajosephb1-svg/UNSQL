@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from unsql.policy.batching import (
+    MAX_BATCH_SIZE,
+    ApprovalBatcher,
+    BatchApprovalError,
+    BatchApprovalRequest,
+    BatchApprovalResponse,
+)
 from unsql.policy.broker import (
     ApprovalBroker,
     ApprovalBrokerProtocol,
@@ -17,11 +24,16 @@ from unsql.policy.evaluator import EvaluationContext, PolicyRule, evaluate_polic
 from unsql.policy.modes import ExecutionMode, evaluate_mode_policy
 
 __all__ = [
+    "MAX_BATCH_SIZE",
+    "ApprovalBatcher",
     "ApprovalBroker",
     "ApprovalBrokerProtocol",
     "ApprovalRecord",
     "ApprovalRequest",
     "ApprovalResponse",
+    "BatchApprovalError",
+    "BatchApprovalRequest",
+    "BatchApprovalResponse",
     "EvaluationContext",
     "ExecutionMode",
     "HeadlessDenyApprovalBroker",
