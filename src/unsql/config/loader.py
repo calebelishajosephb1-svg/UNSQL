@@ -322,6 +322,13 @@ def load_config(
             del proj_data["allow_dynamic_sql"]
         if "programmable" in proj_data and isinstance(proj_data["programmable"], dict):
             proj_data["programmable"].pop("allow_dynamic_sql", None)
+        # Invariant: Project config cannot shrink privacy.exclude_objects (D-142)
+        if "privacy" in proj_data and isinstance(proj_data["privacy"], dict):
+            proj_ex = proj_data["privacy"].get("exclude_objects")
+            if proj_ex is not None:
+                user_ex = merged.get("privacy", {}).get("exclude_objects", [])
+                unioned = list(dict.fromkeys(list(user_ex) + list(proj_ex)))
+                proj_data["privacy"]["exclude_objects"] = unioned
         merged = _deep_merge(merged, proj_data)
 
     # Layer 4: Environment overlays
