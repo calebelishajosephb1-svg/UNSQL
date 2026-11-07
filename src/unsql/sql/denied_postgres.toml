@@ -64,6 +64,11 @@ denied = [
     "pg_cancel_backend",
     "dblink",
     "dblink_exec",
+    "set_config",
+    "nextval",
+    "setval",
+    "lo_import",
+    "lo_export",
 ]
 
 [packages]
@@ -77,4 +82,5 @@ denied = [
     "create event trigger",
     "create extension",
     "create language",
+    "set local",
 ]

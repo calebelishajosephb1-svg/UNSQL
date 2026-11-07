@@ -312,6 +312,11 @@ def load_config(
             del proj_data["trusted_functions"]
         if "pinned_functions" in proj_data:
             del proj_data["pinned_functions"]
+        # Invariant: Project config cannot enable dynamic SQL (D-120)
+        if "allow_dynamic_sql" in proj_data:
+            del proj_data["allow_dynamic_sql"]
+        if "programmable" in proj_data and isinstance(proj_data["programmable"], dict):
+            proj_data["programmable"].pop("allow_dynamic_sql", None)
         merged = _deep_merge(merged, proj_data)
 
     # Layer 4: Environment overlays
