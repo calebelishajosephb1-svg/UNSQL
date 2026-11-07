@@ -9,6 +9,12 @@ from unsql.runtime.cancellation import (
     SafeBoundary,
     StepCancelledError,
 )
+from unsql.runtime.commands import (
+    CommandHandler,
+    CommandResult,
+    ErrorTracker,
+    PagingManager,
+)
 from unsql.runtime.dag import (
     PlanCycleError,
     PlanDAG,
@@ -82,8 +88,11 @@ __all__ = [
     "TURN_TRANSITIONS",
     "CancellationCoordinator",
     "CancellationToken",
+    "CommandHandler",
+    "CommandResult",
     "DefinitionDiffInfo",
     "DerivedResultTracker",
+    "ErrorTracker",
     "ExecutionGateway",
     "ExecutionGatewayResponse",
     "ExecutionOutcomeState",
@@ -91,6 +100,7 @@ __all__ = [
     "GroundingSnapshot",
     "IllegalStateTransitionError",
     "IntentRouter",
+    "PagingManager",
     "PlanCycleError",
     "PlanDAG",
     "PlanValidationError",

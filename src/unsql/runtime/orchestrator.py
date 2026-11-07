@@ -27,6 +27,7 @@ from unsql.policy.modes import ExecutionMode
 from unsql.providers.base import ProviderAdapter
 from unsql.providers.contracts import ChatMessage, GenerationRequest, MessageRole
 from unsql.runtime.cancellation import CancellationToken
+from unsql.runtime.commands import CommandHandler
 from unsql.runtime.dag import PlanDAG, resolve_parameter_references
 from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
@@ -57,6 +58,7 @@ class SessionOrchestrator:
         default_provider: ProviderAdapter | None = None,
         provider: ProviderAdapter | None = None,
         actor: Actor | None = None,
+        command_handler: CommandHandler | None = None,
     ) -> None:
         self.gateway = gateway
         self.grounding_manager = grounding_manager or GroundingManager()
@@ -67,6 +69,7 @@ class SessionOrchestrator:
         self.session_id = session_id
         self.default_provider = default_provider or provider
         self.actor = actor or Actor(kind="system", id="system_unsql")
+        self.command_handler = command_handler or CommandHandler()
 
     def _emit_event(
         self,
@@ -160,52 +163,55 @@ class SessionOrchestrator:
                 duration_ms=round(dur, 2),
             )
 
-        # Handle dot-commands (RequestKind.COMMAND) without planning or mutations
+        # Handle dot-commands and slash-commands (RequestKind.COMMAND) without planning or mutations
         if decision.kind == RequestKind.COMMAND:
-            turn_sm.transition_to(
-                TurnState.TURN_SUCCEEDED, reason=f"Command {decision.command_name}"
-            )
-            dur = (time.perf_counter() - start_time) * 1000.0
             cmd = decision.command_name or ""
-            if cmd == ".help":
-                summary = (
-                    "Available dot commands:\n"
-                    ".help - Show available commands\n"
-                    ".tables - List tables in the current database\n"
-                    ".schema [table] - Show schema information\n"
-                    ".quit - Exit the session"
+            try:
+                cmd_result = self.command_handler.handle(
+                    user_prompt,
+                    adapter=self.gateway.adapter,
+                    grounding=None,
                 )
-            elif cmd == ".tables":
-                snapshot = self.gateway.adapter.introspect()
-                tables = sorted(t.name for t in snapshot.tables)
-                summary = f"Tables: {', '.join(tables)}" if tables else "No tables found."
-            elif cmd == ".schema":
-                snapshot = self.gateway.adapter.introspect()
-                table_filter = decision.command_args[0] if decision.command_args else None
-                lines = []
-                for t in snapshot.tables:
-                    if table_filter and t.name != table_filter:
-                        continue
-                    cols = ", ".join(f"{c.name} {c.data_type}" for c in t.columns)
-                    lines.append(f"CREATE TABLE {t.name} ({cols});")
-                summary = "\n".join(lines) if lines else f"Table not found: {table_filter}"
-            else:
-                summary = f"Command {cmd} executed."
-
-            self._emit_event(
-                "turn.completed",
-                {"turn_id": tid, "outcome": "Success", "summary": summary},
-                turn_id=tid,
-            )
-            return TurnResult(
-                turn_id=tid,
-                session_id=self.session_id,
-                summary=summary,
-                plan_id=None,
-                outcome="Success",
-                step_results=[],
-                duration_ms=round(dur, 2),
-            )
+                dur = (time.perf_counter() - start_time) * 1000.0
+                outcome: Literal["Success", "Failed"] = (
+                    "Success" if cmd_result.success else "Failed"
+                )
+                turn_sm.transition_to(
+                    TurnState.TURN_SUCCEEDED if cmd_result.success else TurnState.TURN_FAILED,
+                    reason=f"Command {cmd} completed with {outcome}",
+                )
+                self._emit_event(
+                    "turn.completed",
+                    {"turn_id": tid, "outcome": outcome, "summary": cmd_result.output},
+                    turn_id=tid,
+                )
+                return TurnResult(
+                    turn_id=tid,
+                    session_id=self.session_id,
+                    summary=cmd_result.output,
+                    plan_id=None,
+                    outcome=outcome,
+                    step_results=[],
+                    duration_ms=round(dur, 2),
+                )
+            except Exception as ex:
+                dur = (time.perf_counter() - start_time) * 1000.0
+                turn_sm.transition_to(TurnState.TURN_FAILED, reason=f"Command {cmd} failed: {ex}")
+                err_msg = str(ex)
+                self._emit_event(
+                    "turn.completed",
+                    {"turn_id": tid, "outcome": "Failed", "summary": err_msg},
+                    turn_id=tid,
+                )
+                return TurnResult(
+                    turn_id=tid,
+                    session_id=self.session_id,
+                    summary=err_msg,
+                    plan_id=None,
+                    outcome="Failed",
+                    step_results=[],
+                    duration_ms=round(dur, 2),
+                )
 
         # Handle connection help without database execution (INV-15, D-15, D-161)
         if decision.kind == RequestKind.CONNECTION_HELP:
@@ -582,6 +588,10 @@ class SessionOrchestrator:
                 except Exception as exc:
                     err_str = str(exc)
                     failed_ids.add(step.step_id)
+                    self.command_handler.error_tracker.record_error(
+                        err_str,
+                        sql=proposal.sql,
+                    )
                     step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
                     res_err = {
                         "step_id": step.step_id,
@@ -605,6 +615,13 @@ class SessionOrchestrator:
                     completed_ids.add(step.step_id)
                     step_sm.transition_to(StepState.VERIFYING)
                     step_sm.transition_to(StepState.STEP_SUCCEEDED)
+                    if gw_resp.rows is not None and gw_resp.columns:
+                        seq_rows = [[r.get(c) for c in gw_resp.columns] for r in gw_resp.rows]
+                        self.command_handler.paging.start_session(
+                            query=proposal.sql,
+                            columns=gw_resp.columns,
+                            rows=seq_rows,
+                        )
                     res_entry = {
                         "step_id": step.step_id,
                         "status": "ok",
@@ -630,6 +647,11 @@ class SessionOrchestrator:
                         (gw_resp.result.error_message if gw_resp.result else None)
                         or gw_resp.error_code
                         or "Execution failed"
+                    )
+                    self.command_handler.error_tracker.record_error(
+                        err_msg,
+                        sql=proposal.sql,
+                        error_code=gw_resp.error_code,
                     )
                     step_sm.transition_to(StepState.STEP_FAILED, reason=err_msg)
                     res_fail = {

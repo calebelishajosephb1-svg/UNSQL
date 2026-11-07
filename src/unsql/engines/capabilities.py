@@ -81,7 +81,7 @@ SQLITE_CAPABILITIES = EngineCapabilities(
     write_observation=True,
     read_only_transactions=True,  # PRAGMA query_only=ON / URI mode=ro
     server_side_cursors=False,
-    supported_languages=["sql", "sqlite_trigger"],
+    supported_languages=["sql"],
 )
 
 POSTGRES_CAPABILITIES = EngineCapabilities(

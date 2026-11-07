@@ -295,6 +295,25 @@ class SqliteEngineAdapter(EngineAdapter):
         except Exception as exc:
             raise self.normalize_error(exc) from exc
 
+    def explain(
+        self,
+        sql: str,
+        params: Any = None,
+        *,
+        format_json: bool = False,
+        analyze: bool = False,
+    ) -> list[str]:
+        """Execute SQLite EXPLAIN QUERY PLAN (INV-09)."""
+        if self._conn is None:
+            self.connect()
+        if self._conn is None:
+            msg = "Sqlite connection is not initialized"
+            raise RuntimeError(msg)
+        cur = self._conn.cursor()
+        cur.execute(f"EXPLAIN QUERY PLAN {sql}", params or ())
+        rows = cur.fetchall()
+        return [f"{r[0]}|{r[1]}|{r[2]}|{r[3]}" for r in rows]
+
     def cancel(self) -> None:
         """Interrupt active query execution via SQLite interrupt API (INV-13)."""
         if self._conn is not None:

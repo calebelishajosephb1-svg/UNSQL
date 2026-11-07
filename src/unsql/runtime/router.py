@@ -120,13 +120,17 @@ class IntentRouter:
                 reasoning="Empty input",
             )
 
-        # 1. Dot Commands (.help, etc.) and Slash Commands (/help, /tables, /trust-function, etc.)
-        if clean.startswith(".") or (
-            clean.startswith("/") and len(clean) > 1 and clean[1].isalpha()
+        # 1. Dot commands, slash commands, script commands (\!, \i, @, HOST)
+        if (
+            clean.startswith(".")
+            or (clean.startswith("/") and len(clean) > 1 and clean[1].isalpha())
+            or clean.startswith("\\")
+            or clean.startswith("@")
+            or re.match(r"^HOST\b", clean, re.IGNORECASE)
         ):
             parts = clean.split()
-            cmd_name = parts[0]
-            cmd_args = parts[1:]
+            cmd_name = parts[0] if parts else clean
+            cmd_args = parts[1:] if len(parts) > 1 else []
             return RoutingDecision(
                 kind=RequestKind.COMMAND,
                 normalized_query=clean,
