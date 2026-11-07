@@ -102,15 +102,41 @@ def _validate_columns(
         if obj is not None:
             known_objects[t_name.lower()] = {c.name.lower() for c in obj.columns}
 
+    select_aliases: set[str] = {
+        alias_node.alias.strip("\"'`[]").lower()
+        for alias_node in ast.find_all(exp.Alias)
+        if alias_node.alias
+    }
+    created_cols: set[str] = {
+        col_def.name.strip("\"'`[]").lower()
+        for col_def in ast.find_all(exp.ColumnDef)
+        if col_def.name
+    }
+    table_aliases: dict[str, str] = {
+        tbl_node.alias.strip("\"'`[]").lower(): tbl_node.name.strip("\"'`[]").lower()
+        for tbl_node in ast.find_all(exp.Table)
+        if tbl_node.alias and tbl_node.name
+    }
+
     # Inspect all Column AST nodes
     for col_node in ast.find_all(exp.Column):
         col_name = col_node.name.strip("\"'`[]").lower()
         tbl_qualifier = col_node.table.strip("\"'`[]").lower() if col_node.table else ""
+        if (
+            not tbl_qualifier
+            and isinstance(col_node.parent, exp.Schema)
+            and isinstance(col_node.parent.this, exp.Table)
+            and col_node.parent.this.name
+        ):
+            tbl_qualifier = col_node.parent.this.name.strip("\"'`[]").lower()
+        resolved_qualifier = table_aliases.get(tbl_qualifier, tbl_qualifier)
 
-        # Skip CTE columns, pseudocolumns, or wildcards
-        if tbl_qualifier and tbl_qualifier in cte_names:
+        # Skip CTE columns, trigger pseudorecords (NEW/OLD), DDL column defs, aliases, or wildcards
+        if resolved_qualifier and (
+            resolved_qualifier in cte_names or resolved_qualifier in ("new", "old")
+        ):
             continue
-        if col_name in ("*", ""):
+        if col_name in ("*", "") or col_name in select_aliases or col_name in created_cols:
             continue
 
         if tbl_qualifier:

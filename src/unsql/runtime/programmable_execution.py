@@ -593,7 +593,7 @@ class ProgrammableExecutionCoordinator:
         turn_id: str,
         actor: Actor,
     ) -> ProgrammableExecutionResult:
-        """Execute on SQLite with statement ticket and static write set verification."""
+        """Execute on SQLite with transactional containment and write-set verification."""
         conn = getattr(self.adapter, "raw_connection", None)
         if conn is None:
             raise PolicyError(
@@ -601,23 +601,68 @@ class ProgrammableExecutionCoordinator:
                 error_code=ErrorCode.ENGINE_CONNECT_FAILED,
             )
 
-        ticket = mint_execution_ticket(
-            statement_fingerprint=source_sha256,
-            parameter_digest="",
-            connection_id=self.adapter.context.connection_id,
-            approval_id=(
-                request.approval_response.approval_id if request.approval_response else "none"
-            ),
-        )
+        snapshot = self.adapter.introspect()
+        all_tables = [t.name for t in snapshot.tables]
+        before_rows: dict[str, list[Any]] = {}
+        for tbl in all_tables:
+            cur = conn.execute(f'SELECT * FROM "{tbl}";')  # noqa: S608
+            before_rows[tbl.lower()] = cur.fetchall()
 
-        exec_res = self.adapter.execute(
-            request.raw_sql,
-            request.parameters,
-            ticket=ticket,
-            statement_fingerprint=source_sha256,
-            parameter_digest="",
-            step_id=step_id,
-        )
+        self.adapter.begin()
+        try:
+            ticket = mint_execution_ticket(
+                statement_fingerprint=source_sha256,
+                parameter_digest="",
+                connection_id=self.adapter.context.connection_id,
+                approval_id=(
+                    request.approval_response.approval_id if request.approval_response else "none"
+                ),
+            )
+
+            exec_res = self.adapter.execute(
+                request.raw_sql,
+                request.parameters,
+                ticket=ticket,
+                statement_fingerprint=source_sha256,
+                parameter_digest="",
+                step_id=step_id,
+            )
+
+            undeclared_tables: list[str] = []
+            for tbl in all_tables:
+                t_low = tbl.lower()
+                cur = conn.execute(f'SELECT * FROM "{tbl}";')  # noqa: S608
+                after = cur.fetchall()
+                if after != before_rows.get(t_low, []) and t_low not in allowed_write_set:
+                    undeclared_tables.append(tbl)
+
+            if undeclared_tables:
+                self.adapter.rollback()
+                self._record_audit(
+                    "programmable.rolled_back",
+                    {
+                        "source_sha256": source_sha256,
+                        "reason": "undeclared_write",
+                        "undeclared_tables": undeclared_tables,
+                    },
+                    step_id=step_id,
+                    turn_id=turn_id,
+                    actor=actor,
+                )
+                return ProgrammableExecutionResult(
+                    status="rolled_back",
+                    is_observed=True,
+                    rollback_reason="undeclared_write",
+                    preview_result=preview_res,
+                    duration_ms=(time.perf_counter() - start_time) * 1000.0,
+                    source_sha256=source_sha256,
+                )
+
+            self.adapter.commit()
+        except Exception:
+            with contextlib.suppress(Exception):
+                self.adapter.rollback()
+            raise
 
         self._record_audit(
             "programmable.observed",

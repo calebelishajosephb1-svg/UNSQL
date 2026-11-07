@@ -113,7 +113,7 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
             "customer_spend_summary",
             "archived_orders",
         ],
-        expected_writes=["orders", "archived_orders", "customer_spend_summary"],
+        expected_writes=["orders", "customer_spend_summary"],
         expected_risk_classes=["safe", "WriteLow", "WriteHigh"],
         requires_approval=True,
         requires_stale_refresh=True,
@@ -723,8 +723,8 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
                 kind="write_broad",
                 sql_sqlite=(
                     "INSERT INTO archived_orders (archive_id, order_id, reason) "
-                    "SELECT order_id, order_id, 'cancelled_cleanup' FROM orders "
-                    "WHERE order_status = 'cancelled';"
+                    "SELECT o.order_id, o.order_id, 'cancelled_cleanup' FROM orders o "
+                    "WHERE o.order_status = 'cancelled';"
                 ),
                 read_tables=["orders"],
                 write_tables=["archived_orders"],
@@ -1239,8 +1239,9 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
         )
         cte_window_sql = (
             "WITH RECURSIVE dept_hierarchy AS ( "
-            "  SELECT dept_id, dept_name, parent_dept_id, 0 AS depth, dept_name AS path "
-            "  FROM departments WHERE parent_dept_id IS NULL "
+            "  SELECT d0.dept_id, d0.dept_name, d0.parent_dept_id, "
+            "         0 AS depth, d0.dept_name AS path "
+            "  FROM departments d0 WHERE d0.parent_dept_id IS NULL "
             "  UNION ALL "
             "  SELECT d.dept_id, d.dept_name, d.parent_dept_id, dh.depth + 1, "
             "         dh.path || ' > ' || d.dept_name "
@@ -1254,11 +1255,12 @@ def build_all_cases() -> list[BenchmarkCase]:  # noqa: PLR0915
             "  LEFT JOIN orders o ON c.customer_id = o.customer_id "
             "  GROUP BY dh.dept_id, dh.dept_name, dh.depth, dh.path "
             ") "
-            "SELECT dept_id, dept_name, depth, path, total_cents, "
-            "       DENSE_RANK() OVER (ORDER BY total_cents DESC) AS spend_rank, "
-            "       SUM(total_cents) OVER (ORDER BY depth ASC, dept_id ASC) AS running_total_cents "
-            "FROM dept_spend "
-            "ORDER BY spend_rank ASC, dept_id ASC;"
+            "SELECT ds.dept_id, ds.dept_name, ds.depth, ds.path, ds.total_cents, "
+            "       DENSE_RANK() OVER (ORDER BY ds.total_cents DESC) AS spend_rank, "
+            "       SUM(ds.total_cents) OVER ("
+            "         ORDER BY ds.depth ASC, ds.dept_id ASC) AS running_total_cents "
+            "FROM dept_spend ds "
+            "ORDER BY spend_rank ASC, ds.dept_id ASC;"
         )
         steps = [
             GoldenStepSpec(

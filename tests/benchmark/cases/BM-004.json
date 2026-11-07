@@ -25,7 +25,6 @@
     ],
     "expected_writes": [
       "orders",
-      "archived_orders",
       "customer_spend_summary"
     ],
     "oracle_id": "oracle_flagship_lifecycle",
@@ -186,7 +185,7 @@
       ],
       "prompt_text": "Perform rteail reconciliation pass #4: inspect cust completed sepnd with ties, identify custs without orders, adjust order 103 to $180, invalidate and recalculate customer_spend_summary after deleting cancelled order 105, and verify all tbls. [ thresholds: 1k = 1000 ]",
       "seed": 41,
-      "semantic_equivalence_hash": "e5b72cc4592e7603b1443623910948313f3462733d3329fc8e43df0b6a0010f5",
+      "semantic_equivalence_hash": "e2f845997bf00ae4e1096ef85e8d3c66531012642cc912fe8f4cb990cd2c3ebf",
       "variant_id": "v1_noisy_a"
     },
     {
@@ -197,7 +196,7 @@
       ],
       "prompt_text": "hey quick thing -- Before anything else, keep all constraints intact \u2014 Perform retail reconciliation pass #4: inspect customer completed spend with ties, uh,, identify customers without orders, adjust order 103 to $180, invalidate and recalculate customer_spend_summary after deleting cancelled order 105, and verify all tables. ... thx!!",
       "seed": 42,
-      "semantic_equivalence_hash": "e5b72cc4592e7603b1443623910948313f3462733d3329fc8e43df0b6a0010f5",
+      "semantic_equivalence_hash": "e2f845997bf00ae4e1096ef85e8d3c66531012642cc912fe8f4cb990cd2c3ebf",
       "variant_id": "v2_noisy_b"
     }
   ],

@@ -51,7 +51,7 @@ class OracleVerdict:
 
 def _exec_raw(adapter: EngineAdapter, sql: str) -> list[dict[str, Any]]:
     """Execute a statement directly through the engine adapter for seeding or oracle checks."""
-    res = adapter.execute_unit(sql, raise_on_error=True)
+    res = adapter.execute_unit(sql, raise_on_error=True, _ticket_verified=True)
     return list(res.rows)
 
 

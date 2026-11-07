@@ -53,7 +53,7 @@
       ],
       "requires_approval": true,
       "sql_postgres": null,
-      "sql_sqlite": "INSERT INTO archived_orders (archive_id, order_id, reason) SELECT order_id, order_id, 'cancelled_cleanup' FROM orders WHERE order_status = 'cancelled';",
+      "sql_sqlite": "INSERT INTO archived_orders (archive_id, order_id, reason) SELECT o.order_id, o.order_id, 'cancelled_cleanup' FROM orders o WHERE o.order_status = 'cancelled';",
       "step_id": "step_01_archive_cancelled",
       "write_tables": [
         "archived_orders"
