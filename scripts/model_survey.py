@@ -55,6 +55,7 @@ class ModelSurveyResult(BaseModel):
     supports_tools: bool = False
     supports_structured_outputs: bool = False
     probed_live: bool = False
+    benchmark_outcome: str = "not_run"
     date: str = Field(default_factory=lambda: date.today().isoformat())
 
 
@@ -153,6 +154,28 @@ class ModelSurvey:
                 failure_reason=raw_reason or "preflight_failure",
                 latency_ms=candidate_meta.get("probe_latency_ms"),
                 probed_live=False,
+                benchmark_outcome="skipped_fails_preflight",
+            )
+
+        # 3b. Carry forward tier_3_avoid or tier_2_backup on OpenRouter without wasting live quota
+        tier = str(candidate_meta.get("tier", ""))
+        if candidate_meta.get("status") == "works" and (
+            tier.startswith("tier_3_avoid")
+            or (prov == "openrouter" and tier.startswith("tier_2_backup"))
+        ):
+            return ModelSurveyResult(
+                provider=prov,
+                model_id=model_id,
+                freeness_verification="preflight_recorded_works",
+                status=SurveyStatus.WORKS,
+                failure_reason=tier,
+                latency_ms=candidate_meta.get("probe_latency_ms"),
+                supports_tools=bool(candidate_meta.get("supports_tools", True)),
+                supports_structured_outputs=bool(
+                    candidate_meta.get("supports_structured_outputs", False)
+                ),
+                probed_live=False,
+                benchmark_outcome="not_selected_tier_backup_or_avoid",
             )
 
         # 4. Check if live calls are disabled
@@ -234,28 +257,40 @@ class ModelSurvey:
             # Step 1: Ping probe
             ping_req = GenerationRequest(
                 messages=[ChatMessage(role=MessageRole.USER, content="Reply with exactly: pong")],
-                max_tokens=16,
+                max_tokens=64,
             )
             adapter.generate(ping_req)
             self.ledger.record_call(prov, model_id)
 
             latency_ms = int((time.perf_counter() - start_time) * 1000)
 
-            # Step 2: Structured output probe
-            schema = {
-                "type": "object",
-                "properties": {"sql": {"type": "string"}},
-                "required": ["sql"],
-            }
-            struct_req = GenerationRequest(
-                messages=[ChatMessage(role=MessageRole.USER, content="Return sql: SELECT 1")],
-                response_schema=schema,
-                max_tokens=64,
-            )
-            struct_resp = adapter.generate(struct_req)
-            self.ledger.record_call(prov, model_id)
-
-            supports_structured = "{" in struct_resp.content
+            # Step 2: Structured output probe (gracefully detect native json_schema support)
+            supports_structured = False
+            if self.ledger.can_call(prov):
+                schema = {
+                    "type": "object",
+                    "properties": {"sql": {"type": "string"}},
+                    "required": ["sql"],
+                }
+                struct_req = GenerationRequest(
+                    messages=[
+                        ChatMessage(
+                            role=MessageRole.USER,
+                            content='Return ONLY JSON matching {"sql": "SELECT 1;"}',
+                        )
+                    ],
+                    response_schema=schema,
+                    max_tokens=256,
+                )
+                try:
+                    struct_resp = adapter.generate(struct_req)
+                    self.ledger.record_call(prov, model_id)
+                    supports_structured = "{" in struct_resp.content
+                except ProviderBillingError:
+                    raise
+                except ProviderError:
+                    self.ledger.record_call(prov, model_id)
+                    supports_structured = False
 
             return ModelSurveyResult(
                 provider=prov,
@@ -306,18 +341,16 @@ class ModelSurvey:
             m_id = m_info["model"]
             results.append(self.evaluate_model("openrouter", m_id, m_info))
 
-        # Process NVIDIA models from preflight
+        # Process NVIDIA models from preflight (working, timeout, empty_reply, and dead 404/410)
+        nvidia_models = self.preflight_data.get("nvidia_free_endpoint_models", [])
+        for m_info in nvidia_models:
+            m_id = m_info["model"]
+            results.append(self.evaluate_model("nvidia", m_id, m_info))
+
         nvidia_dead = self.preflight_data.get("nvidia_dead_404_410_never_call", [])
         for m_info in nvidia_dead:
             m_id = m_info["model"]
             results.append(self.evaluate_model("nvidia", m_id, m_info))
-
-        # Process NVIDIA working picks from preflight
-        rec_nvidia = self.preflight_data.get("recommended_picks", {}).get("nvidia", {})
-        for tier_models in rec_nvidia.values():
-            for m_id in tier_models:
-                m_info = {"model": m_id, "status": "works", "probe_latency_ms": 1000}
-                results.append(self.evaluate_model("nvidia", m_id, m_info))
 
         # Process Gemini (Status: blocked 403 on free tier per preflight)
         gemini_result = ModelSurveyResult(
@@ -327,18 +360,23 @@ class ModelSurvey:
             status=SurveyStatus.UNTESTED,
             failure_reason="free_tier_unavailable_for_project_403",
             probed_live=False,
+            benchmark_outcome="evidence_pending_403_no_free_tier",
         )
         results.append(gemini_result)
 
         self._write_matrix_files(results)
         return results
 
-    def _write_matrix_files(self, results: list[ModelSurveyResult]) -> None:
+    def _write_matrix_files(
+        self,
+        results: list[ModelSurveyResult],
+        benchmark_table_rows: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.config.output_dir.mkdir(parents=True, exist_ok=True)
 
         # 1. Write JSON matrix
         json_path = self.config.output_dir / "model-matrix.json"
-        matrix_dict = {
+        matrix_dict: dict[str, Any] = {
             "survey_date": date.today().isoformat(),
             "total_models": len(results),
             "works_count": sum(1 for r in results if r.status == SurveyStatus.WORKS),
@@ -346,6 +384,8 @@ class ModelSurvey:
             "untested_count": sum(1 for r in results if r.status == SurveyStatus.UNTESTED),
             "models": [r.model_dump() for r in results],
         }
+        if benchmark_table_rows is not None:
+            matrix_dict["phase8_benchmark_results"] = benchmark_table_rows
         json_path.write_text(json.dumps(matrix_dict, indent=2), encoding="utf-8")
 
         # 2. Write Markdown matrix
@@ -356,19 +396,60 @@ class ModelSurvey:
             f"**Survey Date:** {date.today().isoformat()}  ",
             "**Policy:** Strictly free models only (D-166, D-167).  ",
             "",
-            "| Provider | Model | Freeness | Status | Latency | Structured | Failure Reason |",
-            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            (
+                "| Provider | Model | Freeness | Status | Latency | Structured | "
+                "Benchmark Outcome | Notes / Failure Reason |"
+            ),
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
         for r in results:
             lat = f"{r.latency_ms} ms" if r.latency_ms is not None else "—"
             struct = "Yes" if r.supports_structured_outputs else "No"
             reason = r.failure_reason if r.failure_reason else "—"
+            bm = r.benchmark_outcome if r.benchmark_outcome else "not_run"
             lines.append(
                 f"| {r.provider} | `{r.model_id}` | {r.freeness_verification} | "
-                f"**{r.status.value.upper()}** | {lat} | {struct} | {reason} |"
+                f"**{r.status.value.upper()}** | {lat} | {struct} | `{bm}` | {reason} |"
             )
+        if benchmark_table_rows:
+            lines.extend(
+                [
+                    "",
+                    "## Phase 8 Free-Model Benchmark Results (Packet 8.8)",
+                    "",
+                    (
+                        "| Provider | Model | Cases Passed | Plan & SQL Valid | "
+                        "Oracle Verdict | Avg Latency | Matrix Classification |"
+                    ),
+                    "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+                ]
+            )
+            for row in benchmark_table_rows:
+                lines.append(
+                    f"| {row['provider']} | `{row['model_id']}` | "
+                    f"{row['cases_passed']}/{row['cases_total']} | "
+                    f"{row['sql_valid']} | {row['oracle_passed']} | "
+                    f"{row['avg_latency_ms']} ms | **{row['classification']}** |"
+                )
         lines.append("")
         md_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def load_dotenv_files() -> None:
+    """Load gitignored .env and .env.test into os.environ without echoing secrets."""
+    for env_name in (".env", ".env.test"):
+        env_path = Path(env_name)
+        if not env_path.exists():
+            continue
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            k = key.strip()
+            v = val.strip().strip("\"'")
+            if k and v and k not in os.environ:
+                os.environ[k] = v
 
 
 def main() -> None:
@@ -378,6 +459,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=Path("docs/evidence/model-matrix"))
     args = parser.parse_args()
 
+    load_dotenv_files()
     cfg = SurveyConfig(
         output_dir=args.output_dir,
         live_calls_enabled=not args.dry_run,
