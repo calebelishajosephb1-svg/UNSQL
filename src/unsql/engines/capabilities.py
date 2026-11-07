@@ -36,6 +36,7 @@ class EngineCapabilities(BaseModel):
     read_only_transactions: bool
     server_side_cursors: bool
     supported_languages: list[str] = Field(min_length=1)
+    engine_version: str | None = None
 
     def supports(self, capability: str) -> bool:
         """Check whether a specific named capability is supported."""
@@ -80,7 +81,7 @@ SQLITE_CAPABILITIES = EngineCapabilities(
     write_observation=True,
     read_only_transactions=True,  # PRAGMA query_only=ON / URI mode=ro
     server_side_cursors=False,
-    supported_languages=["sql"],
+    supported_languages=["sql", "sqlite_trigger"],
 )
 
 POSTGRES_CAPABILITIES = EngineCapabilities(

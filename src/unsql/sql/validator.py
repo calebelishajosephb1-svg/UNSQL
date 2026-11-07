@@ -137,17 +137,20 @@ def _validate_columns(
 def validate_schema_references(
     statement: AnalyzedStatement | ParsedStatement | str,
     snapshot: SchemaSnapshot,
+    ast: Expr | None = None,
 ) -> SchemaValidationResult:
     """Validate all tables, views, and columns referenced by a statement against SchemaSnapshot.
 
     Fulfills INV-04 and INV-05.
     """
-    ast: Expr | None = None
     cte_names: set[str] = set()
     if isinstance(statement, AnalyzedStatement):
         resources = _extract_resources(statement)
+        if ast is not None:
+            cte_names = _get_cte_names(ast)
     else:
-        ast = _get_ast(statement)
+        if ast is None:
+            ast = _get_ast(statement)
         cte_names = _get_cte_names(ast)
         resources = _extract_resources(statement)
 
@@ -157,6 +160,16 @@ def validate_schema_references(
     # Check existence of each referenced table/view
     for res_name in resources:
         if res_name.lower() in cte_names:
+            continue
+        if (
+            isinstance(statement, AnalyzedStatement)
+            and statement.risk_class in {"programmable_definition", "structural"}
+            and any(t.name.lower() == res_name.lower() for t in statement.resolved_targets)
+        ):
+            continue
+        if any(r.name.lower() == res_name.lower() for r in snapshot.routines):
+            continue
+        if any(tr.name.lower() == res_name.lower() for tr in snapshot.triggers):
             continue
         obj = _find_table_or_view(res_name, snapshot)
         if obj is None:
@@ -286,7 +299,8 @@ def ensure_valid_for_execution(
             )
 
     # 2. Check reference validity against current schema
-    val = validate_schema_references(parsed_statement or statement, current_snapshot)
+    ast_to_use = parsed_statement.ast if parsed_statement is not None else None
+    val = validate_schema_references(statement, current_snapshot, ast=ast_to_use)
     if not val.is_valid:
         error_code = (
             ErrorCode.ANALYSIS_AMBIGUOUS_TARGET

@@ -411,6 +411,8 @@ class PlanStep(BaseModel):
     consumes_prior_results: bool
     declared_write_set: list[str] | None = None
     language: str | None = None
+    security_attribute: Literal["invoker", "definer", "authid_current_user"] | None = None
+    preview: PreviewResult | None = None
     group_id: str | None = None
     group_label: str | None = None
 

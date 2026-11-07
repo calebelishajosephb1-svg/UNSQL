@@ -12,7 +12,7 @@ Enforces:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +23,7 @@ from unsql.domain.contracts import (
     PlanStep,
     PlanTarget,
     Postcondition,
+    PreviewResult,
     RiskClass,
     StatementProposal,
 )
@@ -37,6 +38,7 @@ from unsql.providers.contracts import (
 )
 from unsql.providers.validator import StructuredOutputValidator
 from unsql.runtime.grounding import GroundingSnapshot
+from unsql.runtime.router import RequestKind
 from unsql.sql import (
     analyze_statement,
     ensure_valid_for_execution,
@@ -51,16 +53,31 @@ CRITICAL INSTRUCTIONS:
 1. Output MUST be a single valid JSON object matching this schema:
 {
   "purpose": "Clear explanation of what this step achieves",
-  "category": "read" | "write" | "destructive" | "schema_change" | "security_change",
-  "targets": [{"name": "table_or_view_name", "kind": "table" | "view"}],
+  "category": "read" | "write" | "destructive" | "schema_change" | "security_change"
+              | "programmable_definition" | "programmable_execution",
+  "targets": [{"name": "target_name", "kind": "table" | "view" | "routine" | "trigger"}],
   "preconditions": ["Optional string preconditions"],
   "postconditions": [
     {"type": "result_shape" | "row_exists" | "row_absent" | "row_count_equals", "parameters": {}}
   ],
-  "assumptions": ["Assumptions made about data or context"]
+  "assumptions": ["Assumptions made about data or context"],
+  "declared_write_set": ["table_names_written_by_this_step"],
+  "language": "plpgsql" | "sql" | "sqlite_trigger" | "plsql" | null,
+  "security_attribute": "invoker" | "definer" | "authid_current_user" | null
 }
-2. You MUST NOT reference any table or view that does not exist in the provided schema.
-3. NEVER wrap in markdown backticks or commentary. Output ONLY the JSON object.
+2. SET-BASED SQL PREFERENCE (D-129):
+   - You MUST use standard set-based SQL (SELECT, INSERT, UPDATE, DELETE).
+   - NEVER propose cursor loops, blocks, or procedural code unless route is 'programmable'.
+3. PROGRAMMABLE REQUIREMENTS (when category is programmable_definition/execution):
+   - Only propose programmable steps if the active route is 'programmable'.
+   - The unit must be small and single-purpose.
+   - You MUST specify "language" (e.g. "plpgsql", "sql", "sqlite_trigger", "plsql").
+   - You MUST specify "declared_write_set" with exact table names written by this step.
+   - You MUST specify a postcondition from the allowed vocabulary.
+   - For Oracle routines, always specify "authid_current_user".
+   - Procedural units must NEVER contain transaction control or dynamic SQL.
+4. Target tables or views MUST exist in the provided schema (unless defined in this step).
+5. NEVER wrap in markdown backticks or commentary. Output ONLY the JSON object.
 """
 
 STATEMENT_PROPOSAL_SYSTEM_PROMPT = """You are the SQL statement generator for UNSQL.
@@ -71,7 +88,8 @@ CRITICAL INSTRUCTIONS:
 {
   "sql": "SELECT col1 FROM tbl WHERE id = :id;",
   "parameters": {"id": 1},
-  "expected_kind": "select" | "insert" | "update" | "delete" | "ddl",
+  "expected_kind": "select" | "insert" | "update" | "delete" | "ddl" | "call" | "do"
+                   | "create_function" | "create_trigger" | "create_procedure",
   "intended_resources": [{"name": "tbl", "kind": "table"}],
   "explanation": "Explanation of the query",
   "expected_result_shape": {"columns": ["col1"]}
@@ -79,7 +97,12 @@ CRITICAL INSTRUCTIONS:
 2. Parameters MUST be separated into named placeholders (:param).
 3. Generate exactly ONE statement. Multi-statement strings are strictly forbidden.
 4. Reference ONLY real tables and columns present in the schema.
-5. NEVER wrap in markdown backticks or conversational text. Output ONLY the JSON object.
+5. PROGRAMMABLE UNITS (D-129):
+   - Target the language and dialect/version of the connected engine.
+   - NEVER include transaction control (COMMIT, ROLLBACK, SAVEPOINT).
+   - NEVER include dynamic SQL (EXECUTE, EXECUTE IMMEDIATE).
+   - For Oracle units, always include AUTHID CURRENT_USER.
+6. NEVER wrap in markdown backticks or conversational text. Output ONLY the JSON object.
 """
 
 
@@ -94,6 +117,10 @@ class SingleStepPlanProposal(BaseModel):
     preconditions: list[str] = Field(default_factory=list)
     postconditions: list[Postcondition] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
+    declared_write_set: list[str] | None = None
+    language: str | None = None
+    security_attribute: Literal["invoker", "definer", "authid_current_user"] | None = None
+    preview: PreviewResult | None = None
 
 
 class RawStatementProposalPayload(BaseModel):
@@ -122,15 +149,19 @@ class SingleStepPlanner:
         grounding: GroundingSnapshot,
         provider: ProviderAdapter,
         *,
+        route: RequestKind | str = RequestKind.READ,
         plan_id: PlanID | str | None = None,
     ) -> Plan:
         """Prompt LLM provider to generate a structured single-step plan bound to grounding."""
         # 1. Delimit untrusted user prompt (INV-12, D-87)
         wrapped_user_prompt, _ = self.delimiter.wrap(user_prompt, source="user")
 
+        route_str = route.value if isinstance(route, RequestKind) else str(route)
+        engine_name = grounding.capabilities.engine_type
         grounding_context = (
-            f"LIVE DATABASE SCHEMA (connection: {grounding.connection_id}):\n"
+            f"LIVE DATABASE SCHEMA (conn: {grounding.connection_id}, engine: {engine_name}):\n"
             f"{grounding.context_text}\n\n"
+            f"ACTIVE ROUTE: {route_str}\n"
             f"USER REQUEST:\n{wrapped_user_prompt}"
         )
 
@@ -166,14 +197,68 @@ class SingleStepPlanner:
             repair_fn=repair_fn,
         )
 
-        # 3. Validate target resources against live schema (Exit Criterion 4)
+        # 3. Enforce set-based SQL preference vs programmable route (D-129)
+        is_prog_route = route == RequestKind.PROGRAMMABLE or (
+            isinstance(route, str) and route.lower() == "programmable"
+        )
+        is_prog_category = proposal.category in {
+            "programmable_definition",
+            "programmable_execution",
+        }
+        is_procedural_lang = proposal.language is not None and proposal.language.lower() in (
+            "plpgsql",
+            "plsql",
+            "sqlite_trigger",
+        )
+        if (is_prog_category or is_procedural_lang) and not is_prog_route:
+            msg = (
+                f"Programmable category '{proposal.category}' and language '{proposal.language}' "
+                "are only permitted on the 'programmable' route (D-129). "
+                f"Use set-based SQL on '{route_str}'."
+            )
+            raise ValidationError(
+                msg,
+                error_code=ErrorCode.POLICY_DENIED,
+                details={
+                    "category": proposal.category,
+                    "route": route_str,
+                    "language": proposal.language,
+                },
+            )
+
+        if is_prog_category:
+            if not proposal.language:
+                raise ValidationError(
+                    f"Programmable plan category '{proposal.category}' requires 'language' (D-129)",
+                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+                )
+            supported = [lang.lower() for lang in grounding.capabilities.supported_languages]
+            if proposal.language.lower() not in supported:
+                langs = grounding.capabilities.supported_languages
+                msg = (
+                    f"Engine '{grounding.capabilities.engine_type}' does not support "
+                    f"language '{proposal.language}'. Supported: {langs}"
+                )
+                raise ValidationError(
+                    msg,
+                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+                    details={
+                        "language": proposal.language,
+                        "supported": grounding.capabilities.supported_languages,
+                    },
+                )
+
+        # 4. Validate target resources against live schema (Exit Criterion 4)
         known_tables = {t.name.lower() for t in grounding.schema_snapshot.tables}
         known_views = {v.name.lower() for v in grounding.schema_snapshot.views}
-        known_objects = known_tables | known_views
+        known_routines = {r.name.lower() for r in grounding.schema_snapshot.routines}
+        known_triggers = {tr.name.lower() for tr in grounding.schema_snapshot.triggers}
+        known_objects = known_tables | known_views | known_routines | known_triggers
 
         for target in proposal.targets:
             if (
-                proposal.category in {"read", "write", "destructive"}
+                proposal.category
+                in {"read", "write", "destructive", "bounded_write", "broad_write"}
                 and target.name.lower() not in known_objects
             ):
                 raise ValidationError(
@@ -181,10 +266,23 @@ class SingleStepPlanner:
                     error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
                     details={"target": target.name, "known_objects": sorted(known_objects)},
                 )
+            if (
+                proposal.category == "programmable_execution"
+                and target.name.lower() not in known_objects
+            ):
+                raise ValidationError(
+                    f"Target routine '{target.name}' not found in schema",
+                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+                    details={"target": target.name, "known_objects": sorted(known_objects)},
+                )
 
-        # 4. Construct validated domain Plan contract bound to schema fingerprint (INV-05)
+        # 5. Construct validated domain Plan contract bound to schema fingerprint (INV-05)
         pid = str(plan_id or PlanID.generate())
         sid = StepID.generate().value
+
+        sec_attr = proposal.security_attribute
+        if not sec_attr and is_prog_category:
+            sec_attr = "authid_current_user" if engine_name == "oracle" else "invoker"
 
         step = PlanStep(
             step_id=sid,
@@ -195,8 +293,10 @@ class SingleStepPlanner:
             postconditions=proposal.postconditions,
             dependencies=[],
             consumes_prior_results=False,
-            declared_write_set=None,
-            language=None,
+            declared_write_set=proposal.declared_write_set,
+            language=proposal.language or "sql",
+            security_attribute=sec_attr,
+            preview=proposal.preview,
         )
 
         return Plan(
@@ -215,18 +315,29 @@ class SingleStepPlanner:
         dialect: str = "sqlite",
         *,
         plan_id: PlanID | str | None = None,
+        preview: PreviewResult | None = None,
     ) -> Plan:
         """Deterministically derive a Plan from raw SQL without calling an LLM."""
         parsed = parse_statement(sql, dialect=dialect)
-        analyzed = analyze_statement(parsed, schema_snapshot=grounding.raw_schema)
+        analyzed = analyze_statement(parsed, schema_snapshot=grounding.raw_schema, dialect=dialect)
 
         target_names = set(analyzed.write_resources) | set(analyzed.read_resources)
         if not target_names and analyzed.resolved_targets:
             target_names = {t.name for t in analyzed.resolved_targets}
 
-        targets: list[PlanTarget] = [
-            PlanTarget(name=name, kind="table") for name in sorted(target_names)
-        ]
+        targets: list[PlanTarget] = []
+        for res in analyzed.resolved_targets:
+            kind_val = (
+                res.kind
+                if res.kind in {"table", "view", "routine", "trigger", "type", "sequence", "index"}
+                else "table"
+            )
+            targets.append(PlanTarget(name=res.name, kind=kind_val))  # type: ignore[arg-type]
+
+        if not targets:
+            targets = [PlanTarget(name=name, kind="table") for name in sorted(target_names)]
+        if not targets:
+            targets = [PlanTarget(name="schema", kind="table")]
 
         postconditions: list[Postcondition] = []
         if analyzed.risk_class == "read":
@@ -236,11 +347,28 @@ class SingleStepPlanner:
         elif analyzed.risk_class in {"write", "destructive"}:
             for w in analyzed.write_resources:
                 postconditions.append(
-                    Postcondition(type="row_count_equals", parameters={"target": w})
+                    Postcondition(type="row_count_equals", parameters={"table": w})
                 )
+        elif analyzed.risk_class in {"programmable_definition", "programmable_execution"}:
+            postconditions.append(
+                Postcondition(type="result_shape", parameters={"action": analyzed.parsed_kind})
+            )
 
         pid = str(plan_id or PlanID.generate())
         sid = StepID.generate().value
+
+        lang = analyzed.language
+        if not lang and analyzed.risk_class in {
+            "programmable_definition",
+            "programmable_execution",
+        }:
+            lang = (
+                "plpgsql" if dialect == "postgres" else ("plsql" if dialect == "oracle" else "sql")
+            )
+
+        sec_attr: Literal["invoker", "definer", "authid_current_user"] | None = None
+        if analyzed.risk_class in {"programmable_definition", "programmable_execution"}:
+            sec_attr = "authid_current_user" if dialect == "oracle" else "invoker"
 
         step = PlanStep(
             step_id=sid,
@@ -252,7 +380,9 @@ class SingleStepPlanner:
             dependencies=[],
             consumes_prior_results=False,
             declared_write_set=analyzed.write_resources or None,
-            language=analyzed.language,
+            language=lang,
+            security_attribute=sec_attr,
+            preview=preview,
         )
 
         return Plan(
@@ -264,14 +394,20 @@ class SingleStepPlanner:
             steps=[step],
         )
 
-    def propose_statement(
+    def propose_statement(  # noqa: PLR0913
         self,
         step: PlanStep,
         grounding: GroundingSnapshot,
         provider: ProviderAdapter,
         dialect: str = "sqlite",
+        *,
+        existing_source: str | None = None,
+        engine_version: str | None = None,
     ) -> tuple[StatementProposal, AnalyzedStatement]:
         """Prompt LLM provider to generate a structured StatementProposal and analyze it."""
+        version_str = (
+            engine_version or getattr(grounding.capabilities, "engine_version", None) or "standard"
+        )
         step_context = (
             f"LIVE DATABASE SCHEMA (connection: {grounding.connection_id}):\n"
             f"{grounding.context_text}\n\n"
@@ -279,8 +415,18 @@ class SingleStepPlanner:
             f"PURPOSE: {step.purpose}\n"
             f"CATEGORY: {step.category}\n"
             f"TARGETS: {[t.name for t in step.targets]}\n"
-            f"DIALECT: {dialect}"
+            f"DIALECT: {dialect}\n"
+            f"ENGINE VERSION: {version_str}\n"
+            f"LANGUAGE: {step.language or 'sql'}\n"
+            f"SECURITY ATTRIBUTE: {step.security_attribute or 'invoker'}\n"
+            f"DECLARED WRITE SET: {step.declared_write_set or []}"
         )
+
+        if existing_source:
+            wrapped_source, _ = self.delimiter.wrap(existing_source, source="existing_source")
+            step_context += (
+                f"\n\nEXISTING SOURCE (wrapped untrusted data per D-87):\n{wrapped_source}"
+            )
 
         messages = [
             ChatMessage(role=MessageRole.SYSTEM, content=STATEMENT_PROPOSAL_SYSTEM_PROMPT),

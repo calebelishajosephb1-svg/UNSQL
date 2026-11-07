@@ -49,6 +49,17 @@ _SCHEMA_PATTERNS = (
     re.compile(r"^list (?:all )?tables\b", re.IGNORECASE),
 )
 
+# Natural language programmable code patterns (D-129)
+_PROGRAMMABLE_PATTERNS = (
+    re.compile(
+        r"\b(?:create|write|define|replace|drop|add)\s+(?:a\s+|an\s+)?(?:\w+\s+)?(?:procedure|function|trigger|package)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:call|execute|run)\s+(?:stored\s+)?procedure\b", re.IGNORECASE),
+    re.compile(r"\b(?:anonymous\s+block|do\s+block|cursor\s+loop|plpgsql|plsql)\b", re.IGNORECASE),
+    re.compile(r"^call\s+\w+\b", re.IGNORECASE),
+)
+
 # Natural language mutation patterns
 _MUTATION_PATTERNS = (
     re.compile(r"^(?:add|insert|create) (?:a |an )?(?:new )?\w+ (?:named|with)\b", re.IGNORECASE),
@@ -79,6 +90,7 @@ class RequestKind(StrEnum):
     SCHEMA_QUESTION = "schema_question"
     READ = "read"
     MUTATION = "mutation"
+    PROGRAMMABLE = "programmable"
     CLARIFICATION_NEEDED = "clarification_needed"
 
 
@@ -97,7 +109,7 @@ class RoutingDecision(BaseModel):
 class IntentRouter:
     """Classifies user inputs into deterministic action categories."""
 
-    def route(self, query: str) -> RoutingDecision:  # noqa: PLR0911
+    def route(self, query: str) -> RoutingDecision:  # noqa: PLR0911, PLR0912
         """Route user query to appropriate execution or explanation pathway."""
         clean = query.strip()
         if not clean:
@@ -108,8 +120,10 @@ class IntentRouter:
                 reasoning="Empty input",
             )
 
-        # 1. Dot Commands (.help, .tables, .schema, .quit, etc.)
-        if clean.startswith("."):
+        # 1. Dot Commands (.help, etc.) and Slash Commands (/help, /tables, /trust-function, etc.)
+        if clean.startswith(".") or (
+            clean.startswith("/") and len(clean) > 1 and clean[1].isalpha()
+        ):
             parts = clean.split()
             cmd_name = parts[0]
             cmd_args = parts[1:]
@@ -118,12 +132,36 @@ class IntentRouter:
                 normalized_query=clean,
                 command_name=cmd_name,
                 command_args=cmd_args,
-                reasoning=f"Detected dot-command: {cmd_name}",
+                reasoning=f"Detected command: {cmd_name}",
             )
 
         # 2. Direct SQL parsing check
+        # Check for direct procedural/programmable statements first (D-129)
+        if (
+            re.match(r"^\s*CALL\s+[a-zA-Z_]\w*", clean, re.IGNORECASE)
+            or re.match(r"^\s*DO\s+(?:\$|\'|\bLANGUAGE\b)", clean, re.IGNORECASE)
+            or re.match(
+                r"^\s*(?:CREATE|DROP|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",
+                clean,
+                re.IGNORECASE,
+            )
+        ):
+            return RoutingDecision(
+                kind=RequestKind.PROGRAMMABLE,
+                normalized_query=clean,
+                reasoning="Parsed direct SQL programmable statement (D-129)",
+                is_sql=True,
+            )
+
         try:
             parsed = sqlglot.parse_one(clean)
+            if isinstance(parsed, exp.Command) and (parsed.this or "").upper() in ("CALL", "DO"):
+                return RoutingDecision(
+                    kind=RequestKind.PROGRAMMABLE,
+                    normalized_query=clean,
+                    reasoning="Parsed direct SQL procedural command (D-129)",
+                    is_sql=True,
+                )
             if isinstance(parsed, (exp.Select, exp.Union)):
                 return RoutingDecision(
                     kind=RequestKind.READ,
@@ -166,6 +204,14 @@ class IntentRouter:
                 kind=RequestKind.SCHEMA_QUESTION,
                 normalized_query=clean,
                 reasoning="Matched schema inspection pattern",
+            )
+
+        # 6. Natural language programmable code (D-129)
+        if any(pat.search(clean) for pat in _PROGRAMMABLE_PATTERNS):
+            return RoutingDecision(
+                kind=RequestKind.PROGRAMMABLE,
+                normalized_query=clean,
+                reasoning="Matched programmable code intent pattern (D-129)",
             )
 
         # 6. Natural language mutation

@@ -53,8 +53,11 @@ class PlanValidator:
                 raise PlanValidationError(msg)
 
         # 3. Target verification & topological visibility (INV-04, INV-05)
-        available_tables: set[str] = {t.name for t in grounding.schema_snapshot.tables}
-        available_tables.update(v.name for v in grounding.schema_snapshot.views)
+        available_objects: set[str] = {t.name for t in grounding.schema_snapshot.tables}
+        available_objects.update(v.name for v in grounding.schema_snapshot.views)
+        available_objects.update(r.name for r in grounding.schema_snapshot.routines)
+        available_objects.update(tr.name for tr in grounding.schema_snapshot.triggers)
+        available_objects.add("schema")
 
         for step in dag.topological_order():
             for target in step.targets:
@@ -67,9 +70,9 @@ class PlanValidator:
                     raise PlanValidationError(msg)
 
                 # If this step creates the target, make it visible to subsequent dependent steps
-                if step.category == "structural":
-                    available_tables.add(target.name)
-                elif target.name not in available_tables:
+                if step.category in {"structural", "programmable_definition"}:
+                    available_objects.add(target.name)
+                elif target.name not in available_objects:
                     msg = (
                         f"Plan target '{target.name}' of step '{step.step_id}' "
                         f"not found in grounded schema"

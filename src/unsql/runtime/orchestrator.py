@@ -330,7 +330,12 @@ class SessionOrchestrator:
         if active_provider is None:
             msg = "An active AIProvider is required for natural language planning."
             raise ValueError(msg)
-        plan = self.planner.propose_plan(user_prompt, grounding, active_provider)
+        plan = self.planner.propose_plan(
+            user_prompt,
+            grounding,
+            active_provider,
+            route=decision.kind,
+        )
         return self.execute_plan(
             plan,
             grounding=grounding,
