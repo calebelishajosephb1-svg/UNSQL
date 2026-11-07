@@ -112,6 +112,45 @@ class CancellationCoordinator:
         except Exception as exc:
             logger.warning(f"Error invoking adapter.cancel(): {exc}")
 
+    def classify_outcome(
+        self,
+        *,
+        driver_interrupted: bool,
+        statement_committed: bool,
+        connection_severed: bool,
+        step_id: str = "stp_01ARZ3NDEKTSV4RRFFQ69G5FA0",
+    ) -> ExecutionOutcomeState:
+        """Classify execution and cancellation state (INV-13, D-23, Exit Criterion 5)."""
+        if connection_severed:
+            return ExecutionOutcomeState(
+                step_id=step_id,
+                status="outcome_unknown",
+                transaction_outcome="outcome_unknown",
+                cancellation_state="outcome_unknown",
+                error_message="Connection severed during in-flight write; outcome unknown",
+            )
+        if driver_interrupted:
+            return ExecutionOutcomeState(
+                step_id=step_id,
+                status="cancelled",
+                transaction_outcome="rolled_back",
+                cancellation_state="driver_confirmed",
+                error_message="Interrupted by driver; query rolled back",
+            )
+        if statement_committed:
+            return ExecutionOutcomeState(
+                step_id=step_id,
+                status="ok",
+                transaction_outcome="committed",
+                cancellation_state="cancel_requested",
+            )
+        return ExecutionOutcomeState(
+            step_id=step_id,
+            status="cancelled",
+            transaction_outcome="rolled_back",
+            cancellation_state="cancel_requested",
+        )
+
     def execute_with_cancellation(  # noqa: PLR0911, PLR0913
         self,
         adapter: EngineAdapter,

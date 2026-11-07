@@ -203,6 +203,18 @@ class PlanDAG:
 
         return ready
 
+    def topological_waves(self) -> list[list[str]]:
+        """Compute execution waves where each wave contains independent ready steps."""
+        completed: set[str] = set()
+        waves: list[list[str]] = []
+        while len(completed) < len(self.plan.steps):
+            ready = self.get_ready_step_ids(completed=completed, failed=set())
+            if not ready:
+                break
+            waves.append(ready)
+            completed.update(ready)
+        return waves
+
     def get_blocked_step_ids(self, failed_or_unknown: set[str]) -> set[str]:
         """Return all downstream dependent step IDs that are transitively invalidated."""
         if not failed_or_unknown:
