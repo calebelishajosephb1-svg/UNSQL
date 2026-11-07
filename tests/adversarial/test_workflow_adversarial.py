@@ -64,6 +64,7 @@ def _make_deny_broker() -> ApprovalBroker:
 # =============================================================================
 
 
+@pytest.mark.invariant("INV-17", "negative")
 def test_undo_cannot_bypass_approval(tmp_path: Path) -> None:
     """Compensating actions are strictly new actions with zero inherited approval (INV-17)."""
     db_path = tmp_path / "undo_inv17.db"

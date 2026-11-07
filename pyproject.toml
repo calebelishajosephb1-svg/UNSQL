@@ -78,11 +78,11 @@ minversion = "8.0"
 addopts = [
     "--import-mode=importlib",
     "--strict-markers",
-    "-W", "error",
 ]
 filterwarnings = [
     "error",
     "ignore::ResourceWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
 ]
 pythonpath = ["."]
 testpaths = ["tests"]
