@@ -49,6 +49,12 @@ from unsql.policy.broker import (
 )
 from unsql.policy.classifier import classify_statement_risk
 from unsql.policy.evaluator import PolicyRule, evaluate_policy
+from unsql.policy.managed import (
+    ManagedPolicy,
+    ManagedPolicyStatus,
+    clamp_mode_to_floor,
+    load_managed_policy,
+)
 from unsql.policy.modes import ExecutionMode, evaluate_mode_policy
 from unsql.runtime.verifier import verify_postconditions
 from unsql.sql.analyzer import analyze_statement
@@ -109,6 +115,7 @@ class ExecutionGateway:
         *,
         mode: ExecutionMode = "ask-on-mutation",
         policy_rules: list[PolicyRule] | None = None,
+        managed_policy: ManagedPolicy | None = None,
         approval_broker: ApprovalBroker | None = None,
         trusted_session: TrustedSessionManager | None = None,
         audit_writer: AuditWriter | None = None,
@@ -121,6 +128,9 @@ class ExecutionGateway:
 
         self.mode = mode
         self.policy_rules = policy_rules
+        self.managed_policy = (
+            managed_policy if managed_policy is not None else load_managed_policy()
+        )
         self.approval_broker = approval_broker or ApprovalBroker(
             provider=HeadlessDenyApprovalBroker()
         )
@@ -265,10 +275,17 @@ class ExecutionGateway:
         # 5. Risk Assessment (Packet 3.4)
         _risk_assessment = classify_statement_risk(analyzed)
 
-        # 6. Policy Evaluation & Mode Application (Packets 3.5 & 3.6, INV-06)
-        if self.policy_rules:
+        # 6. Policy Evaluation & Mode Application (Packets 3.5 & 3.6, INV-06, D-140)
+        # Enforce managed policy min_mode floor and fail-closed state
+        if self.managed_policy.status == ManagedPolicyStatus.INVALID:
+            active_mode = "read-only"
+        elif self.managed_policy.min_mode is not None:
+            active_mode = clamp_mode_to_floor(active_mode, self.managed_policy.min_mode)
+
+        all_rules = list(self.managed_policy.rules) + (self.policy_rules or [])
+        if all_rules:
             rule_decision = evaluate_policy(
-                analyzed, custom_rules=self.policy_rules, assessment=_risk_assessment
+                analyzed, custom_rules=all_rules, assessment=_risk_assessment
             )
             if rule_decision.effect == "deny":
                 decision = rule_decision
