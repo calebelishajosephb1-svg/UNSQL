@@ -18,24 +18,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.adversarial.test_programmable_adversarial import (
-    test_dynamic_sql_in_body_denied as _verify_dynamic_sql_denied,
-    test_mcp_actor_strictly_denied_programmable as _verify_mcp_denied,
-    test_undeclared_write_rollback_and_audit as _verify_undeclared_write,
-)
-from tests.unit.test_parser_differential_programmable import (
-    TestParserDifferentialProgrammable as _TestParserDiff,
-)
+from tests.adversarial import test_programmable_adversarial as _adv
+from tests.unit import test_parser_differential_programmable as _diff
+from tests.unit import test_statement_kinds as _sk
 from tests.unit.test_postgres_adapter import PG_AVAILABLE, create_postgres_context
-from tests.unit.test_statement_kinds import (
-    test_sk01_basic_select as _verify_sk01,
-    test_sk02_select_window_function as _verify_sk02,
-    test_sk04_select_recursive_cte as _verify_sk04,
-    test_sk50_create_trigger as _verify_sk50,
-    test_sk51_create_function as _verify_sk51,
-    test_sk52_call_procedure as _verify_sk52,
-    test_sk64_dynamic_sql_execute as _verify_sk64,
-)
 from unsql.engines.postgres import PostgresEngineAdapter
 from unsql.policy.broker import ApprovalResponse
 from unsql.runtime.programmable_definition import (
@@ -47,11 +33,9 @@ from unsql.runtime.programmable_execution import (
     ProgrammableExecutionRequest,
 )
 
-_DQ = "$" * 2
-
 
 @pytest.mark.skipif(not PG_AVAILABLE, reason="PostgreSQL container not reachable")
-def test_criterion_1_audit_trigger_and_cursor_loop_end_to_end() -> None:
+def test_criterion_1_audit_trigger_and_cursor_loop_end_to_end() -> None:  # noqa: PLR0915
     """Criterion 1: Audit-trail trigger, cursor procedure in declared set, and window CTE."""
     ctx = create_postgres_context()
     adapter = PostgresEngineAdapter(ctx)
@@ -72,14 +56,14 @@ def test_criterion_1_audit_trigger_and_cursor_loop_end_to_end() -> None:
             raw_conn.commit()
 
         # 1. Programmable Definition: Audit Trigger
-        sql_trg_fn = f"""
+        sql_trg_fn = """
             CREATE OR REPLACE FUNCTION exit17_trg_fn()
-            RETURNS trigger LANGUAGE plpgsql AS {_DQ}
+            RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 INSERT INTO exit17_audit (acc_id, balance) VALUES (NEW.id, NEW.balance);
                 RETURN NEW;
             END;
-            {_DQ};
+            $$;
         """
         sql_trg = """
             CREATE TRIGGER trg_exit17_audit
@@ -104,9 +88,9 @@ def test_criterion_1_audit_trigger_and_cursor_loop_end_to_end() -> None:
         assert res_trg.status == "success"
 
         # 2. Programmable Definition: Cursor-loop procedure modifying exit17_accounts
-        sql_proc = f"""
+        sql_proc = """
             CREATE OR REPLACE PROCEDURE exit17_apply_interest(p_rate REAL)
-            LANGUAGE plpgsql AS {_DQ}
+            LANGUAGE plpgsql AS $$
             DECLARE
                 rec RECORD;
                 cur_acc CURSOR FOR SELECT id, balance FROM exit17_accounts FOR UPDATE;
@@ -121,7 +105,7 @@ def test_criterion_1_audit_trigger_and_cursor_loop_end_to_end() -> None:
                 END LOOP;
                 CLOSE cur_acc;
             END;
-            {_DQ};
+            $$;
         """
         res_proc = def_coord.execute(
             ProgrammableDefinitionRequest(
@@ -146,11 +130,13 @@ def test_criterion_1_audit_trigger_and_cursor_loop_end_to_end() -> None:
         with raw_conn.cursor() as cur:
             cur.execute("SELECT balance FROM exit17_accounts WHERE id = 1;")
             row = cur.fetchone()
-            val = row.get("balance") if isinstance(row, dict) else row[0]
+            assert row is not None
+            val = float((row.get("balance") if isinstance(row, dict) else row[0]) or 0.0)
             assert abs(val - 110.0) < 1e-3
 
             cur.execute("SELECT COUNT(*) AS cnt FROM exit17_audit;")
             row_aud = cur.fetchone()
+            assert row_aud is not None
             aud_cnt = row_aud.get("cnt") if isinstance(row_aud, dict) else row_aud[0]
             assert aud_cnt == 3  # Trigger fired 3 times for 3 rows
 
@@ -176,26 +162,25 @@ def test_criterion_1_audit_trigger_and_cursor_loop_end_to_end() -> None:
         assert len(rows) == 3
 
     finally:
-        with contextlib.suppress(Exception):
-            with raw_conn.cursor() as cur:
-                cur.execute("DROP PROCEDURE IF EXISTS exit17_apply_interest(REAL);")
-                cur.execute("DROP TRIGGER IF EXISTS trg_exit17_audit ON exit17_accounts;")
-                cur.execute("DROP FUNCTION IF EXISTS exit17_trg_fn() CASCADE;")
-                cur.execute("DROP TABLE IF EXISTS exit17_audit CASCADE;")
-                cur.execute("DROP TABLE IF EXISTS exit17_accounts CASCADE;")
-                raw_conn.commit()
+        with contextlib.suppress(Exception), raw_conn.cursor() as cur:
+            cur.execute("DROP PROCEDURE IF EXISTS exit17_apply_interest(REAL);")
+            cur.execute("DROP TRIGGER IF EXISTS trg_exit17_audit ON exit17_accounts;")
+            cur.execute("DROP FUNCTION IF EXISTS exit17_trg_fn() CASCADE;")
+            cur.execute("DROP TABLE IF EXISTS exit17_audit CASCADE;")
+            cur.execute("DROP TABLE IF EXISTS exit17_accounts CASCADE;")
+            raw_conn.commit()
         adapter.disconnect()
 
 
 def test_criterion_2_undeclared_write_rolled_back_and_reported(tmp_path: Path) -> None:
     """Criterion 2: Procedure modifying undeclared table is rolled back and reported."""
-    _verify_undeclared_write(tmp_path)
+    _adv.test_undeclared_write_rollback_and_audit(tmp_path)
 
 
 def test_criterion_3_gateway_mandatory_for_programmable() -> None:
     """Criterion 3: Gateway mediation is mandatory for programmable execution and definition."""
-    _verify_mcp_denied()
-    _verify_dynamic_sql_denied()
+    _adv.test_mcp_actor_strictly_denied_programmable()
+    _adv.test_dynamic_sql_in_body_denied()
 
 
 def test_criterion_4_d145_items_verified() -> None:
@@ -208,17 +193,17 @@ def test_criterion_4_d145_items_verified() -> None:
 
 def test_criterion_5_adversarial_and_parser_differential_suites_pass() -> None:
     """Criterion 5: The adversarial suite and parser-differential suite pass."""
-    _verify_dynamic_sql_denied()
-    diff_test = _TestParserDiff()
+    _adv.test_dynamic_sql_in_body_denied()
+    diff_test = _diff.TestParserDifferentialProgrammable()
     diff_test.test_corpus_count_meets_minimum_specification()
 
 
 def test_criterion_6_statement_kinds_matrix_verified() -> None:
     """Criterion 6: docs/phase17/statement-kinds.md has a passing test for every row."""
-    _verify_sk01()
-    _verify_sk02()
-    _verify_sk04()
-    _verify_sk50()
-    _verify_sk51()
-    _verify_sk52()
-    _verify_sk64()
+    _sk.test_sk01_basic_select()
+    _sk.test_sk02_select_window_function()
+    _sk.test_sk04_select_recursive_cte()
+    _sk.test_sk50_create_trigger()
+    _sk.test_sk51_create_function()
+    _sk.test_sk52_call_procedure()
+    _sk.test_sk64_dynamic_sql_execute()
