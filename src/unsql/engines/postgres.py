@@ -495,7 +495,12 @@ class PostgresEngineAdapter(EngineAdapter):
         exec_sql = sql
         exec_params = params
         if isinstance(params, dict):
-            exec_sql = _NAMED_PARAM_PATTERN.sub(r"%(\1)s", sql)
+            sql_params = {k: v for k, v in params.items() if not k.startswith("_source_")}
+            if sql_params and _NAMED_PARAM_PATTERN.search(sql):
+                exec_sql = _NAMED_PARAM_PATTERN.sub(r"%(\1)s", sql)
+                exec_params = sql_params
+            else:
+                exec_params = None
 
         try:
             with self._conn.cursor() as cur:

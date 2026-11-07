@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from unsql.io.import_planner import (
+    MAX_IMPORT_BATCH_ROWS,
+    ExistingTableMode,
+    ImportPlanBundle,
+    RejectedImportRow,
+    RowErrorPolicy,
+    build_import_plan,
+)
 from unsql.io.inspector import (
     FileFormat,
     InspectionLimits,
@@ -35,8 +43,11 @@ from unsql.io.schema_proposal import (
 )
 
 __all__ = [
+    "MAX_IMPORT_BATCH_ROWS",
     "ColumnOverride",
+    "ExistingTableMode",
     "FileFormat",
+    "ImportPlanBundle",
     "InferredColumnSpec",
     "InspectionLimits",
     "InspectionReport",
@@ -45,9 +56,12 @@ __all__ = [
     "PathOperation",
     "PathPolicy",
     "PathResolutionResult",
+    "RejectedImportRow",
+    "RowErrorPolicy",
     "SchemaProposal",
     "SheetInfo",
     "apply_schema_overrides",
+    "build_import_plan",
     "coerce_cell_value",
     "compute_file_sha256",
     "default_export_dir",

@@ -383,7 +383,16 @@ class SqliteEngineAdapter(EngineAdapter):
 
         sid = step_id or "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV"
         start_time = time.perf_counter()
-        normalized_params: Any = params if params is not None else ()
+        if isinstance(params, dict):
+            from decimal import Decimal  # noqa: PLC0415
+
+            normalized_params: Any = {
+                k: float(v) if isinstance(v, Decimal) else v
+                for k, v in params.items()
+                if not k.startswith("_source_")
+            }
+        else:
+            normalized_params = params if params is not None else ()
 
         try:
             cursor = self._conn.cursor()

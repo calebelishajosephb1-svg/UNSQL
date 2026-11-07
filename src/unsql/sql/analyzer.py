@@ -56,7 +56,13 @@ _SQLITE_READONLY_PRAGMAS = {
 
 def compute_sha256(data: Any) -> str:
     """Compute deterministic SHA-256 hex digest of JSON-serializable structure."""
-    canonical_json = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical_json = json.dumps(
+        data,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
     return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
 
 
