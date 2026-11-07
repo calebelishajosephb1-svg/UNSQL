@@ -73,6 +73,7 @@ def create_postgres_context(
     *,
     read_only: bool = False,
     connection_id: str = "con_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    schema_name: str = "public",
 ) -> ConnectionContext:
     dsn = get_test_pg_dsn() or "postgresql://unsql_admin:{redacted}@127.0.0.1:5432/unsql_test_db"
     return ConnectionContext(
@@ -80,7 +81,7 @@ def create_postgres_context(
         engine="postgres",
         server_version="16.8",
         database_name=dsn,
-        schema_name="public",
+        schema_name=schema_name,
         role_name="unsql_admin",
         read_only=read_only,
         policy_set_id="pol_default",

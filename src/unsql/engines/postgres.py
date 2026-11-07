@@ -11,6 +11,7 @@ Implements EngineAdapter contract for PostgreSQL:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import time
@@ -478,6 +479,8 @@ class PostgresEngineAdapter(EngineAdapter):
             if state in ("42501", "25006"):
                 return ErrorCode.POLICY_DENIED
             if state == "57014":
+                if "statement timeout" in str(exc).lower():
+                    return ErrorCode.ENGINE_TIMEOUT
                 return ErrorCode.ENGINE_CANCELLED
             if state == "55P03":
                 return ErrorCode.ENGINE_LOCK_TIMEOUT
@@ -501,6 +504,8 @@ class PostgresEngineAdapter(EngineAdapter):
         if isinstance(exc, (errors.InsufficientPrivilege, errors.ReadOnlySqlTransaction)):
             return ErrorCode.POLICY_DENIED
         if isinstance(exc, errors.QueryCanceled):
+            if "statement timeout" in str(exc).lower():
+                return ErrorCode.ENGINE_TIMEOUT
             return ErrorCode.ENGINE_CANCELLED
         if isinstance(exc, errors.LockNotAvailable):
             return ErrorCode.ENGINE_LOCK_TIMEOUT
@@ -508,7 +513,7 @@ class PostgresEngineAdapter(EngineAdapter):
             return ErrorCode.ENGINE_CONNECT_FAILED
         return ErrorCode.INTERNAL_UNEXPECTED
 
-    def execute_unit(  # noqa: PLR0913
+    def execute_unit(  # noqa: PLR0912, PLR0913, PLR0915
         self,
         sql: str,
         params: Any = None,
@@ -560,24 +565,32 @@ class PostgresEngineAdapter(EngineAdapter):
         try:
             with self._conn.cursor() as cur:
                 if timeout_ms is not None:
-                    cur.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)};")
-
-                cur.execute(exec_sql, exec_params)
-
-                rows: list[dict[str, Any]] = []
-                columns: list[str] = []
-                truncated = False
-
-                if cur.description is not None:
-                    columns = [d.name for d in cur.description]
-                    max_rows = limits.max_rows if limits else None
-                    if max_rows is not None:
-                        rows = cur.fetchmany(max_rows + 1)
-                        if len(rows) > max_rows:
-                            rows = rows[:max_rows]
-                            truncated = True
+                    if self._in_transaction:
+                        cur.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)};")
                     else:
-                        rows = cur.fetchall()
+                        cur.execute(f"SET statement_timeout = {int(timeout_ms)};")
+
+                try:
+                    cur.execute(exec_sql, exec_params)
+
+                    rows: list[dict[str, Any]] = []
+                    columns: list[str] = []
+                    truncated = False
+
+                    if cur.description is not None:
+                        columns = [d.name for d in cur.description]
+                        max_rows = limits.max_rows if limits else None
+                        if max_rows is not None:
+                            rows = cur.fetchmany(max_rows + 1)
+                            if len(rows) > max_rows:
+                                rows = rows[:max_rows]
+                                truncated = True
+                        else:
+                            rows = cur.fetchall()
+                finally:
+                    if timeout_ms is not None and not self._in_transaction:
+                        with contextlib.suppress(Exception):
+                            cur.execute("SET statement_timeout = 30000;")
 
                 dur = (time.perf_counter() - start_time) * 1000.0
                 outcome: Literal[
@@ -617,3 +630,12 @@ class PostgresEngineAdapter(EngineAdapter):
                 error_code=err_code.value,
                 error_message=str(exc),
             )
+        finally:
+            if (
+                timeout_ms is not None
+                and not self._in_transaction
+                and self._conn is not None
+                and not self._conn.closed
+            ):
+                with contextlib.suppress(Exception), self._conn.cursor() as cur_rst:
+                    cur_rst.execute("SET statement_timeout = 30000;")
