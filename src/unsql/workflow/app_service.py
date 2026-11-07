@@ -12,7 +12,7 @@ from typing import Any
 
 from unsql.config.loader import get_default_user_data_dir
 from unsql.domain.contracts import Actor, Plan, TurnResult
-from unsql.policy.managed import ManagedPolicy, load_managed_policy
+from unsql.policy.managed import load_managed_policy
 from unsql.runtime.cancellation import CancellationToken
 from unsql.runtime.commands import CommandResult
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
@@ -28,6 +28,12 @@ from unsql.workflow.plan_files import (
     write_plan_files,
 )
 from unsql.workflow.reports import generate_and_save_turn_report
+from unsql.workflow.sessions import (
+    SessionSummary,
+    format_sessions_table,
+    get_session_transcript,
+    list_audit_sessions,
+)
 
 
 class AppService:
@@ -37,9 +43,10 @@ class AppService:
         self,
         gateway: ExecutionGateway,
         orchestrator: SessionOrchestrator | None = None,
+        *,
         mode_manager: WorkflowModeManager | None = None,
-        managed_policy: ManagedPolicy | None = None,
         actor: Actor | None = None,
+        user_data_dir: Path | str | None = None,
     ) -> None:
         self.gateway = gateway
         self.orchestrator = orchestrator or SessionOrchestrator(
@@ -47,9 +54,9 @@ class AppService:
             actor=actor,
         )
         self.managed_policy = (
-            managed_policy
-            if managed_policy is not None
-            else getattr(gateway, "managed_policy", load_managed_policy())
+            getattr(gateway, "managed_policy", None)
+            or (mode_manager.managed_policy if mode_manager else None)
+            or load_managed_policy()
         )
         self.mode_manager = mode_manager or WorkflowModeManager(
             initial_mode="plan",
@@ -58,6 +65,9 @@ class AppService:
         )
         self.actor = actor or getattr(
             self.orchestrator, "actor", Actor(kind="system", id="system_unsql")
+        )
+        self.user_data_dir = (
+            Path(user_data_dir) if user_data_dir is not None else get_default_user_data_dir()
         )
 
     def get_status(self) -> TwoAxisStatus:
@@ -84,12 +94,15 @@ class AppService:
         cmd = parts[0].lower()
         args = parts[1:]
 
-        if cmd == "/mode":
-            return self._handle_mode_command(args)
-        if cmd == "/plan":
-            return self._handle_plan_command(args)
-        if cmd == "/report":
-            return self._handle_report_command(args)
+        handlers = {
+            "/mode": self._handle_mode_command,
+            "/plan": self._handle_plan_command,
+            "/report": self._handle_report_command,
+            "/sessions": self._handle_sessions_command,
+            "/session": self._handle_sessions_command,
+        }
+        if cmd in handlers:
+            return handlers[cmd](args)
 
         # Delegate to orchestrator command handler
         return self.orchestrator.command_handler.handle(
@@ -285,3 +298,50 @@ class AppService:
             session_id=session_id,
             data_dir=data_dir,
         )
+
+    def _handle_sessions_command(self, args: list[str]) -> CommandResult:
+        if not args or args[0].lower() == "list":
+            sessions = self.list_sessions()
+            table = format_sessions_table(sessions)
+            return CommandResult(success=True, output=table, command_name="/sessions")
+
+        subcmd = args[0].lower()
+        if subcmd == "show":
+            if len(args) <= 1:
+                return CommandResult(
+                    success=False,
+                    output="Usage: /sessions show <session_id>",
+                    command_name="/sessions",
+                )
+            try:
+                transcript = self.get_session_transcript(args[1])
+                return CommandResult(success=True, output=transcript, command_name="/sessions")
+            except FileNotFoundError:
+                return CommandResult(
+                    success=False,
+                    output=f"Session '{args[1]}' not found in audit logs.",
+                    command_name="/sessions",
+                )
+
+        return CommandResult(
+            success=False,
+            output=f"Unknown sessions subcommand '{subcmd}'. Usage: /sessions [list | show <id>]",
+            command_name="/sessions",
+        )
+
+    def list_sessions(
+        self,
+        data_dir: Path | str | None = None,
+    ) -> list[SessionSummary]:
+        """List past audit sessions (D-139)."""
+        target_dir = data_dir if data_dir is not None else self.user_data_dir
+        return list_audit_sessions(data_dir=target_dir)
+
+    def get_session_transcript(
+        self,
+        session_id: str,
+        data_dir: Path | str | None = None,
+    ) -> str:
+        """Replay past session transcript read-only from audit log (D-139, D-93)."""
+        target_dir = data_dir if data_dir is not None else self.user_data_dir
+        return get_session_transcript(session_id, data_dir=target_dir)

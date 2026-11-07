@@ -30,6 +30,12 @@ from unsql.workflow.safety_net import (
     evaluate_safety_net,
     execute_safety_net_export,
 )
+from unsql.workflow.sessions import (
+    SessionSummary,
+    format_sessions_table,
+    get_session_transcript,
+    list_audit_sessions,
+)
 from unsql.workflow.undo import (
     MAX_UNDO_ROWS,
     UndoJournalEntry,
@@ -48,6 +54,7 @@ __all__ = [
     "EnforcedBy",
     "SafetyNetConfig",
     "SafetyNetDecision",
+    "SessionSummary",
     "TwoAxisAccess",
     "TwoAxisStatus",
     "UndoJournalEntry",
@@ -59,8 +66,11 @@ __all__ = [
     "build_compensating_sql",
     "evaluate_safety_net",
     "execute_safety_net_export",
+    "format_sessions_table",
     "generate_and_save_turn_report",
+    "get_session_transcript",
     "identify_drifted_steps",
+    "list_audit_sessions",
     "load_plan_from_file",
     "purge_expired_undo_journals",
     "render_plan_json",

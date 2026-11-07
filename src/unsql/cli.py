@@ -28,6 +28,11 @@ from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.orchestrator import SessionOrchestrator
 from unsql.workflow.app_service import AppService
 from unsql.workflow.modes import WorkflowMode, WorkflowModeManager
+from unsql.workflow.sessions import (
+    format_sessions_table,
+    get_session_transcript,
+    list_audit_sessions,
+)
 
 __version__ = "0.1.0"
 
@@ -226,6 +231,36 @@ def _handle_report(
     return 1
 
 
+def _handle_sessions(
+    parsed: argparse.Namespace,
+    stdout: io.StringIO,
+    stderr: io.StringIO,
+) -> int:
+    """Handle 'unsql sessions [list | show <id>]' subcommand (D-139, D-93)."""
+    action = getattr(parsed, "action", "list") or "list"
+    session_id = getattr(parsed, "session_id", None)
+
+    if action == "list":
+        sessions = list_audit_sessions()
+        stdout.write(format_sessions_table(sessions) + "\n")
+        return 0
+
+    if action == "show":
+        if not session_id:
+            stderr.write("Usage: unsql sessions show <session_id>\n")
+            return 1
+        try:
+            transcript = get_session_transcript(session_id)
+            stdout.write(transcript + "\n")
+            return 0
+        except FileNotFoundError:
+            stderr.write(f"Session '{session_id}' not found in audit logs.\n")
+            return 1
+
+    stderr.write(f"Unknown sessions action '{action}'. Usage: unsql sessions [list | show <id>]\n")
+    return 1
+
+
 def run_cli(args: Sequence[str] | None = None) -> tuple[int, str, str]:
     """In-process execution of CLI commands returning (exit_code, stdout_str, stderr_str)."""
     parser = build_cli_parser()
@@ -250,6 +285,10 @@ def run_cli(args: Sequence[str] | None = None) -> tuple[int, str, str]:
 
     if parsed.subcommand == "report":
         code = _handle_report(parsed, out_buf, err_buf)
+        return code, out_buf.getvalue(), err_buf.getvalue()
+
+    if parsed.subcommand == "sessions":
+        code = _handle_sessions(parsed, out_buf, err_buf)
         return code, out_buf.getvalue(), err_buf.getvalue()
 
     out_buf.write(
