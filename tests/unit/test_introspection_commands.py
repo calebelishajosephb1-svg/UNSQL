@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Generator
 from typing import Any
 
 import pytest
@@ -54,7 +55,7 @@ def make_context(db_path: str) -> ConnectionContext:
 
 
 @pytest.fixture
-def sqlite_adapter(tmp_path: Any) -> SqliteEngineAdapter:
+def sqlite_adapter(tmp_path: Any) -> Generator[SqliteEngineAdapter, None, None]:
     db_path = tmp_path / "test_cmds.db"
     conn = sqlite3.connect(str(db_path))
     conn.execute(
@@ -79,7 +80,10 @@ def sqlite_adapter(tmp_path: Any) -> SqliteEngineAdapter:
 
     adapter = SqliteEngineAdapter(make_context(str(db_path)))
     adapter.connect()
-    return adapter
+    try:
+        yield adapter
+    finally:
+        adapter.disconnect()
 
 
 @pytest.fixture

@@ -115,12 +115,17 @@ class SqliteEngineAdapter(EngineAdapter):
 
     def disconnect(self) -> None:
         """Close connection and reset transaction state."""
-        if self._conn is not None:
+        if getattr(self, "_conn", None) is not None and self._conn is not None:
             with contextlib.suppress(Exception):
                 self._conn.close()
             self._conn = None
             self._in_transaction = False
             self._savepoint_stack.clear()
+
+    def __del__(self) -> None:
+        """Ensure connection is closed on garbage collection."""
+        with contextlib.suppress(Exception):
+            self.disconnect()
 
     def is_connected(self) -> bool:
         """Return True if connection is established."""
