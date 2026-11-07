@@ -27,6 +27,12 @@ from unsql.runtime.planner import (
     SingleStepPlanProposal,
 )
 from unsql.runtime.preview import PreviewRunner
+from unsql.runtime.programmable_definition import (
+    DefinitionDiffInfo,
+    ProgrammableDefinitionCoordinator,
+    ProgrammableDefinitionRequest,
+    ProgrammableDefinitionResult,
+)
 from unsql.runtime.programmable_execution import (
     ProgrammableExecutionCoordinator,
     ProgrammableExecutionRequest,
@@ -76,6 +82,7 @@ __all__ = [
     "TURN_TRANSITIONS",
     "CancellationCoordinator",
     "CancellationToken",
+    "DefinitionDiffInfo",
     "DerivedResultTracker",
     "ExecutionGateway",
     "ExecutionGatewayResponse",
@@ -90,6 +97,9 @@ __all__ = [
     "PlanValidator",
     "PostconditionFailure",
     "PreviewRunner",
+    "ProgrammableDefinitionCoordinator",
+    "ProgrammableDefinitionRequest",
+    "ProgrammableDefinitionResult",
     "ProgrammableExecutionCoordinator",
     "ProgrammableExecutionRequest",
     "ProgrammableExecutionResult",
