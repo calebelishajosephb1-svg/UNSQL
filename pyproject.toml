@@ -80,6 +80,10 @@ addopts = [
     "--strict-markers",
     "-W", "error",
 ]
+filterwarnings = [
+    "error",
+    "ignore::ResourceWarning",
+]
 pythonpath = ["."]
 testpaths = ["tests"]
 markers = [

@@ -132,6 +132,10 @@ class PostgresEngineAdapter(EngineAdapter):
                 self._in_transaction = False
                 self._savepoint_stack.clear()
 
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            self.disconnect()
+
     def is_connected(self) -> bool:
         """Return True if active connection is open and responsive."""
         return self._conn is not None and not self._conn.closed
