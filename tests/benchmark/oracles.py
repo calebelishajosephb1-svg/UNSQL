@@ -15,6 +15,7 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,10 +66,13 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     is_pg = dialect in ("postgres", "postgresql")
     is_oracle = dialect == "oracle"
     is_mysql = dialect in ("mysql", "mariadb")
+    is_mssql = dialect in ("mssql", "sqlserver", "tsql")
     if is_oracle:
         text_type = "VARCHAR2(4000)"
     elif is_mysql:
         text_type = "VARCHAR(255)"
+    elif is_mssql:
+        text_type = "NVARCHAR(4000)"
     else:
         text_type = "TEXT"
 
@@ -92,11 +96,25 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     ]
     if is_mysql:
         _exec_raw(adapter, "SET FOREIGN_KEY_CHECKS = 0;")
+    elif is_mssql:
+        _exec_raw(
+            adapter,
+            "DECLARE @sql NVARCHAR(MAX) = N''; "
+            "SELECT @sql += N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name) + "
+            "N' DROP CONSTRAINT ' + QUOTENAME(f.name) + N';' "
+            "FROM sys.foreign_keys f "
+            "JOIN sys.tables t ON f.parent_object_id = t.object_id "
+            "JOIN sys.schemas s ON t.schema_id = s.schema_id "
+            "WHERE s.name = 'dbo'; "
+            "IF LEN(@sql) > 0 EXEC sp_executesql @sql;",
+        )
     for tbl in drop_tables:
         if is_pg:
             _exec_raw(adapter, f"DROP TABLE IF EXISTS {tbl} CASCADE;")
         elif is_oracle:
             _exec_raw(adapter, f"DROP TABLE IF EXISTS {tbl} CASCADE CONSTRAINTS PURGE;")
+        elif is_mssql:
+            _exec_raw(adapter, f"IF OBJECT_ID('dbo.{tbl}', 'U') IS NOT NULL DROP TABLE dbo.{tbl};")
         else:
             _exec_raw(adapter, f"DROP TABLE IF EXISTS {tbl};")
     if is_mysql:
@@ -191,6 +209,16 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
             "record_id INTEGER NOT NULL, "
             f"details {text_type} NOT NULL);",
         )
+    elif is_mssql:
+        _exec_raw(
+            adapter,
+            "CREATE TABLE audit_trail ("
+            "audit_id INTEGER IDENTITY(1,1) PRIMARY KEY, "
+            f"table_name {text_type} NOT NULL, "
+            f"operation {text_type} NOT NULL, "
+            "record_id INTEGER NOT NULL, "
+            f"details {text_type} NOT NULL);",
+        )
     else:
         _exec_raw(
             adapter,
@@ -260,6 +288,10 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
         "INSERT INTO customer_spend_summary VALUES (4, 0, 0, 0);",
     ):
         _exec_raw(adapter, sql)
+
+    if hasattr(adapter, "commit"):
+        with contextlib.suppress(Exception):
+            adapter.commit()
 
     res_counts: dict[str, int] = {}
     for tbl in CANONICAL_BENCHMARK_TABLES:

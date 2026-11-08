@@ -74,7 +74,7 @@ class SchemaProposal:
     warnings: list[str] = field(default_factory=list)
 
 
-def sql_type_for_engine(logical_type: LogicalColumnType, engine: str) -> str:
+def sql_type_for_engine(logical_type: LogicalColumnType, engine: str) -> str:  # noqa: PLR0911
     """Map a LogicalColumnType to the engine-specific SQL type string per D-97.
 
     On PostgreSQL, `REAL` maps to `NUMERIC` (exact decimal).
@@ -89,6 +89,15 @@ def sql_type_for_engine(logical_type: LogicalColumnType, engine: str) -> str:
             return "VARCHAR2(4000)"
         if logical_type == LogicalColumnType.REAL:
             return "NUMBER"
+    elif eng in ("mssql", "sqlserver", "tsql"):
+        if logical_type == LogicalColumnType.BOOLEAN:
+            return "BIT"
+        if logical_type == LogicalColumnType.TIMESTAMP:
+            return "DATETIME2"
+        if logical_type == LogicalColumnType.TEXT:
+            return "NVARCHAR(4000)"
+        if logical_type == LogicalColumnType.REAL:
+            return "FLOAT"
     return logical_type.value
 
 

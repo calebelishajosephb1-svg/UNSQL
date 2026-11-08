@@ -155,3 +155,21 @@ ORACLE_CAPABILITIES = EngineCapabilities(
     server_side_cursors=True,
     supported_languages=["sql", "plsql"],
 )
+
+MSSQL_CAPABILITIES = EngineCapabilities(
+    engine_type="mssql",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=True,  # SQL Server natively supports transactional DDL
+    cancellation=True,  # pyodbc cursor.cancel()
+    parameter_styles=["qmark"],
+    explain_supported=True,
+    explain_formats=["text", "xml"],
+    identifier_quote_char="[",
+    default_schema="dbo",
+    preview_rollback_safe=True,  # DDL rollback is safe in transactions
+    write_observation=True,
+    read_only_transactions=False,  # Enforced via user/login permissions
+    server_side_cursors=False,
+    supported_languages=["sql", "tsql"],
+)

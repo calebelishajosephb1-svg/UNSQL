@@ -95,6 +95,7 @@ class GoldenStepSpec(BaseModel):
     sql_sqlite: str | None = Field(default=None)
     sql_postgres: str | None = Field(default=None)
     sql_oracle: str | None = Field(default=None)
+    sql_mssql: str | None = Field(default=None)
     depends_on: list[str] = Field(default_factory=list)
     read_tables: list[str] = Field(default_factory=list)
     write_tables: list[str] = Field(default_factory=list)
@@ -108,6 +109,8 @@ class GoldenStepSpec(BaseModel):
             sql = self.sql_postgres or self.sql_sqlite
         elif norm == "oracle":
             sql = self.sql_oracle or self.sql_postgres or self.sql_sqlite
+        elif norm in ("mssql", "sqlserver", "tsql"):
+            sql = self.sql_mssql or self.sql_postgres or self.sql_sqlite
         else:
             sql = self.sql_sqlite or self.sql_postgres
         if not sql:

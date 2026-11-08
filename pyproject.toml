@@ -54,9 +54,13 @@ all = [
     "keyring>=24.0.0",
     "PyMySQL>=1.1.0",
     "oracledb>=26.1.0",
+    "pyodbc>=5.1.0",
 ]
 oracle = [
     "oracledb>=26.1.0",
+]
+mssql = [
+    "pyodbc>=5.1.0",
 ]
 
 [project.scripts]

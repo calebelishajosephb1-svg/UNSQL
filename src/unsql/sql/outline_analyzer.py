@@ -57,6 +57,8 @@ def load_denied_constructs(dialect: str) -> DeniedConstructs:
         key = "oracle"
     elif normalized in ("mysql", "mariadb"):
         key = "mysql"
+    elif normalized in ("mssql", "sqlserver", "tsql"):
+        key = "tsql"
     else:
         key = normalized
 

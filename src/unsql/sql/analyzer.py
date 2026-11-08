@@ -43,6 +43,8 @@ StatementKind = Literal[
     "dynamic_or_unknown",
 ]
 
+_MAX_LINKED_SERVER_PARTS: int = 4
+
 _SQLITE_READONLY_PRAGMAS = {
     "table_info",
     "table_xinfo",
@@ -95,6 +97,8 @@ def _load_function_lists(dialect: str = "sqlite") -> tuple[set[str], set[str]]:
     norm = dialect.lower()
     if norm in ("mariadb", "mysql"):
         norm = "mysql"
+    elif norm in ("mssql", "sqlserver", "tsql"):
+        norm = "tsql"
     if norm in _FUNC_ALLOWLISTS:
         return _FUNC_ALLOWLISTS[norm]
 
@@ -764,7 +768,7 @@ def _process_procedural_constructs(  # noqa: PLR0913, PLR0917
     )
 
 
-def analyze_statement(  # noqa: PLR0913
+def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
     statement: ParsedStatement,
     *,
     parameters: dict[str, Any] | None = None,
@@ -886,6 +890,71 @@ def analyze_statement(  # noqa: PLR0913
             findings.append(
                 "MySQL/MariaDB DDL triggers implicit commit and is not preview safe (D-104)"
             )
+
+    # Microsoft SQL Server (T-SQL) safety constraints (Packet 20.5, D-120, D-165)
+    if eff_dialect.lower() in ("mssql", "sqlserver", "tsql"):
+        raw_upper = raw_sql.upper()
+        # 1. Client batch separator GO
+        if re.search(r"^\s*GO\b|\bGO\s*;?$|\bGO\s*$", raw_sql, re.IGNORECASE | re.MULTILINE):
+            findings.append(
+                "Client batch separator 'GO' is not permitted inside statements (D-120)"
+            )
+            risk_class = "unknown"
+            confidence = "opaque"
+            observability = "unobserved"
+            preview_safe = False
+
+        # 2. Denied T-SQL constructs
+        denied_tsql_constructs = (
+            "XP_CMDSHELL",
+            "OPENROWSET",
+            "OPENQUERY",
+            "OPENDATASOURCE",
+            "BULK INSERT",
+            "SP_CONFIGURE",
+            "RECONFIGURE",
+            "SP_EXECUTESQL",
+            "SHUTDOWN",
+            "CHECKPOINT",
+        )
+        for dc in denied_tsql_constructs:
+            if dc in raw_upper:
+                findings.append(f"Denied T-SQL construct detected: {dc.lower()} (D-120)")
+                risk_class = "unknown"
+                confidence = "opaque"
+                observability = "unobserved"
+                preview_safe = False
+
+        # 3. USE statement
+        if re.search(r"^\s*USE\s+", raw_sql, re.IGNORECASE):
+            findings.append("Database context switching 'USE' is denied (D-120)")
+            risk_class = "unknown"
+            confidence = "opaque"
+            observability = "unobserved"
+            preview_safe = False
+
+        # 4. EXEC / EXECUTE of string or dynamic sql
+        if re.search(r"^\s*EXEC(?:UTE)?\s*\(", raw_sql, re.IGNORECASE) or re.search(
+            r"^\s*EXEC(?:UTE)?\s+['\"]", raw_sql, re.IGNORECASE
+        ):
+            findings.append("Dynamic execution of string via EXEC/EXECUTE is denied (D-120)")
+            risk_class = "unknown"
+            confidence = "opaque"
+            observability = "unobserved"
+            preview_safe = False
+
+        # 5. Linked-server four-part names (e.g. server.db.schema.table)
+        for t in statement.ast.find_all(exp.Table):
+            raw_t = t.sql()
+            parts = [p for p in raw_t.split(".") if p.strip()]
+            if len(parts) >= _MAX_LINKED_SERVER_PARTS:
+                findings.append(
+                    f"Linked-server four-part object reference is denied: {raw_t} (D-120)"
+                )
+                risk_class = "unknown"
+                confidence = "opaque"
+                observability = "unobserved"
+                preview_safe = False
 
     param_digest = compute_parameter_digest(parameters)
     action_fp = compute_action_fingerprint(

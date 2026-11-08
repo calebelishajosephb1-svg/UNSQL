@@ -65,3 +65,24 @@ services:
       retries: 15
     profiles:
       - core
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: unsql-test-mssql
+    labels:
+      com.unsql.test: "true"
+      com.unsql.profile: "mssql"
+      com.unsql.engine: "mssql"
+    environment:
+      ACCEPT_EULA: ${MSSQL_ACCEPT_EULA}
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_TEST_PASSWORD}
+    ports:
+      - "127.0.0.1:1433:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\" -b || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b"]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+    profiles:
+      - mssql
