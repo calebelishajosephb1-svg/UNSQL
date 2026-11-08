@@ -1,0 +1,324 @@
+"""Production Terminal User Interface for UNSQL (D-43, D-100, D-115).
+
+Implements the Cool Blue / Nord Marine aesthetic with:
+- Top Header with connection, environment, and model pills.
+- Scrollable Transcript with user/assistant turn cards.
+- Two-Axis Status Line (PLAN vs BUILD, policy mode, undo availability).
+- Sleek Input Bar with slash-command dispatch and Tab mode-toggle.
+- Responsive compact mode (< 80x24).
+"""
+
+from __future__ import annotations
+
+import datetime
+from pathlib import Path
+from typing import ClassVar
+
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding, BindingType
+from textual.containers import Container, Horizontal, VerticalScroll
+from textual.events import Resize
+from textual.widget import Widget
+from textual.widgets import Input, Label, Static
+
+from unsql.tui.bridge import SessionBridge
+from unsql.tui.messages import (
+    CommandCompletedMessage,
+    StatementExecutedMessage,
+    TurnCancelledMessage,
+    TurnCompletedMessage,
+    TurnFailedMessage,
+)
+from unsql.workflow.app_service import AppService
+
+MIN_WIDTH: int = 80
+MIN_HEIGHT: int = 24
+
+
+class HeaderBar(Widget):
+    """Top bar displaying app brand, active connection, environment, and model."""
+
+    DEFAULT_CSS: ClassVar[str] = """
+    HeaderBar {
+        height: 3;
+        dock: top;
+    }
+    """
+
+    def __init__(
+        self,
+        engine_name: str = "SQLite",
+        db_name: str = "local.db",
+        env_tag: str = "dev",
+        model_name: str = "nemotron-3-ultra-550b",
+    ) -> None:
+        super().__init__(id="app-header")
+        self.engine_name = engine_name
+        self.db_name = db_name
+        self.env_tag = env_tag
+        self.model_name = model_name
+
+    def compose(self) -> ComposeResult:
+        yield Label("UNSQL ⚡", id="header-title")
+        with Horizontal(id="header-badges"):
+            yield Static(
+                f"[{self.engine_name}: {self.db_name}]",
+                classes="pill pill-engine",
+                id="pill-engine",
+            )
+            env_class = "pill-env-prod" if self.env_tag == "production" else "pill-env-dev"
+            yield Static(f"[{self.env_tag}]", classes=f"pill {env_class}", id="pill-env")
+            yield Static(f"[{self.model_name}]", classes="pill pill-model", id="pill-model")
+        now_str = datetime.datetime.now(datetime.UTC).strftime("%H:%M UTC")
+        yield Label(now_str, id="header-clock")
+
+
+class TranscriptPane(VerticalScroll):
+    """Scrollable conversation history and execution log."""
+
+    def __init__(self) -> None:
+        super().__init__(id="transcript-container")
+
+    def add_user_card(self, prompt: str) -> None:
+        """Add a formatted user turn card."""
+        with self.app.batch_update():
+            card = Container(
+                Label("Operator", classes="turn-header"),
+                Static(Text(prompt), classes="turn-content"),
+                classes="turn-card turn-user",
+            )
+            self.mount(card)
+            card.scroll_visible()
+
+    def add_assistant_card(
+        self,
+        content: str,
+        sql: str | None = None,
+        meta: str | None = None,
+    ) -> None:
+        """Add an assistant response card with optional syntax-highlighted SQL."""
+        with self.app.batch_update():
+            widgets: list[Widget] = [
+                Label("UNSQL Assistant", classes="turn-header"),
+                Static(Text(content), classes="turn-content"),
+            ]
+            if sql:
+                widgets.append(Static(Text(sql), classes="turn-sql-box"))
+            if meta:
+                widgets.append(Static(Text(meta), classes="turn-meta"))
+            card = Container(*widgets, classes="turn-card turn-assistant")
+            self.mount(card)
+            card.scroll_visible()
+
+    def add_error_card(self, error: str) -> None:
+        """Add an actionable error card."""
+        with self.app.batch_update():
+            card = Container(
+                Label("Error / Refusal", classes="turn-header"),
+                Static(Text(error), classes="turn-content"),
+                classes="turn-card turn-assistant",
+            )
+            self.mount(card)
+            card.scroll_visible()
+
+
+class TwoAxisStatusLine(Widget):
+    """Two-axis status line displaying workflow mode and safety policy mode (D-115)."""
+
+    DEFAULT_CSS: ClassVar[str] = """
+    TwoAxisStatusLine {
+        height: 2;
+        dock: bottom;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__(id="two-axis-status")
+
+    def compose(self) -> ComposeResult:
+        yield Static("[PLAN]", id="mode-badge", classes="mode-badge-plan")
+        yield Static("[READ-ONLY]", id="policy-badge", classes="policy-badge-readonly")
+        yield Static("Undo: Available", id="undo-status-badge")
+        yield Static(
+            "Tab: Toggle Mode | /plan | /undo | /model | Ctrl+C: Cancel",
+            id="status-shortcuts",
+        )
+
+    def set_status(
+        self,
+        mode: str,
+        policy_mode: str,
+        undo_available: bool = True,
+        undo_note: str = "",
+    ) -> None:
+        """Update live status badges."""
+        mode_upper = mode.upper()
+        mode_badge = self.query_one("#mode-badge", Static)
+        mode_badge.update(Text(f"[{mode_upper}]"))
+        mode_badge.set_class(mode.lower() == "plan", "mode-badge-plan")
+        mode_badge.set_class(mode.lower() == "build", "mode-badge-build")
+
+        pol_upper = policy_mode.upper()
+        pol_badge = self.query_one("#policy-badge", Static)
+        pol_badge.update(Text(f"[{pol_upper}]"))
+        pol_badge.set_class("read-only" in policy_mode.lower(), "policy-badge-readonly")
+        pol_badge.set_class("mutation" in policy_mode.lower(), "policy-badge-mutation")
+        pol_badge.set_class("elevated" in policy_mode.lower(), "policy-badge-elevated")
+
+        undo_badge = self.query_one("#undo-status-badge", Static)
+        if undo_available:
+            undo_badge.update(f"Undo: Available{f' ({undo_note})' if undo_note else ''}")
+        else:
+            undo_badge.update("Undo: None")
+
+
+class InputBar(Widget):
+    """Bottom input bar with prompt symbol and command entry."""
+
+    DEFAULT_CSS: ClassVar[str] = """
+    InputBar {
+        height: 3;
+        dock: bottom;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__(id="input-bar")
+
+    def compose(self) -> ComposeResult:
+        yield Label("unsql > ", id="input-prompt-label")
+        yield Input(
+            placeholder="Type a request, SQL query, or /command... [Tab: toggle mode]",
+            id="user-input",
+        )
+
+
+class UnsqlApp(App[None]):
+    """Main production Terminal User Interface for UNSQL."""
+
+    CSS_PATH = "styles/app.tcss"
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("tab", "toggle_mode", "Toggle Plan/Build", priority=True),
+        Binding("ctrl+c", "cancel_active", "Cancel"),
+        Binding("ctrl+l", "clear_transcript", "Clear"),
+        Binding("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, app_service: AppService) -> None:
+        super().__init__()
+        self.app_service = app_service
+        self.bridge = SessionBridge(app=self, app_service=app_service)
+
+    def compose(self) -> ComposeResult:
+        # Determine connection metadata for header
+        adapter = getattr(self.app_service.gateway, "adapter", None)
+        engine_name = "SQLite"
+        db_name = "database"
+        if adapter is not None:
+            ctx = getattr(adapter, "context", None)
+            if ctx is not None:
+                engine_name = getattr(ctx, "engine_type", "SQLite").capitalize()
+                db_name = getattr(ctx, "database", getattr(ctx, "file_path", "local.db"))
+                db_name = Path(str(db_name)).name
+
+        yield HeaderBar(engine_name=engine_name, db_name=db_name)
+        yield TranscriptPane()
+        yield TwoAxisStatusLine()
+        yield InputBar()
+
+    def on_mount(self) -> None:
+        """Initialize UI state and set keyboard focus to the input box."""
+        self.refresh_status_line()
+        self.query_one("#user-input", Input).focus()
+
+        # Check initial size
+        if self.size.width < MIN_WIDTH or self.size.height < MIN_HEIGHT:
+            self.add_class("compact-layout")
+
+    def on_resize(self, event: Resize) -> None:
+        """Adapt to terminal dimensions with responsive compact mode."""
+        if event.size.width < MIN_WIDTH or event.size.height < MIN_HEIGHT:
+            self.add_class("compact-layout")
+        else:
+            self.remove_class("compact-layout")
+
+    def refresh_status_line(self) -> None:
+        """Synchronize the two-axis status line with AppService state."""
+        status = self.app_service.get_status()
+        status_line = self.query_one(TwoAxisStatusLine)
+        status_line.set_status(
+            mode=status.workflow_mode,
+            policy_mode=status.policy_mode,
+        )
+
+    def action_toggle_mode(self) -> None:
+        """Toggle execution mode between PLAN and BUILD (D-115)."""
+        new_mode = self.app_service.mode_manager.toggle()
+        self.refresh_status_line()
+        self.notify(f"Switched to {new_mode.upper()} mode")
+
+    def action_cancel_active(self) -> None:
+        """Cancel the actively running turn or task."""
+        self.bridge.cancel_active()
+        self.notify("Cancellation requested", severity="warning")
+
+    def action_clear_transcript(self) -> None:
+        """Clear all turn cards from the transcript."""
+        transcript = self.query_one(TranscriptPane)
+        for child in list(transcript.children):
+            child.remove()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Handle prompt or command submission from the input box."""
+        raw_val = event.value.strip()
+        if not raw_val:
+            return
+
+        event.input.value = ""
+        transcript = self.query_one(TranscriptPane)
+        transcript.add_user_card(raw_val)
+
+        if raw_val.startswith(("/", ".")):
+            self.bridge.submit_command(raw_val)
+        elif raw_val.upper().startswith(
+            ("SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "TRUNCATE")
+        ):
+            self.bridge.submit_sql(raw_val)
+        else:
+            self.bridge.submit_prompt(raw_val)
+
+    def on_command_completed_message(self, message: CommandCompletedMessage) -> None:
+        """Render command output in the transcript."""
+        transcript = self.query_one(TranscriptPane)
+        transcript.add_assistant_card(message.result.output)
+        self.refresh_status_line()
+
+    def on_statement_executed_message(self, message: StatementExecutedMessage) -> None:
+        """Render statement outcome in the transcript."""
+        transcript = self.query_one(TranscriptPane)
+        resp = message.response
+        summary = (
+            f"Rows affected: {resp.rows_affected} | Execution time: {resp.execution_time_ms:.1f}ms"
+        )
+        transcript.add_assistant_card(summary)
+        self.refresh_status_line()
+
+    def on_turn_completed_message(self, message: TurnCompletedMessage) -> None:
+        """Render AI turn outcome in the transcript."""
+        transcript = self.query_one(TranscriptPane)
+        transcript.add_assistant_card(message.result.summary)
+        self.refresh_status_line()
+
+    def on_turn_failed_message(self, message: TurnFailedMessage) -> None:
+        """Render turn error or policy refusal card."""
+        transcript = self.query_one(TranscriptPane)
+        transcript.add_error_card(message.error_message)
+        self.refresh_status_line()
+
+    def on_turn_cancelled_message(self, message: TurnCancelledMessage) -> None:
+        """Render cancellation card."""
+        transcript = self.query_one(TranscriptPane)
+        transcript.add_assistant_card("Operation cancelled by operator.")
+        self.refresh_status_line()
