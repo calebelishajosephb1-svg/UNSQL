@@ -110,9 +110,11 @@ type Model struct {
 	Cards                []Card
 	SelectedCard         int
 	ActivePlan           []PlanStep
-	PendingApproval      *ApprovalState
-	ActiveModelPicker    *ModelPickerState
-	ActiveConnectionForm *ConnectionFormState
+	PendingApproval                *ApprovalState
+	ActiveModelPicker              *ModelPickerState
+	ActiveConnectionForm           *ConnectionFormState
+	ActiveClarification            *ClarificationState
+	PendingClarificationQuestionID string
 
 	// Text input component
 	Input textinput.Model
@@ -211,6 +213,21 @@ func sendCommandCmd(sess session.Session, commandLine string) tea.Cmd {
 	}
 }
 
+func sendClarificationResponseCmd(sess session.Session, requestID, questionID, answer string) tea.Cmd {
+	return func() tea.Msg {
+		frame := &protocol.ClarificationResponseFrame{
+			SchemaVersion: protocol.ProtocolVersion,
+			FrameID:       generateID("frm"),
+			Type:          "clarification_response",
+			RequestID:     requestID,
+			QuestionID:    questionID,
+			Answer:        answer,
+		}
+		_ = sess.Send(frame)
+		return nil
+	}
+}
+
 func waitForFrameCmd(incoming <-chan protocol.CoreFrame) tea.Cmd {
 	return func() tea.Msg {
 		frame, ok := <-incoming
@@ -291,6 +308,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if closed {
 				m.ActiveConnectionForm = nil
+				return m, nil
+			}
+			return m, cmd
+		}
+
+		// If in clarification dialog, route keystrokes to clarification handler (Packet 10.13(e),(f))
+		if m.ActiveClarification != nil {
+			if msg.String() == "ctrl+c" {
+				m.Done = true
+				return m, tea.Quit
+			}
+			chosen, closed, cmd := m.ActiveClarification.Update(msg)
+			if chosen != "" {
+				questionID := m.ActiveClarification.QuestionID
+				turnID := m.ActiveClarification.TurnID
+				m.Cards = append(m.Cards, Card{
+					ID:      generateID("crd"),
+					Type:    CardUserInput,
+					Header:  "> " + chosen,
+					Summary: chosen,
+				})
+				m.SelectedCard = len(m.Cards) - 1
+				m.ActiveClarification = nil
+				return m, sendClarificationResponseCmd(m.Sess, turnID, questionID, chosen)
+			}
+			if closed {
+				m.ActiveClarification = nil
 				return m, nil
 			}
 			return m, cmd
@@ -377,18 +421,87 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if inputVal != "" && !m.InFlightTurn && m.State != StateDisconnected {
 				m.Input.Reset()
 
-				// Local UI commands
-				if inputVal == "/model" || inputVal == ".model" {
+				cleanLower := strings.ToLower(inputVal)
+				bare := strings.TrimPrefix(cleanLower, "/")
+				bare = strings.TrimPrefix(bare, ".")
+
+				// Packet 10.13(g): Reserved commands that never reach the model
+				switch {
+				case bare == "exit" || bare == "quit":
+					m.Done = true
+					return m, tea.Quit
+
+				case bare == "connect":
+					m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
+					return m, nil
+
+				case bare == "disconnect":
+					m.Cards = append(m.Cards, Card{
+						ID:      generateID("crd"),
+						Type:    CardEvent,
+						Header:  "[DISCONNECT]",
+						Summary: "Disconnected active connection. Database set to (none).",
+					})
+					m.DatabaseName = "(none)"
+					m.ConnectionID = ""
+					m.SelectedCard = len(m.Cards) - 1
+					m.OutcomeMessage = "anything else?"
+					return m, sendCommandCmd(m.Sess, "/disconnect")
+
+				case strings.HasPrefix(bare, "set apikey") || strings.HasPrefix(bare, "set api-key"):
+					m.Cards = append(m.Cards, Card{
+						ID:      generateID("crd"),
+						Type:    CardEvent,
+						Header:  "[RESERVED: SET APIKEY]",
+						Summary: "API keys are configured via environment variables or keyring references (D-33). Raw secrets are never accepted in the client. Use Ctrl+M or /model to select models.",
+					})
+					m.SelectedCard = len(m.Cards) - 1
+					m.OutcomeMessage = "anything else?"
+					return m, nil
+
+				case bare == "list":
+					m.InFlightTurn = true
+					m.ActiveTurnID = generateID("turn")
+					m.OutcomeMessage = ""
+					m.Cards = append(m.Cards, Card{
+						ID:      generateID("crd"),
+						Type:    CardUserInput,
+						Header:  "> list",
+						Summary: "list (reserved: introspecting tables)",
+					})
+					m.SelectedCard = len(m.Cards) - 1
+					return m, sendCommandCmd(m.Sess, "/tables")
+
+				case bare == "functions":
+					m.InFlightTurn = true
+					m.ActiveTurnID = generateID("turn")
+					m.OutcomeMessage = ""
+					m.Cards = append(m.Cards, Card{
+						ID:      generateID("crd"),
+						Type:    CardUserInput,
+						Header:  "> functions",
+						Summary: "functions (reserved: introspecting routines)",
+					})
+					m.SelectedCard = len(m.Cards) - 1
+					return m, sendCommandCmd(m.Sess, "/routines")
+
+				case bare == "model":
 					m.ActiveModelPicker = NewModelPickerState(nil)
 					return m, nil
 				}
-				if inputVal == "/connect" || inputVal == ".connect" {
-					m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
-					return m, nil
-				}
-				if inputVal == "/exit" || inputVal == "exit" || inputVal == "/quit" || inputVal == "quit" {
-					m.Done = true
-					return m, tea.Quit
+
+				// If there is an active conversational clarification prompt without options (Packet 10.13(e))
+				if m.PendingClarificationQuestionID != "" {
+					qID := m.PendingClarificationQuestionID
+					m.PendingClarificationQuestionID = ""
+					m.Cards = append(m.Cards, Card{
+						ID:      generateID("crd"),
+						Type:    CardUserInput,
+						Header:  "> " + inputVal,
+						Summary: inputVal,
+					})
+					m.SelectedCard = len(m.Cards) - 1
+					return m, sendClarificationResponseCmd(m.Sess, m.ActiveTurnID, qID, inputVal)
 				}
 
 				// If command starts with '/' or '.', send as CommandFrame with zero client business logic (D-128, Packet 10.11)
@@ -627,6 +740,11 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		})
 
 	case *protocol.ClarificationRequestFrame:
+		if len(f.Options) > 0 {
+			m.ActiveClarification = NewClarificationState(f)
+		} else {
+			m.PendingClarificationQuestionID = f.QuestionID
+		}
 		m.Cards = append(m.Cards, Card{
 			ID:        generateID("crd"),
 			Type:      CardAIResponse,

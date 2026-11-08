@@ -171,6 +171,13 @@ func (m Model) View() tea.View {
 		b.WriteString("\n")
 	}
 
+	// 4d. Active Clarification Dialog with arrow-key options (Packet 10.13(e),(f))
+	if m.ActiveClarification != nil {
+		b.WriteString("\n")
+		b.WriteString(m.ActiveClarification.Render(width))
+		b.WriteString("\n")
+	}
+
 	// 5. Outcome message / "anything else?" prompt ending (Packet 10.13(b))
 	if m.OutcomeMessage != "" {
 		b.WriteString("\n")
