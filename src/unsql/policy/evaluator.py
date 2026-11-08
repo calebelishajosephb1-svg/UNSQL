@@ -196,7 +196,7 @@ def _check_hard_invariants(
             decision_time=now_iso,
         )
 
-    # Hard Invariant: MCP actors cannot execute programmable definitions/executions or privileged operations (PROMPT.md §7.3, D-117)
+    # Hard Invariant: MCP actors cannot execute programmable definitions/executions (D-117)
     actor_kind = (ctx.actor or "").lower()
     interface_kind = (ctx.interface or "").lower()
     is_mcp = actor_kind == "mcp" or actor_kind.startswith("mcp:") or interface_kind == "mcp"
@@ -210,7 +210,7 @@ def _check_hard_invariants(
             winning_rule_id="hard_invariant.mcp_programmable_denied",
             competing_deny_rule_id=None,
             reason=(
-                "Programmable definitions and executions are denied for MCP actors (PROMPT.md §7.3, D-117)"
+                "Programmable definitions and executions are denied for MCP actors (D-117)"
             ),
             required_approval_type="none",
             action_fingerprint=analyzed.action_fingerprint,

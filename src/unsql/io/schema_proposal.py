@@ -78,10 +78,17 @@ def sql_type_for_engine(logical_type: LogicalColumnType, engine: str) -> str:
     """Map a LogicalColumnType to the engine-specific SQL type string per D-97.
 
     On PostgreSQL, `REAL` maps to `NUMERIC` (exact decimal).
+    On Oracle, `TEXT` maps to `VARCHAR2(4000)` and `REAL` maps to `NUMBER`.
     """
     eng = engine.strip().lower()
-    if logical_type == LogicalColumnType.REAL and eng in ("postgres", "postgresql"):
-        return "NUMERIC"
+    if eng in ("postgres", "postgresql"):
+        if logical_type == LogicalColumnType.REAL:
+            return "NUMERIC"
+    elif eng == "oracle":
+        if logical_type == LogicalColumnType.TEXT:
+            return "VARCHAR2(4000)"
+        if logical_type == LogicalColumnType.REAL:
+            return "NUMBER"
     return logical_type.value
 
 

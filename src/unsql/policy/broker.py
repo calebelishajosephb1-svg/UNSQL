@@ -257,13 +257,16 @@ class ApprovalBroker:
         targets: list[str],
         parsed_kind: str,
     ) -> str | None:
-        """Compute exact expected confirmation text for typed_confirmation (D-82)."""
+        """Compute exact expected confirmation text for typed_confirmation (D-82, D-123)."""
         if risk_class == "destructive_structural":
             # Exact target object name (e.g. "users")
             return targets[0] if targets else None
         if risk_class == "privileged":
             # Statement kind in capital letters (e.g. "PRAGMA", "ATTACH")
             return parsed_kind.upper()
+        if risk_class in ("programmable_execution", "programmable_definition"):
+            # Target object name or EXECUTE UNOBSERVED per D-123
+            return targets[0] if targets else "EXECUTE UNOBSERVED"
         return None
 
     def create_request(  # noqa: PLR0913

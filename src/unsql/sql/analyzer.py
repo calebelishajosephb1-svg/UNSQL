@@ -121,14 +121,21 @@ def _load_function_lists(dialect: str = "sqlite") -> tuple[set[str], set[str]]:
     return allowed, denied
 
 
-def _extract_table_name(tbl: exp.Table | None) -> str | None:
+def _extract_table_name(tbl: exp.Table | None, dialect: str = "") -> str | None:
     if tbl is None:
         return None
     name = tbl.name
+    quoted = False
+    if hasattr(tbl.this, "args"):
+        quoted = bool(tbl.this.args.get("quoted", False))
     if not name and tbl.this:
-        name = str(tbl.this)
+        raw_str = str(tbl.this)
+        quoted = quoted or raw_str.startswith(('"', "'", "`", "["))
+        name = raw_str
     if name:
         name = name.strip("\"'`[]")
+        if dialect == "oracle" and not quoted:
+            name = name.upper()
     return name.strip() if name else None
 
 
@@ -210,7 +217,7 @@ def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0
     if upper.startswith(("CALL ", "CALL\t", "DO ", "DO\t", "EXEC ", "EXEC\t")):
         return "programmable_execution"
     if (
-        upper.startswith("BEGIN")
+        (upper.startswith("BEGIN") or upper.startswith("DECLARE"))
         and not any(kw in upper for kw in ("TRANSACTION", "DEFERRED", "IMMEDIATE", "EXCLUSIVE"))
         and re.search(r"\bEND\s*;", upper)
     ):
@@ -231,6 +238,7 @@ def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0
 def _extract_resources(
     ast: Expr,
     kind: StatementKind,
+    dialect: str = "",
 ) -> tuple[list[str], list[str], list[ResolvedTarget]]:
     """Extract distinct read and written resource table names and targets."""
     written: set[str] = set()
@@ -241,7 +249,7 @@ def _extract_resources(
 
     if kind in ("insert", "update", "delete", "ddl"):
         for tbl in ast.find_all(exp.Table):
-            t_name = _extract_table_name(tbl)
+            t_name = _extract_table_name(tbl, dialect=dialect)
             if t_name and t_name not in cte_names:
                 written.add(t_name)
                 targets.append(ResolvedTarget(name=t_name, kind="table"))
@@ -249,7 +257,7 @@ def _extract_resources(
                     break
 
     for tbl in ast.find_all(exp.Table):
-        t_name = _extract_table_name(tbl)
+        t_name = _extract_table_name(tbl, dialect=dialect)
         if t_name and t_name not in cte_names and t_name not in written:
             read.add(t_name)
 
@@ -389,8 +397,16 @@ _SQLGLOT_KEY_TO_POSTGRES = {
 }
 
 
-def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa: PLR0911
+def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa: PLR0911, PLR0912
     """Extract canonical function name for dialect."""
+    cur_node: Any = func
+    while isinstance(getattr(cur_node, "parent", None), exp.Dot):
+        cur_node = cur_node.parent
+    if cur_node is not func:
+        qualified_name = cur_node.sql(dialect=dialect).split("(")[0].strip().lower()
+        if qualified_name and not any(ch in qualified_name for ch in " ,;:"):
+            return qualified_name
+
     if isinstance(func, exp.Anonymous):
         name = str(func.this).strip().lower()
         if "." in name:
@@ -418,6 +434,13 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
                 return native_sql
         except Exception as exc:
             logger.debug("Failed extracting native postgres function name: %s", exc)
+    elif dialect == "oracle":
+        try:
+            native_sql = func.sql(dialect="oracle").split("(")[0].strip().lower()
+            if native_sql and not any(ch in native_sql for ch in " ,;:"):
+                return native_sql
+        except Exception as exc:
+            logger.debug("Failed extracting native oracle function name: %s", exc)
 
     return sn
 
@@ -450,7 +473,7 @@ def _validate_functions(
         if not func_name:
             continue
         low_name = func_name.lower()
-        if low_name in denied:
+        if low_name in denied or any(low_name.startswith(f"{d}.") for d in denied):
             findings.append(f"Explicitly denied function called: {func_name}")
             has_denied = True
         elif allowed and low_name not in allowed:
@@ -690,6 +713,15 @@ def _process_procedural_constructs(  # noqa: PLR0913, PLR0917
     if dialect == "oracle":
         observability = "unobserved"
         preview_safe = False
+        if (
+            outline.kind in ("procedure", "function", "package", "package_body")
+            and outline.security_definer
+        ):
+            risk_class = "privileged"
+            findings.append(
+                "Unit lacks AUTHID CURRENT_USER; runs with owner's rights "
+                "(class Privileged per D-133)"
+            )
         if "commits_independently" in outline.findings:
             findings.append("this unit commits independently and UNSQL cannot roll it back")
 
@@ -740,10 +772,9 @@ def analyze_statement(  # noqa: PLR0913
     raw_sql = statement.raw_sql
 
     kind = _classify_statement(ast, raw_sql)
-    read_res, write_res, targets = _extract_resources(ast, kind)
-    target_table = write_res[0] if write_res else None
-
     eff_dialect = statement.dialect if statement.dialect else dialect
+    read_res, write_res, targets = _extract_resources(ast, kind, dialect=eff_dialect)
+    target_table = write_res[0] if write_res else None
     func_findings, has_denied_func, has_user_defined = _validate_functions(
         ast,
         dialect=eff_dialect,

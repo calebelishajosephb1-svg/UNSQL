@@ -377,7 +377,15 @@ class ProgrammableExecutionCoordinator:
                 .lower()
             )
             obj_target = (outline.name or "do").strip().lower()
-            if not typed_val or typed_val not in (obj_target, "yes", "confirm"):
+            allowed_tokens = {
+                obj_target,
+                "yes",
+                "confirm",
+                "execute unobserved",
+                "execute",
+                "unobserved",
+            }
+            if not typed_val or typed_val not in allowed_tokens:
                 raise PolicyError(
                     message=f"Action requires typed confirmation of object name '{outline.name}'",
                     error_code=ErrorCode.POLICY_DENIED,
@@ -407,6 +415,17 @@ class ProgrammableExecutionCoordinator:
             )
         if dialect == "sqlite":
             return self._execute_sqlite(
+                request=request,
+                source_sha256=source_sha256,
+                allowed_write_set=allowed_write_set,
+                preview_res=preview_res,
+                start_time=start_time,
+                step_id=sid,
+                turn_id=tid,
+                actor=act,
+            )
+        if dialect == "oracle":
+            return self._execute_oracle(
                 request=request,
                 source_sha256=source_sha256,
                 allowed_write_set=allowed_write_set,
@@ -677,6 +696,108 @@ class ProgrammableExecutionCoordinator:
             is_observed=True,
             execution_result=exec_res,
             preview_result=preview_res,
+            duration_ms=(time.perf_counter() - start_time) * 1000.0,
+            source_sha256=source_sha256,
+        )
+
+    def _execute_oracle(  # noqa: PLR0913, PLR0917
+        self,
+        request: ProgrammableExecutionRequest,
+        source_sha256: str,
+        allowed_write_set: set[str],
+        preview_res: PreviewResult | None,
+        start_time: float,
+        step_id: str,
+        turn_id: str,
+        actor: Actor,
+    ) -> ProgrammableExecutionResult:
+        """Execute on Oracle inside transaction with static write-set enforcement (D-123, D-132)."""
+        snapshot = self.adapter.introspect()
+        all_tables = [t.name for t in snapshot.tables]
+        before_rows: dict[str, list[Any]] = {}
+        for tbl in all_tables:
+            res = self.adapter.execute_unit(
+                f'SELECT * FROM "{tbl}"', _ticket_verified=True  # noqa: S608
+            )
+            before_rows[tbl.lower()] = res.rows
+
+        self.adapter.begin()
+        try:
+            ticket = mint_execution_ticket(
+                statement_fingerprint=source_sha256,
+                parameter_digest="",
+                connection_id=self.adapter.context.connection_id,
+                approval_id=(
+                    request.approval_response.approval_id if request.approval_response else "none"
+                ),
+            )
+
+            exec_res = self.adapter.execute_unit(
+                request.raw_sql,
+                request.parameters,
+                ticket=ticket,
+                statement_fingerprint=source_sha256,
+                parameter_digest="",
+                step_id=step_id,
+                _ticket_verified=True,
+            )
+
+            undeclared_tables: list[str] = []
+            for tbl in all_tables:
+                t_low = tbl.lower()
+                res = self.adapter.execute_unit(
+                    f'SELECT * FROM "{tbl}"', _ticket_verified=True  # noqa: S608
+                )
+                if res.rows != before_rows.get(t_low, []) and t_low not in allowed_write_set:
+                    undeclared_tables.append(tbl)
+
+            if undeclared_tables:
+                self.adapter.rollback()
+                self._record_audit(
+                    "programmable.rolled_back",
+                    {
+                        "source_sha256": source_sha256,
+                        "reason": "undeclared_write",
+                        "undeclared_tables": undeclared_tables,
+                    },
+                    step_id=step_id,
+                    turn_id=turn_id,
+                    actor=actor,
+                )
+                return ProgrammableExecutionResult(
+                    status="rolled_back",
+                    is_observed=False,
+                    rollback_reason="undeclared_write",
+                    preview_result=preview_res,
+                    duration_ms=(time.perf_counter() - start_time) * 1000.0,
+                    source_sha256=source_sha256,
+                )
+
+            self.adapter.commit()
+        except Exception:
+            with contextlib.suppress(Exception):
+                self.adapter.rollback()
+            raise
+
+        self._record_audit(
+            "programmable.observed",
+            {"source_sha256": source_sha256, "status": "success"},
+            step_id=step_id,
+            turn_id=turn_id,
+            actor=actor,
+        )
+
+        notices = (
+            [exec_res.verification_result.details]
+            if exec_res.verification_result and exec_res.verification_result.details
+            else []
+        )
+        return ProgrammableExecutionResult(
+            status="success",
+            is_observed=False,
+            execution_result=exec_res,
+            preview_result=preview_res,
+            notices=_redact_notices(notices),
             duration_ms=(time.perf_counter() - start_time) * 1000.0,
             source_sha256=source_sha256,
         )

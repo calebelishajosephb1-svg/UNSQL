@@ -101,11 +101,9 @@ def verify_imported_table(  # noqa: PLR0913
         actor=eff_actor,
         read_only=True,
     )
-    observed_rows = (
-        int(count_resp.rows[0]["total_rows"])
-        if count_resp.rows and "total_rows" in count_resp.rows[0]
-        else 0
-    )
+    row_0 = count_resp.rows[0] if count_resp.rows else {}
+    count_val = row_0.get("total_rows") if "total_rows" in row_0 else row_0.get("TOTAL_ROWS")
+    observed_rows = int(count_val) if count_val is not None else 0
     if observed_rows != expected_rows:
         failures.append(
             f"Row count mismatch in '{table_name}': expected {expected_rows}, "
@@ -128,11 +126,11 @@ def verify_imported_table(  # noqa: PLR0913
             actor=eff_actor,
             read_only=True,
         )
-        ncnt = (
-            int(null_resp.rows[0]["null_cnt"])
-            if null_resp.rows and "null_cnt" in null_resp.rows[0]
-            else 0
+        null_row = null_resp.rows[0] if null_resp.rows else {}
+        null_val = (
+            null_row.get("null_cnt") if "null_cnt" in null_row else null_row.get("NULL_CNT")
         )
+        ncnt = int(null_val) if null_val is not None else 0
         null_counts[col.name] = ncnt
         if not col.nullable and ncnt > 0:
             null_ok = False

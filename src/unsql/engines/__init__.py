@@ -34,6 +34,7 @@ from unsql.engines.guidance import (
     generate_pgpass_entry,
 )
 from unsql.engines.introspection import introspect_sqlite
+from unsql.engines.oracle import OracleEngineAdapter, parse_oracle_dsn
 from unsql.engines.postgres import (
     POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
     POSTGRES_BOOTSTRAP_STATEMENTS,
@@ -58,6 +59,7 @@ __all__ = [
     "EngineCapabilities",
     "EngineHealth",
     "ExecutionLimits",
+    "OracleEngineAdapter",
     "ParameterStyle",
     "PostgresEngineAdapter",
     "ResourceDrift",
@@ -71,4 +73,5 @@ __all__ = [
     "generate_pg_restore_guidance",
     "generate_pgpass_entry",
     "introspect_sqlite",
+    "parse_oracle_dsn",
 ]

@@ -461,7 +461,24 @@ def _inspect_postgres_body_tokens(  # noqa: PLR0912
             nxt = _peek_next_meaningful(tokens, i)
             if nxt and nxt.token_type in (TokenType.IDENTIFIER, TokenType.KEYWORD):
                 t_name = nxt.value.strip('"')
-                if t_name.lower() not in ("select", "where", "set") and t_name not in target_tables:
+                if (
+                    t_name.lower()
+                    not in (
+                        "select",
+                        "where",
+                        "set",
+                        "on",
+                        "of",
+                        "for",
+                        "each",
+                        "row",
+                        "begin",
+                        "declare",
+                        "is",
+                        "as",
+                    )
+                    and t_name not in target_tables
+                ):
                     target_tables.append(t_name)
 
         if tok.token_type in (TokenType.IDENTIFIER, TokenType.KEYWORD):
@@ -565,7 +582,24 @@ def _inspect_oracle_tokens(  # noqa: PLR0912, PLR0915
             nxt = meaningful[i + 1]
             if nxt.token_type in (TokenType.IDENTIFIER, TokenType.KEYWORD):
                 t_name = nxt.value.strip('"')
-                if t_name.lower() not in ("select", "where", "set") and t_name not in target_tables:
+                if (
+                    t_name.lower()
+                    not in (
+                        "select",
+                        "where",
+                        "set",
+                        "on",
+                        "of",
+                        "for",
+                        "each",
+                        "row",
+                        "begin",
+                        "declare",
+                        "is",
+                        "as",
+                    )
+                    and t_name not in target_tables
+                ):
                     target_tables.append(t_name)
 
         if (
@@ -898,12 +932,12 @@ class OutlineAnalyzer:
             findings=findings,
         )
 
-    def _analyze_oracle(self, sql: str) -> ProgrammableOutline:
+    def _analyze_oracle(self, sql: str) -> ProgrammableOutline:  # noqa: PLR0912
         """Analyze Oracle PL/SQL block or unit using PLSQLLexer only (D-119 rule 4)."""
         denied = load_denied_constructs("oracle")
         kind = "anonymous_block"
         name: str | None = None
-        security_definer = True
+        security_definer = False
 
         lexer = PLSQLLexer()
         tokens = lexer.tokenize(sql)
@@ -937,13 +971,13 @@ class OutlineAnalyzer:
 
         findings: list[str] = []
         sql_upper = sql.upper()
-        if "AUTHID CURRENT_USER" in sql_upper:
-            security_definer = False
-        elif (
-            kind in ("procedure", "function", "package", "package_body")
-            and "AUTHID DEFINER" not in sql_upper
+        if (
+            kind in ("procedure", "function", "package", "package_body", "type")
+            and "AUTHID CURRENT_USER" not in sql_upper
         ):
-            findings.append("oracle_definer_rights_default")
+            security_definer = True
+            if "AUTHID DEFINER" not in sql_upper:
+                findings.append("oracle_definer_rights_default")
 
         f_res, d_res, tx_res, tt_res, cr_res, cur_res = _inspect_oracle_tokens(
             tokens, meaningful, denied
@@ -955,6 +989,13 @@ class OutlineAnalyzer:
         confidence: Literal["full", "outline", "opaque"] = "outline"
         if d_res:
             confidence = "opaque"
+
+        trigger_table: str | None = None
+        if kind == "trigger":
+            for j in range(idx, len(meaningful) - 1):
+                if meaningful[j].value.upper() == "ON":
+                    trigger_table = meaningful[j + 1].value.strip('"')
+                    break
 
         return ProgrammableOutline(
             engine="oracle",
@@ -971,4 +1012,5 @@ class OutlineAnalyzer:
             embedded_statements=embedded_stmts,
             analysis_confidence=confidence,
             findings=findings,
+            trigger_table=trigger_table,
         )

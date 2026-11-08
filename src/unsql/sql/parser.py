@@ -20,6 +20,33 @@ from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
 
 SUPPORTED_DIALECTS = frozenset({"sqlite", "postgres", "mysql", "oracle", "duckdb"})
 
+_PROCEDURAL_START_RE = re.compile(
+    r"^\s*(?:CREATE(?:\s+OR\s+REPLACE)?(?:\s+(?:EDITIONABLE|NONEDITIONABLE))?(?:\s+(?:TEMPORARY|TEMP))?\s+(?:TRIGGER|PACKAGE(?:\s+BODY)?|PROCEDURE|FUNCTION|TYPE(?:\s+BODY)?)\b|DECLARE\b|BEGIN\b)",
+    re.IGNORECASE,
+)
+_PROCEDURAL_END_RE = re.compile(
+    r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;?\s*(?:/\s*)?$",
+    re.IGNORECASE,
+)
+_MULTI_STATEMENT_AFTER_END_RE = re.compile(
+    r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;\s*(?:DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_single_procedural_statement(sql: str) -> bool:
+    """Detect single procedural unit or PL/SQL block fail-closed against multi-statement."""
+    clean = sql.strip()
+    if not _PROCEDURAL_START_RE.match(clean):
+        return False
+    if not _PROCEDURAL_END_RE.search(clean):
+        return False
+    if _MULTI_STATEMENT_AFTER_END_RE.search(clean):
+        return False
+    norm_semi = clean if clean.endswith(";") else clean + ";"
+    return sqlite3.complete_statement(norm_semi)
+
+
 
 @dataclass(frozen=True)
 class ParsedStatement:
@@ -99,23 +126,18 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 
     norm_dialect = _normalize_dialect(dialect)
 
-    is_trigger = bool(
-        re.match(r"^\s*CREATE\s+(?:TEMPORARY\s+|TEMP\s+)?TRIGGER\b", clean_sql, re.IGNORECASE)
-    )
-    if is_trigger:
-        norm_semi = clean_sql if clean_sql.endswith(";") else clean_sql + ";"
-        if sqlite3.complete_statement(norm_semi):
-            cmd_ast: Expr = exp.Command(this=clean_sql)
-            canonical_sql = clean_sql
-            fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
-            return ParsedStatement(
-                raw_sql=clean_sql,
-                dialect=norm_dialect,
-                ast=cmd_ast,
-                named_parameters=[],
-                canonical_sql=canonical_sql,
-                statement_fingerprint=fp,
-            )
+    if _is_single_procedural_statement(clean_sql):
+        cmd_ast: Expr = exp.Command(this=clean_sql)
+        canonical_sql = clean_sql
+        fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
+        return ParsedStatement(
+            raw_sql=clean_sql,
+            dialect=norm_dialect,
+            ast=cmd_ast,
+            named_parameters=[],
+            canonical_sql=canonical_sql,
+            statement_fingerprint=fp,
+        )
 
     parse_sql = clean_sql
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
@@ -180,25 +202,20 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
 
     norm_dialect = _normalize_dialect(dialect)
 
-    is_trigger = bool(
-        re.match(r"^\s*CREATE\s+(?:TEMPORARY\s+|TEMP\s+)?TRIGGER\b", clean_sql, re.IGNORECASE)
-    )
-    if is_trigger:
-        norm_semi = clean_sql if clean_sql.endswith(";") else clean_sql + ";"
-        if sqlite3.complete_statement(norm_semi):
-            cmd_ast: Expr = exp.Command(this=clean_sql)
-            canonical_sql = clean_sql
-            fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
-            return [
-                ParsedStatement(
-                    raw_sql=clean_sql,
-                    dialect=norm_dialect,
-                    ast=cmd_ast,
-                    named_parameters=[],
-                    canonical_sql=canonical_sql,
-                    statement_fingerprint=fp,
-                )
-            ]
+    if _is_single_procedural_statement(clean_sql):
+        cmd_ast: Expr = exp.Command(this=clean_sql)
+        canonical_sql = clean_sql
+        fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
+        return [
+            ParsedStatement(
+                raw_sql=clean_sql,
+                dialect=norm_dialect,
+                ast=cmd_ast,
+                named_parameters=[],
+                canonical_sql=canonical_sql,
+                statement_fingerprint=fp,
+            )
+        ]
 
     parse_sql = clean_sql
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):

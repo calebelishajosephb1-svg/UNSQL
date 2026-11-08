@@ -94,6 +94,7 @@ class GoldenStepSpec(BaseModel):
     )
     sql_sqlite: str | None = Field(default=None)
     sql_postgres: str | None = Field(default=None)
+    sql_oracle: str | None = Field(default=None)
     depends_on: list[str] = Field(default_factory=list)
     read_tables: list[str] = Field(default_factory=list)
     write_tables: list[str] = Field(default_factory=list)
@@ -101,10 +102,12 @@ class GoldenStepSpec(BaseModel):
     requires_approval: bool = Field(default=False)
 
     def sql_for_engine(self, dialect: str) -> str:
-        """Return the SQL statement for the target dialect ('sqlite' or 'postgres')."""
+        """Return the SQL statement for the target dialect ('sqlite', 'postgres', or 'oracle')."""
         norm = dialect.lower().strip()
         if norm in ("postgres", "postgresql"):
             sql = self.sql_postgres or self.sql_sqlite
+        elif norm == "oracle":
+            sql = self.sql_oracle or self.sql_postgres or self.sql_sqlite
         else:
             sql = self.sql_sqlite or self.sql_postgres
         if not sql:

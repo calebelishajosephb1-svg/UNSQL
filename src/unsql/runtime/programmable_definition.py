@@ -440,15 +440,64 @@ class ProgrammableDefinitionCoordinator:
             reintrospection_verified=True,
         )
 
+    def get_oracle_dependents(self, object_name: str) -> list[dict[str, str]]:
+        """Query ALL_DEPENDENCIES for dependents that will become invalid on replacement (D-133)."""
+        raw_conn = getattr(self.adapter, "raw_connection", None)
+        if raw_conn is None:
+            return []
+        cfg_getter = getattr(self.adapter, "_get_config", None)
+        cfg = cfg_getter() if callable(cfg_getter) else {}
+        owner = (self.adapter.context.schema_name or cfg.get("user", "")).upper()
+        try:
+            with raw_conn.cursor() as cur:
+                cur.execute(
+                    "SELECT name, type FROM all_dependencies "
+                    "WHERE referenced_owner = :owner AND referenced_name = :name "
+                    "ORDER BY type, name",
+                    owner=owner,
+                    name=object_name.upper(),
+                )
+                return [{"name": row[0], "type": row[1]} for row in cur.fetchall()]
+        except Exception as exc:
+            logger.debug("Failed querying ALL_DEPENDENCIES: %s", exc)
+            return []
+
     def _verify_reintrospection(  # noqa: PLR0911
         self,
         object_name: str,
         object_kind: str,
         dialect: str,
     ) -> bool:
-        """Re-introspect catalog to verify created or replaced object exists (D-125)."""
+        """Re-introspect catalog to verify created or replaced object exists (D-125, D-133)."""
         snapshot = self.adapter.introspect()
         name_low = object_name.lower()
+
+        if dialect == "oracle":
+            matched_routine = next(
+                (r for r in snapshot.routines if r.name.lower() == name_low), None
+            )
+            if matched_routine and matched_routine.compile_status == "invalid":
+                raw_conn = getattr(self.adapter, "raw_connection", None)
+                errors_list: list[str] = []
+                if raw_conn is not None:
+                    with raw_conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT line, position, text FROM user_errors "
+                            "WHERE name = :name ORDER BY sequence",
+                            name=object_name.upper(),
+                        )
+                        errors_list = [
+                            f"Line {line}:{pos} {text}"
+                            for line, pos, text in cur.fetchall()
+                        ]
+                err_detail = (
+                    "; ".join(errors_list) if errors_list else "PL/SQL unit compiled with errors"
+                )
+                raise PolicyError(
+                    message=f"Oracle compile verification failed for '{object_name}': {err_detail}",
+                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+                    details={"compile_status": "invalid", "user_errors": errors_list},
+                )
 
         if object_kind == "trigger":
             return any(t.name.lower() == name_low for t in snapshot.triggers)

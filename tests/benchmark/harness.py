@@ -332,7 +332,10 @@ class BenchmarkEvaluationHarness:
                         )
                         prog_res = prog_exec.execute(prog_req)
                         step_outputs[spec.step_id] = (
-                            list(prog_res.execution_result.rows)
+                            [
+                                {k.lower(): v for k, v in row.items()}
+                                for row in prog_res.execution_result.rows
+                            ]
                             if prog_res.execution_result
                             else []
                         )
@@ -375,7 +378,9 @@ class BenchmarkEvaluationHarness:
                         read_only=(spec.kind in ("read", "verification") and not spec.write_tables),
                     )
                     decision: PolicyDecision = gw_resp.decision
-                    step_outputs[spec.step_id] = list(gw_resp.rows)
+                    step_outputs[spec.step_id] = [
+                        {k.lower(): v for k, v in row.items()} for row in gw_resp.rows
+                    ]
                     if gw_resp.status != "ok":
                         failures.append(
                             f"Step {spec.step_id} failed with {gw_resp.error_code}: "
