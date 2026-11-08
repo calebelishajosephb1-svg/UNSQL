@@ -396,16 +396,40 @@ class UnsqlApp(App[None]):
         self.refresh_status_line()
 
     def on_turn_failed_message(self, message: TurnFailedMessage) -> None:
-        """Render turn error or policy refusal card."""
+        """Render turn error or policy refusal card with structured classification."""
         transcript = self.query_one(TranscriptPane)
+        err = message.error_message.lower()
+
+        if "denied" in err or "policy" in err or "read-only" in err:
+            err_code = "POLICY_DENIAL"
+            summary = "Statement execution denied by active safety policy gate."
+            recovery_tip = (
+                "Toggle execution mode with Tab, or adjust policy gate to permit mutations."
+            )
+        elif "syntax" in err or "near" in err or "parse error" in err:
+            err_code = "SQL_SYNTAX_ERROR"
+            summary = "SQL statement could not be parsed by target engine."
+            recovery_tip = (
+                "Verify statement syntax against engine dialect and check keyword spelling."
+            )
+        elif "no such table" in err or "does not exist" in err or "undefined table" in err:
+            err_code = "TABLE_NOT_FOUND"
+            summary = "Referenced table or relation does not exist in active database."
+            recovery_tip = (
+                "Check table name with /describe, verify casing, or inspect connection schema."
+            )
+        else:
+            err_code = "EXECUTION_ERROR"
+            summary = "Statement execution failed in database runtime."
+            recovery_tip = "Inspect engine logs or verify connection credentials and state."
+
         card = OutcomeCard(
             outcome="Failed",
             title="Execution Failed",
-            summary="Operation failed or was denied by policy gate.",
+            summary=summary,
+            error_code=err_code,
             error_message=message.error_message,
-            recovery_tip=(
-                "Check statement syntax, target permissions, or policy mode constraints."
-            ),
+            recovery_tip=recovery_tip,
         )
         transcript.add_outcome_card(card)
         self.refresh_status_line()
