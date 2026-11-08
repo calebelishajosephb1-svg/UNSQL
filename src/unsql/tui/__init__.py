@@ -13,10 +13,12 @@ from unsql.tui.messages import (
     TurnFailedMessage,
     TurnStartedMessage,
 )
+from unsql.tui.modal import ApprovalModal
 from unsql.tui.screenshot import save_test_screenshot
 from unsql.tui.spike import ConfirmationModal, SpikeApp
 
 __all__ = [
+    "ApprovalModal",
     "ApprovalRequestedMessage",
     "CommandCompletedMessage",
     "ConfirmationModal",

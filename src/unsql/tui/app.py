@@ -22,14 +22,17 @@ from textual.events import Resize
 from textual.widget import Widget
 from textual.widgets import Input, Label, Static
 
+from unsql.policy.broker import ApprovalResponse
 from unsql.tui.bridge import SessionBridge
 from unsql.tui.messages import (
+    ApprovalRequestedMessage,
     CommandCompletedMessage,
     StatementExecutedMessage,
     TurnCancelledMessage,
     TurnCompletedMessage,
     TurnFailedMessage,
 )
+from unsql.tui.modal import ApprovalModal
 from unsql.workflow.app_service import AppService
 
 MIN_WIDTH: int = 80
@@ -322,3 +325,19 @@ class UnsqlApp(App[None]):
         transcript = self.query_one(TranscriptPane)
         transcript.add_assistant_card("Operation cancelled by operator.")
         self.refresh_status_line()
+
+    def on_approval_requested_message(self, message: ApprovalRequestedMessage) -> None:
+        """Present actionable approval modal to the operator."""
+
+        def _on_dismiss(decision: ApprovalResponse | None) -> None:
+            if decision is None:
+                decision = ApprovalResponse(
+                    approved=False,
+                    approval_id=message.request.approval_id,
+                    rejection_reason="Modal dismissed without decision",
+                    reason="Modal dismissed without decision",
+                )
+            message.response_queue.put(decision)
+
+        modal = ApprovalModal(message.request)
+        self.push_screen(modal, callback=_on_dismiss)
