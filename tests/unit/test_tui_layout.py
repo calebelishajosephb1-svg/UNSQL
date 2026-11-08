@@ -73,7 +73,7 @@ async def test_unsql_app_layout_at_80x24(tmp_path: Path) -> None:
             assert svg_path.exists()
             content = svg_path.read_text(encoding="utf-8")
             assert "<svg" in content
-            assert "#0f172a" in content  # Nord Slate-900 background token
+            assert "#09090b" in content  # Obsidian canvas background token
     finally:
         adapter.disconnect()
 

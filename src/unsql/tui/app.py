@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -24,6 +24,7 @@ from textual.widgets import Input, Label, Static
 
 from unsql.policy.broker import ApprovalResponse
 from unsql.tui.bridge import SessionBridge
+from unsql.tui.cards import OutcomeCard, OutcomeType
 from unsql.tui.connection_modal import ConnectionInfoModal, ModelPickerModal
 from unsql.tui.messages import (
     ApprovalRequestedMessage,
@@ -45,7 +46,7 @@ class HeaderBar(Widget):
 
     DEFAULT_CSS: ClassVar[str] = """
     HeaderBar {
-        height: 3;
+        height: 2;
         dock: top;
     }
     """
@@ -64,16 +65,24 @@ class HeaderBar(Widget):
         self.model_name = model_name
 
     def compose(self) -> ComposeResult:
-        yield Label("UNSQL ⚡", id="header-title")
+        yield Label("UNSQL", id="header-title")
         with Horizontal(id="header-badges"):
             yield Static(
-                Text(f"[{self.engine_name}: {self.db_name}]"),
-                classes="pill pill-engine",
+                Text.from_markup(
+                    f"[green]●[/green] [bold #f4f4f5]{self.engine_name.lower()}[/bold #f4f4f5] "
+                    f"[dim #71717a]·[/dim #71717a] {self.db_name}"
+                ),
+                classes="header-item",
                 id="pill-engine",
             )
-            env_class = "pill-env-prod" if self.env_tag == "production" else "pill-env-dev"
-            yield Static(Text(f"[{self.env_tag}]"), classes=f"pill {env_class}", id="pill-env")
-            yield Static(Text(f"[{self.model_name}]"), classes="pill pill-model", id="pill-model")
+            env_color = "#ef4444" if self.env_tag == "production" else "#a1a1aa"
+            env_markup = (
+                f"[dim #71717a][[/dim #71717a][{env_color}]{self.env_tag}"
+                f"[/{env_color}][dim #71717a]][/dim #71717a]"
+            )
+            yield Static(Text.from_markup(env_markup), classes="header-item", id="pill-env")
+            display_model = self.model_name.rsplit("/", maxsplit=1)[-1]
+            yield Static(Text(display_model), classes="header-item", id="pill-model")
         now_str = datetime.datetime.now(datetime.UTC).strftime("%H:%M UTC")
         yield Label(now_str, id="header-clock")
 
@@ -82,7 +91,7 @@ class HeaderBar(Widget):
         self.model_name = model_name
         display_name = model_name.rsplit("/", maxsplit=1)[-1]
         pill = self.query_one("#pill-model", Static)
-        pill.update(Text(f"[{display_name}]"))
+        pill.update(Text(display_name))
 
 
 class TranscriptPane(VerticalScroll):
@@ -95,7 +104,7 @@ class TranscriptPane(VerticalScroll):
         """Add a formatted user turn card."""
         with self.app.batch_update():
             card = Container(
-                Label("Operator", classes="turn-header"),
+                Label("❯ Operator", classes="turn-header"),  # noqa: RUF001
                 Static(Text(prompt), classes="turn-content"),
                 classes="turn-card turn-user",
             )
@@ -133,6 +142,12 @@ class TranscriptPane(VerticalScroll):
             self.mount(card)
             card.scroll_visible()
 
+    def add_outcome_card(self, card: OutcomeCard) -> None:
+        """Add a rich execution outcome card."""
+        with self.app.batch_update():
+            self.mount(card)
+            card.scroll_visible()
+
 
 class TwoAxisStatusLine(Widget):
     """Two-axis status line displaying workflow mode and safety policy mode (D-115)."""
@@ -152,7 +167,7 @@ class TwoAxisStatusLine(Widget):
         yield Static("[READ-ONLY]", id="policy-badge", classes="policy-badge-readonly")
         yield Static("Undo: Available", id="undo-status-badge")
         yield Static(
-            "Tab: Toggle Mode | /plan | /undo | /model | Ctrl+C: Cancel",
+            "Tab: Mode | Ctrl+M: Models | Ctrl+C: Cancel",
             id="status-shortcuts",
         )
 
@@ -198,9 +213,9 @@ class InputBar(Widget):
         super().__init__(id="input-bar")
 
     def compose(self) -> ComposeResult:
-        yield Label("unsql > ", id="input-prompt-label")
+        yield Label("❯", id="input-prompt-label")  # noqa: RUF001
         yield Input(
-            placeholder="Type a request, SQL query, or /command... [Tab: toggle mode]",
+            placeholder="Type a query or /command... [Tab: toggle mode]",
             id="user-input",
         )
 
@@ -345,28 +360,65 @@ class UnsqlApp(App[None]):
         """Render statement outcome in the transcript."""
         transcript = self.query_one(TranscriptPane)
         resp = message.response
-        summary = (
-            f"Rows affected: {resp.rows_affected} | Execution time: {resp.execution_time_ms:.1f}ms"
-        )
-        transcript.add_assistant_card(summary)
+        if resp.columns and resp.rows is not None:
+            card = OutcomeCard(
+                outcome="Success",
+                title="Statement Executed",
+                summary=f"Query returned {len(resp.rows)} rows in {resp.execution_time_ms:.1f}ms",
+                columns=resp.columns,
+                rows=resp.rows,
+                execution_time_ms=resp.execution_time_ms,
+            )
+            transcript.add_outcome_card(card)
+        else:
+            summary = (
+                f"Rows affected: {resp.rows_affected} | "
+                f"Execution time: {resp.execution_time_ms:.1f}ms"
+            )
+            transcript.add_assistant_card(summary)
         self.refresh_status_line()
 
     def on_turn_completed_message(self, message: TurnCompletedMessage) -> None:
         """Render AI turn outcome in the transcript."""
         transcript = self.query_one(TranscriptPane)
-        transcript.add_assistant_card(message.result.summary)
+        raw_outcome = message.result.outcome
+        valid_outcomes = {"Success", "Partial", "Failed", "Repairing", "Cancelled", "Unknown"}
+        outcome: OutcomeType = cast(
+            OutcomeType, raw_outcome if raw_outcome in valid_outcomes else "Success"
+        )
+        card = OutcomeCard(
+            outcome=outcome,
+            title=f"Turn Completed: {message.result.turn_id}",
+            summary=message.result.summary,
+            step_progress=f"{len(message.result.step_results)} steps executed",
+        )
+        transcript.add_outcome_card(card)
         self.refresh_status_line()
 
     def on_turn_failed_message(self, message: TurnFailedMessage) -> None:
         """Render turn error or policy refusal card."""
         transcript = self.query_one(TranscriptPane)
-        transcript.add_error_card(message.error_message)
+        card = OutcomeCard(
+            outcome="Failed",
+            title="Execution Failed",
+            summary="Operation failed or was denied by policy gate.",
+            error_message=message.error_message,
+            recovery_tip=(
+                "Check statement syntax, target permissions, or policy mode constraints."
+            ),
+        )
+        transcript.add_outcome_card(card)
         self.refresh_status_line()
 
     def on_turn_cancelled_message(self, message: TurnCancelledMessage) -> None:
         """Render cancellation card."""
         transcript = self.query_one(TranscriptPane)
-        transcript.add_assistant_card("Operation cancelled by operator.")
+        card = OutcomeCard(
+            outcome="Cancelled",
+            title="Execution Cancelled",
+            summary="Operation was cancelled by operator request.",
+        )
+        transcript.add_outcome_card(card)
         self.refresh_status_line()
 
     def on_approval_requested_message(self, message: ApprovalRequestedMessage) -> None:

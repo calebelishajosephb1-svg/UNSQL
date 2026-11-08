@@ -87,45 +87,47 @@ class ModelPickerModal(ModalScreen[str | None]):
     DEFAULT_CSS: ClassVar[str] = """
     ModelPickerModal {
         align: center middle;
-        background: rgba(15, 23, 42, 0.85);
+        background: rgba(0, 0, 0, 0.82);
     }
 
     #picker-dialog {
-        width: 74;
-        height: 20;
-        background: #1e293b;
-        border: round #38bdf8;
+        width: 76;
+        height: 21;
+        background: #121215;
+        border: solid #27272a;
         padding: 1 2;
     }
 
     #picker-header {
         height: 2;
+        width: 100%;
         margin-bottom: 1;
         layout: horizontal;
         align-vertical: middle;
     }
 
     #picker-title {
-        width: 1fr;
+        width: auto;
+        min-width: 30;
         text-style: bold;
-        color: #38bdf8;
+        color: #ffffff;
     }
 
     #picker-filter-input {
-        background: #0f172a;
-        border: round #334155;
-        color: #f1f5f9;
+        background: #09090b;
+        border: solid #27272a;
+        color: #f4f4f5;
         margin-bottom: 1;
     }
 
     #picker-filter-input:focus {
-        border: round #38bdf8;
+        border: solid #3b82f6;
     }
 
     #picker-options {
         height: 10;
-        background: #0b132b;
-        border: round #334155;
+        background: #09090b;
+        border: solid #27272a;
         margin-bottom: 1;
     }
 
@@ -138,6 +140,14 @@ class ModelPickerModal(ModalScreen[str | None]):
 
     #btn-picker-cancel {
         min-width: 12;
+        background: #18181b;
+        color: #a1a1aa;
+        border: solid #27272a;
+    }
+
+    #btn-picker-cancel:focus {
+        border: solid #3b82f6;
+        color: #ffffff;
     }
     """
 
@@ -229,42 +239,44 @@ class ConnectionInfoModal(ModalScreen[None]):
     DEFAULT_CSS: ClassVar[str] = """
     ConnectionInfoModal {
         align: center middle;
-        background: rgba(15, 23, 42, 0.85);
+        background: rgba(0, 0, 0, 0.82);
     }
 
     #conn-dialog {
-        width: 72;
+        width: 76;
         height: auto;
-        max-height: 20;
-        background: #1e293b;
-        border: round #38bdf8;
+        max-height: 22;
+        background: #121215;
+        border: solid #27272a;
         padding: 1 2;
     }
 
     #conn-header {
         height: 2;
+        width: 100%;
         margin-bottom: 1;
         layout: horizontal;
         align-vertical: middle;
     }
 
     #conn-title {
-        width: 1fr;
+        width: auto;
+        min-width: 30;
         text-style: bold;
-        color: #38bdf8;
+        color: #ffffff;
     }
 
     .conn-fact-line {
-        color: #8da9c4;
+        color: #a1a1aa;
         margin-bottom: 0;
     }
 
     #conn-tables-box {
         margin: 1 0;
         padding: 0 1;
-        background: #0b132b;
-        border: round #334155;
-        color: #f1f5f9;
+        background: #09090b;
+        border: solid #27272a;
+        color: #f4f4f5;
         height: auto;
         max-height: 6;
         overflow-y: auto;
@@ -276,6 +288,18 @@ class ConnectionInfoModal(ModalScreen[None]):
         align-horizontal: right;
         align-vertical: middle;
         margin-top: 1;
+    }
+
+    #btn-conn-close {
+        min-width: 12;
+        background: #18181b;
+        color: #a1a1aa;
+        border: solid #27272a;
+    }
+
+    #btn-conn-close:focus {
+        border: solid #3b82f6;
+        color: #ffffff;
     }
     """
 

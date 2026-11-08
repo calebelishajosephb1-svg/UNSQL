@@ -31,50 +31,60 @@ class ApprovalModal(ModalScreen[ApprovalResponse]):
     DEFAULT_CSS: ClassVar[str] = """
     ApprovalModal {
         align: center middle;
-        background: rgba(15, 23, 42, 0.85);
+        background: rgba(0, 0, 0, 0.82);
     }
 
     #modal-dialog {
         width: 76;
         height: auto;
-        max-height: 22;
-        background: #1e293b;
-        border: round #38bdf8;
+        max-height: 24;
+        background: #121215;
+        border: solid #27272a;
         padding: 1 2;
+    }
+
+    #modal-dialog.destructive-dialog {
+        border-left: thick #ef4444;
     }
 
     #modal-header {
         height: auto;
+        width: 100%;
         margin-bottom: 1;
         layout: horizontal;
         align-vertical: middle;
     }
 
     #modal-title {
-        width: 1fr;
+        width: auto;
+        min-width: 35;
         text-style: bold;
-        color: #f1f5f9;
+        color: #f4f4f5;
     }
 
     .risk-badge {
         padding: 0 1;
         text-style: bold;
         height: 1;
+        margin-left: 2;
     }
 
     .risk-destructive {
-        background: #450a0a;
-        color: #f87171;
+        background: #270e0e;
+        color: #ef4444;
+        border: solid #ef4444;
     }
 
     .risk-elevated {
-        background: #451a03;
-        color: #fbbf24;
+        background: #281a05;
+        color: #f59e0b;
+        border: solid #f59e0b;
     }
 
     .risk-mutation {
-        background: #1e3a5f;
-        color: #38bdf8;
+        background: #172554;
+        color: #60a5fa;
+        border: solid #3b82f6;
     }
 
     #modal-body-scroll {
@@ -87,16 +97,16 @@ class ApprovalModal(ModalScreen[ApprovalResponse]):
     #modal-sql-container {
         margin: 1 0;
         padding: 0 1;
-        background: #0b132b;
-        border: round #334155;
-        color: #38bdf8;
+        background: #09090b;
+        border: solid #27272a;
+        color: #93c5fd;
         height: auto;
         max-height: 5;
         overflow-y: auto;
     }
 
     .modal-detail-line {
-        color: #8da9c4;
+        color: #a1a1aa;
         height: auto;
     }
 
@@ -106,19 +116,19 @@ class ApprovalModal(ModalScreen[ApprovalResponse]):
     }
 
     #modal-confirm-label {
-        color: #f87171;
+        color: #ef4444;
         text-style: bold;
     }
 
     #confirm-input {
-        background: #0f172a;
-        border: round #334155;
-        color: #f1f5f9;
+        background: #09090b;
+        border: solid #27272a;
+        color: #f4f4f5;
         margin-top: 0;
     }
 
     #confirm-input:focus {
-        border: round #38bdf8;
+        border: solid #3b82f6;
     }
 
     #modal-actions {
@@ -129,13 +139,42 @@ class ApprovalModal(ModalScreen[ApprovalResponse]):
         margin-top: 1;
     }
 
+    #modal-shortcuts-hint {
+        width: 1fr;
+        color: #71717a;
+    }
+
     #btn-deny {
         margin-right: 2;
         min-width: 14;
+        background: #270e0e;
+        color: #ef4444;
+        border: solid #ef4444;
+    }
+
+    #btn-deny:focus {
+        background: #450a0a;
+        color: #ffffff;
+        text-style: bold;
     }
 
     #btn-approve {
         min-width: 14;
+        background: #062b1a;
+        color: #10b981;
+        border: solid #10b981;
+    }
+
+    #btn-approve:focus {
+        background: #064e3b;
+        color: #ffffff;
+        text-style: bold;
+    }
+
+    #btn-approve:disabled {
+        background: #18181b;
+        color: #52525b;
+        border: solid #27272a;
     }
     """
 
@@ -165,7 +204,9 @@ class ApprovalModal(ModalScreen[ApprovalResponse]):
             self.expected_token = "CONFIRM"  # noqa: S105
 
     def compose(self) -> ComposeResult:
-        with Container(id="modal-dialog"):
+        is_destructive = self.request.risk_class in ("destructive_structural", "privileged")
+        dialog_classes = "destructive-dialog" if is_destructive else ""
+        with Container(id="modal-dialog", classes=dialog_classes):
             # Header with title and dual-encoded risk badge
             with Horizontal(id="modal-header"):
                 yield Static(
@@ -267,8 +308,9 @@ class ApprovalModal(ModalScreen[ApprovalResponse]):
 
             # Action buttons: Deny and Approve
             with Horizontal(id="modal-actions"):
+                yield Static("[Esc] Deny   [Enter] Approve", id="modal-shortcuts-hint")
                 yield Button(
-                    "Deny (Esc)",
+                    "Deny",
                     id="btn-deny",
                     variant="error",
                 )
