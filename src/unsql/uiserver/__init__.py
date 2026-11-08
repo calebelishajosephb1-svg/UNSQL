@@ -1,5 +1,57 @@
-"""UI protocol server serving the Go terminal client over stdio (Phase 10, D-168)."""
+"""UI Server package for the Go terminal client (Phase 10, D-168)."""
 
-from __future__ import annotations
+from unsql.uiserver.protocol import (
+    ApprovalRequestFrame,
+    ApprovalResponseFrame,
+    CancelFrame,
+    ClarificationRequestFrame,
+    ClarificationResponseFrame,
+    ClientFrame,
+    ClientHelloFrame,
+    CommandFrame,
+    CoreFrame,
+    CoreHelloAckFrame,
+    ErrorFrame,
+    EventFrame,
+    FrameTooLargeError,
+    MalformedFrameError,
+    ProtocolError,
+    StatusFrame,
+    SubmitRequestFrame,
+    SwitchConnectionFrame,
+    SwitchModelFrame,
+    UnsupportedVersionError,
+    parse_client_frame,
+    parse_core_frame,
+    serialize_frame,
+)
+from unsql.uiserver.runner import run_ui_server
+from unsql.uiserver.server import UIServer
 
-__all__: list[str] = []
+__all__ = [
+    "ApprovalRequestFrame",
+    "ApprovalResponseFrame",
+    "CancelFrame",
+    "ClarificationRequestFrame",
+    "ClarificationResponseFrame",
+    "ClientFrame",
+    "ClientHelloFrame",
+    "CommandFrame",
+    "CoreFrame",
+    "CoreHelloAckFrame",
+    "ErrorFrame",
+    "EventFrame",
+    "FrameTooLargeError",
+    "MalformedFrameError",
+    "ProtocolError",
+    "StatusFrame",
+    "SubmitRequestFrame",
+    "SwitchConnectionFrame",
+    "SwitchModelFrame",
+    "UIServer",
+    "UnsupportedVersionError",
+    "parse_client_frame",
+    "parse_core_frame",
+    "run_ui_server",
+    "serialize_frame",
+]

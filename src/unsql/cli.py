@@ -13,6 +13,7 @@ import io
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TextIO
 
 from unsql.config.loader import get_default_user_data_dir
 from unsql.domain.contracts import (
@@ -26,6 +27,7 @@ from unsql.policy.broker import ApprovalBroker, HeadlessDenyApprovalBroker
 from unsql.policy.managed import load_managed_policy
 from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.orchestrator import SessionOrchestrator
+from unsql.uiserver.runner import run_ui_server
 from unsql.workflow.app_service import AppService
 from unsql.workflow.modes import WorkflowMode, WorkflowModeManager
 from unsql.workflow.sessions import (
@@ -91,6 +93,30 @@ def build_cli_parser() -> argparse.ArgumentParser:
     # 'report' subcommand (D-138)
     rep_parser = subparsers.add_parser("report", help="Generate or inspect turn report.")
     rep_parser.add_argument("turn_id", nargs="?", default=None, help="Turn ID to report.")
+
+    # 'ui-server' subcommand (D-168, Packet 10.4)
+    ui_parser = subparsers.add_parser(
+        "ui-server",
+        help="Run out-of-process stdio UI protocol server for the Go terminal client.",
+    )
+    ui_parser.add_argument(
+        "--db",
+        dest="database_path",
+        default=None,
+        help="Path to SQLite database file or engine DSN.",
+    )
+    ui_parser.add_argument(
+        "--mode",
+        choices=["plan", "build"],
+        default="plan",
+        help="Initial workflow execution mode. Defaults to 'plan'.",
+    )
+    ui_parser.add_argument(
+        "--session-id",
+        dest="session_id",
+        default=None,
+        help="Optional session ID to resume or label.",
+    )
 
     return parser
 
@@ -206,8 +232,8 @@ def _handle_run(  # noqa: PLR0911, PLR0912
 
 def _handle_report(
     parsed: argparse.Namespace,
-    stdout: io.StringIO,
-    stderr: io.StringIO,
+    stdout: io.TextIOBase | TextIO,
+    stderr: io.TextIOBase | TextIO,
 ) -> int:
     """Handle 'unsql report <turn_id>' subcommand (D-138)."""
     turn_id = getattr(parsed, "turn_id", None)
@@ -233,8 +259,8 @@ def _handle_report(
 
 def _handle_sessions(
     parsed: argparse.Namespace,
-    stdout: io.StringIO,
-    stderr: io.StringIO,
+    stdout: io.TextIOBase | TextIO,
+    stderr: io.TextIOBase | TextIO,
 ) -> int:
     """Handle 'unsql sessions [list | show <id>]' subcommand (D-139, D-93)."""
     action = getattr(parsed, "action", "list") or "list"
@@ -261,44 +287,103 @@ def _handle_sessions(
     return 1
 
 
-def run_cli(args: Sequence[str] | None = None) -> tuple[int, str, str]:
+def _handle_ui_server(
+    parsed: argparse.Namespace,
+    stdin: io.TextIOBase | TextIO,
+    stdout: io.TextIOBase | TextIO,
+    stderr: io.TextIOBase | TextIO,
+) -> int:
+    """Handle 'unsql ui-server' subcommand (D-168, Packet 10.4)."""
+    adapter = _create_default_adapter(parsed.database_path)
+    try:
+        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
+        managed = load_managed_policy()
+        gateway = ExecutionGateway(
+            adapter,
+            approval_broker=broker,
+            managed_policy=managed,
+        )
+        actor = Actor(kind="operator", id="ui:operator")
+        orchestrator = SessionOrchestrator(gateway=gateway, actor=actor)
+        mode_manager = WorkflowModeManager(
+            initial_mode=parsed.mode,
+            managed_policy=managed,
+        )
+        app_service = AppService(
+            gateway=gateway,
+            orchestrator=orchestrator,
+            mode_manager=mode_manager,
+            actor=actor,
+        )
+        return run_ui_server(
+            app_service,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            session_id=parsed.session_id,
+        )
+    finally:
+        adapter.disconnect()
+
+
+def run_cli(
+    args: Sequence[str] | None = None,
+    *,
+    stdin: io.TextIOBase | None = None,
+    stdout: io.TextIOBase | None = None,
+    stderr: io.TextIOBase | None = None,
+) -> tuple[int, str, str]:
     """In-process execution of CLI commands returning (exit_code, stdout_str, stderr_str)."""
     parser = build_cli_parser()
     raw_args = list(args) if args is not None else sys.argv[1:]
 
-    out_buf = io.StringIO()
-    err_buf = io.StringIO()
+    out_buf = stdout if stdout is not None else io.StringIO()
+    err_buf = stderr if stderr is not None else io.StringIO()
+    in_buf = stdin if stdin is not None else io.StringIO()
 
     try:
         parsed = parser.parse_args(raw_args)
     except SystemExit as sys_exit:
         exit_val = 0 if sys_exit.code is None else int(sys_exit.code)
-        return exit_val, out_buf.getvalue(), err_buf.getvalue()
+        out_str = out_buf.getvalue() if isinstance(out_buf, io.StringIO) else ""
+        err_str = err_buf.getvalue() if isinstance(err_buf, io.StringIO) else ""
+        return exit_val, out_str, err_str
 
+    code = 0
     if not parsed.subcommand:
         parser.print_help(out_buf)
-        return 0, out_buf.getvalue(), err_buf.getvalue()
-
-    if parsed.subcommand == "run":
+    elif parsed.subcommand == "run":
         code = _handle_run(parsed, out_buf, err_buf)
-        return code, out_buf.getvalue(), err_buf.getvalue()
-
-    if parsed.subcommand == "report":
+    elif parsed.subcommand == "report":
         code = _handle_report(parsed, out_buf, err_buf)
-        return code, out_buf.getvalue(), err_buf.getvalue()
-
-    if parsed.subcommand == "sessions":
+    elif parsed.subcommand == "sessions":
         code = _handle_sessions(parsed, out_buf, err_buf)
-        return code, out_buf.getvalue(), err_buf.getvalue()
+    elif parsed.subcommand == "ui-server":
+        code = _handle_ui_server(parsed, in_buf, out_buf, err_buf)
+    else:
+        out_buf.write(
+            f"Subcommand '{parsed.subcommand}' will be available in later workflow packets.\n"
+        )
 
-    out_buf.write(
-        f"Subcommand '{parsed.subcommand}' will be available in later workflow packets.\n"
-    )
-    return 0, out_buf.getvalue(), err_buf.getvalue()
+    out_str = out_buf.getvalue() if isinstance(out_buf, io.StringIO) else ""
+    err_str = err_buf.getvalue() if isinstance(err_buf, io.StringIO) else ""
+    return code, out_str, err_str
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Standard console script entry point."""
+    raw_args = list(argv) if argv is not None else sys.argv[1:]
+    if raw_args and raw_args[0] == "ui-server":
+        parser = build_cli_parser()
+        parsed = parser.parse_args(raw_args)
+        return _handle_ui_server(parsed, sys.stdin, sys.stdout, sys.stderr)
+
+    code, out, err = run_cli(argv)
+    if out:
+        sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    return code
     code, out, err = run_cli(argv)
     if out:
         sys.stdout.write(out)
