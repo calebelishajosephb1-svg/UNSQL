@@ -168,6 +168,17 @@ ClientFrame = Annotated[
     Field(discriminator="type"),
 ]
 
+CLIENT_FRAME_TYPES = (
+    ClientHelloFrame,
+    SubmitRequestFrame,
+    ApprovalResponseFrame,
+    ClarificationResponseFrame,
+    CancelFrame,
+    CommandFrame,
+    SwitchModelFrame,
+    SwitchConnectionFrame,
+)
+
 client_frame_adapter: TypeAdapter[ClientFrame] = TypeAdapter(ClientFrame)
 
 
@@ -280,6 +291,15 @@ CoreFrame = Annotated[
     | ErrorFrame,
     Field(discriminator="type"),
 ]
+
+CORE_FRAME_TYPES = (
+    CoreHelloAckFrame,
+    EventFrame,
+    ApprovalRequestFrame,
+    ClarificationRequestFrame,
+    StatusFrame,
+    ErrorFrame,
+)
 
 core_frame_adapter: TypeAdapter[CoreFrame] = TypeAdapter(CoreFrame)
 

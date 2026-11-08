@@ -1,6 +1,8 @@
 """UI Server package for the Go terminal client (Phase 10, D-168)."""
 
 from unsql.uiserver.protocol import (
+    CLIENT_FRAME_TYPES,
+    CORE_FRAME_TYPES,
     ApprovalRequestFrame,
     ApprovalResponseFrame,
     CancelFrame,
@@ -29,6 +31,8 @@ from unsql.uiserver.runner import run_ui_server
 from unsql.uiserver.server import UIServer
 
 __all__ = [
+    "CLIENT_FRAME_TYPES",
+    "CORE_FRAME_TYPES",
     "ApprovalRequestFrame",
     "ApprovalResponseFrame",
     "CancelFrame",
