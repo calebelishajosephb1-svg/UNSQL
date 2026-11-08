@@ -103,9 +103,7 @@ class SubprocessStdioTransportRunner(StdioTransportRunner):
             raise RuntimeError(f"MCP server error ({err.get('code')}): {err.get('message')}")
         result = raw_resp.get("result", {})
         content_items = result.get("content", [])
-        text_parts = [
-            item.get("text", "") for item in content_items if item.get("type") == "text"
-        ]
+        text_parts = [item.get("text", "") for item in content_items if item.get("type") == "text"]
         return "\n".join(text_parts) if text_parts else json.dumps(result)
 
     def _exec_jsonrpc(

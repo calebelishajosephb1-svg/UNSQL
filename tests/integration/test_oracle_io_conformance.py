@@ -205,10 +205,7 @@ def test_oracle_end_to_end_import_execution(tmp_path: Path) -> None:
     assert ORACLE_DSN is not None
     csv_file = tmp_path / "device_telemetry.csv"
     csv_file.write_text(
-        "device_id,reading,status\n"
-        "101,14.5,active\n"
-        "102,18.2,standby\n"
-        "103,22.9,active\n",
+        "device_id,reading,status\n101,14.5,active\n102,18.2,standby\n103,22.9,active\n",
         encoding="utf-8",
     )
 

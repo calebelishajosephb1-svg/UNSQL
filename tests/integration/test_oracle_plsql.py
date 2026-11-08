@@ -76,8 +76,7 @@ def test_oracle_authid_current_user_classification() -> None:
 
     # Includes AUTHID CURRENT_USER -> standard programmable definition
     sql_invoker = (
-        "CREATE OR REPLACE PROCEDURE proc_test_invoker AUTHID CURRENT_USER AS "
-        "BEGIN NULL; END;"
+        "CREATE OR REPLACE PROCEDURE proc_test_invoker AUTHID CURRENT_USER AS BEGIN NULL; END;"
     )
     p_inv = parse_statement(sql_invoker, dialect="oracle")
     a_inv = analyze_statement(p_inv, dialect="oracle")

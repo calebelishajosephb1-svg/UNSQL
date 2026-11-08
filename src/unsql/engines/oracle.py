@@ -500,9 +500,9 @@ class OracleEngineAdapter(EngineAdapter):
                 f"Execution ok; notices: {'; '.join(notices)}" if notices else "Execution ok"
             )
 
-            outcome: Literal[
-                "committed", "rolled_back", "non_transactional", "outcome_unknown"
-            ] = "committed" if not self._in_transaction else "non_transactional"
+            outcome: Literal["committed", "rolled_back", "non_transactional", "outcome_unknown"] = (
+                "committed" if not self._in_transaction else "non_transactional"
+            )
 
             return ExecutionResult(
                 schema_version="1.0",
@@ -574,13 +574,20 @@ class OracleEngineAdapter(EngineAdapter):
 
             schema_data = (
                 f"{self.context.connection_id}:{owner}:"
-                + "tables:" + ";".join(f"{t.name}:{t.object_fingerprint}" for t in tables)
-                + "|views:" + ";".join(f"{v.name}:{v.object_fingerprint}" for v in views)
-                + "|triggers:" + ";".join(f"{tr.name}:{tr.object_fingerprint}" for tr in triggers)
-                + "|routines:" + ";".join(f"{r.name}:{r.object_fingerprint}" for r in routines)
-                + "|sequences:" + ";".join(f"{s.name}:{s.object_fingerprint}" for s in sequences)
-                + "|types:" + ";".join(f"{tp.name}:{tp.object_fingerprint}" for tp in types)
-                + "|mviews:" + ";".join(f"{mv.name}:{mv.object_fingerprint}" for mv in mviews)
+                + "tables:"
+                + ";".join(f"{t.name}:{t.object_fingerprint}" for t in tables)
+                + "|views:"
+                + ";".join(f"{v.name}:{v.object_fingerprint}" for v in views)
+                + "|triggers:"
+                + ";".join(f"{tr.name}:{tr.object_fingerprint}" for tr in triggers)
+                + "|routines:"
+                + ";".join(f"{r.name}:{r.object_fingerprint}" for r in routines)
+                + "|sequences:"
+                + ";".join(f"{s.name}:{s.object_fingerprint}" for s in sequences)
+                + "|types:"
+                + ";".join(f"{tp.name}:{tp.object_fingerprint}" for tp in types)
+                + "|mviews:"
+                + ";".join(f"{mv.name}:{mv.object_fingerprint}" for mv in mviews)
             )
             schema_fingerprint = hashlib.sha256(schema_data.encode()).hexdigest()
 

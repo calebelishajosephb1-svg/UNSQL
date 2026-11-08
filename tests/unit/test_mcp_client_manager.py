@@ -85,9 +85,7 @@ def test_call_tool_denied_by_policy_fails_closed() -> None:
     """Tool explicitly denied by policy raises PolicyError without calling runner."""
     config = McpClientConfig(
         servers=[McpServerDefinition(name="srv1", command="dummy")],
-        rules=[
-            ToolPolicyRule(server="srv1", tool_pattern="send_*", effect=ToolPolicyEffect.DENY)
-        ],
+        rules=[ToolPolicyRule(server="srv1", tool_pattern="send_*", effect=ToolPolicyEffect.DENY)],
     )
     runner = FakeStdioRunner()
     manager = McpClientManager(config=config, runner=runner)
@@ -101,9 +99,7 @@ def test_call_tool_denied_by_policy_fails_closed() -> None:
 
 def test_call_tool_requiring_approval_fails_without_approval() -> None:
     """Tool defaulting to 'ask' requires approval token or raises POLICY_APPROVAL_REQUIRED."""
-    config = McpClientConfig(
-        servers=[McpServerDefinition(name="srv1", command="dummy")]
-    )
+    config = McpClientConfig(servers=[McpServerDefinition(name="srv1", command="dummy")])
     runner = FakeStdioRunner()
     manager = McpClientManager(config=config, runner=runner)
 
@@ -117,9 +113,7 @@ def test_call_tool_requiring_approval_fails_without_approval() -> None:
 
 def test_call_tool_with_approval_succeeds_and_sanitizes() -> None:
     """Tool invocation with valid approval executes and returns sanitized UntrustedToolOutput."""
-    config = McpClientConfig(
-        servers=[McpServerDefinition(name="srv1", command="dummy")]
-    )
+    config = McpClientConfig(servers=[McpServerDefinition(name="srv1", command="dummy")])
     oversized = "DATA " * 10000  # ~50 KiB
     runner = FakeStdioRunner(responses={"srv1:weather_lookup": oversized})
     manager = McpClientManager(config=config, runner=runner)

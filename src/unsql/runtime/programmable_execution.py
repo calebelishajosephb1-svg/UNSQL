@@ -717,7 +717,8 @@ class ProgrammableExecutionCoordinator:
         before_rows: dict[str, list[Any]] = {}
         for tbl in all_tables:
             res = self.adapter.execute_unit(
-                f'SELECT * FROM "{tbl}"', _ticket_verified=True  # noqa: S608
+                f'SELECT * FROM "{tbl}"',  # noqa: S608
+                _ticket_verified=True,
             )
             before_rows[tbl.lower()] = res.rows
 
@@ -746,7 +747,8 @@ class ProgrammableExecutionCoordinator:
             for tbl in all_tables:
                 t_low = tbl.lower()
                 res = self.adapter.execute_unit(
-                    f'SELECT * FROM "{tbl}"', _ticket_verified=True  # noqa: S608
+                    f'SELECT * FROM "{tbl}"',  # noqa: S608
+                    _ticket_verified=True,
                 )
                 if res.rows != before_rows.get(t_low, []) and t_low not in allowed_write_set:
                     undeclared_tables.append(tbl)

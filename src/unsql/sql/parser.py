@@ -18,7 +18,7 @@ from sqlglot.expressions import Expr
 
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
 
-SUPPORTED_DIALECTS = frozenset({"sqlite", "postgres", "mysql", "oracle", "duckdb"})
+SUPPORTED_DIALECTS = frozenset({"sqlite", "postgres", "mysql", "mariadb", "oracle", "duckdb"})
 
 _PROCEDURAL_START_RE = re.compile(
     r"^\s*(?:CREATE(?:\s+OR\s+REPLACE)?(?:\s+(?:EDITIONABLE|NONEDITIONABLE))?(?:\s+(?:TEMPORARY|TEMP))?\s+(?:TRIGGER|PACKAGE(?:\s+BODY)?|PROCEDURE|FUNCTION|TYPE(?:\s+BODY)?)\b|DECLARE\b|BEGIN\b)",
@@ -47,7 +47,6 @@ def _is_single_procedural_statement(sql: str) -> bool:
     return sqlite3.complete_statement(norm_semi)
 
 
-
 @dataclass(frozen=True)
 class ParsedStatement:
     """Validated, normalized single statement AST with extracted parameters."""
@@ -65,6 +64,8 @@ def _normalize_dialect(dialect: str) -> str:
     d = dialect.strip().lower()
     if d == "postgresql":
         d = "postgres"
+    elif d == "mariadb":
+        d = "mysql"
     if d not in SUPPORTED_DIALECTS:
         supported = sorted(SUPPORTED_DIALECTS)
         raise ValidationError(

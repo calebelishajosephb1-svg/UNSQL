@@ -115,7 +115,7 @@ class ContextCompactor:
                 and len(turn.content) > self.tool_output_max_chars
             ):
                 head = turn.content[: self.tool_output_max_chars // 3]
-                tail = turn.content[- (self.tool_output_max_chars // 3) :]
+                tail = turn.content[-(self.tool_output_max_chars // 3) :]
                 pruned_content = f"{head}\n[TRUNCATED per D-103 compaction]\n{tail}"
                 stage1_turns.append(
                     ConversationTurn(

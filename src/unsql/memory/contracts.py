@@ -26,12 +26,8 @@ class MemoryEntry:
     target: str
     title: str
     content: str
-    created_at: str = field(
-        default_factory=lambda: datetime.now(UTC).isoformat()
-    )
-    updated_at: str = field(
-        default_factory=lambda: datetime.now(UTC).isoformat()
-    )
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     schema_fingerprint: str | None = None
     tags: list[str] = field(default_factory=list)
     is_stale: bool = False

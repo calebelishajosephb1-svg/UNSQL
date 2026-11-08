@@ -127,9 +127,7 @@ def verify_imported_table(  # noqa: PLR0913
             read_only=True,
         )
         null_row = null_resp.rows[0] if null_resp.rows else {}
-        null_val = (
-            null_row.get("null_cnt") if "null_cnt" in null_row else null_row.get("NULL_CNT")
-        )
+        null_val = null_row.get("null_cnt") if "null_cnt" in null_row else null_row.get("NULL_CNT")
         ncnt = int(null_val) if null_val is not None else 0
         null_counts[col.name] = ncnt
         if not col.nullable and ncnt > 0:

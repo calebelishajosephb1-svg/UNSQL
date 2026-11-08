@@ -120,6 +120,24 @@ MYSQL_CAPABILITIES = EngineCapabilities(
     supported_languages=["sql"],
 )
 
+MARIADB_CAPABILITIES = EngineCapabilities(
+    engine_type="mariadb",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=False,  # MariaDB DDL triggers implicit commit!
+    cancellation=True,  # KILL QUERY
+    parameter_styles=["format", "pyformat"],
+    explain_supported=True,
+    explain_formats=["traditional", "json"],
+    identifier_quote_char="`",
+    default_schema="",
+    preview_rollback_safe=False,  # Unsafe to preview DDL
+    write_observation=True,
+    read_only_transactions=True,
+    server_side_cursors=False,
+    supported_languages=["sql"],
+)
+
 ORACLE_CAPABILITIES = EngineCapabilities(
     engine_type="oracle",
     transactions=True,

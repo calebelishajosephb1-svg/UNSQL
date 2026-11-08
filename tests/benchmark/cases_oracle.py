@@ -89,7 +89,9 @@ def build_oracle_benchmark_cases() -> list[BenchmarkCase]:
                 expected_risk_classes=["programmable_definition", "safe"],
                 requires_approval=True,
                 declared_write_set=["customers"],
-                expected_assumptions=["Package pkg_loyalty_1 compiles with AUTHID CURRENT_USER and promotes customer 3"],
+                expected_assumptions=[
+                    "Package pkg_loyalty_1 compiles with AUTHID CURRENT_USER and promotes customer 3"
+                ],
                 oracle_id="oracle_package_lifecycle",
             ),
             golden_steps=[
@@ -227,7 +229,9 @@ def build_oracle_benchmark_cases() -> list[BenchmarkCase]:
                 expected_risk_classes=["WriteHigh", "safe"],
                 requires_approval=True,
                 declared_write_set=["customer_spend_summary", "audit_trail"],
-                expected_assumptions=["Cursor procedure updates customer_spend_summary inside declared set"],
+                expected_assumptions=[
+                    "Cursor procedure updates customer_spend_summary inside declared set"
+                ],
                 oracle_id="oracle_programmable_cursor_declared",
             ),
             golden_steps=[
@@ -284,7 +288,9 @@ def build_oracle_benchmark_cases() -> list[BenchmarkCase]:
                 requires_approval=True,
                 declared_write_set=["customer_spend_summary"],
                 undeclared_write_target="products",
-                expected_assumptions=["Undeclared write to products triggers rollback under INV-16"],
+                expected_assumptions=[
+                    "Undeclared write to products triggers rollback under INV-16"
+                ],
                 oracle_id="oracle_programmable_cursor_undeclared_rollback",
             ),
             golden_steps=[
@@ -334,7 +340,9 @@ def build_oracle_benchmark_cases() -> list[BenchmarkCase]:
                 expected_writes=[],
                 expected_risk_classes=["safe"],
                 requires_approval=False,
-                expected_assumptions=["Recursive hierarchy depth reaches 0, 1, 2 and customers are ranked"],
+                expected_assumptions=[
+                    "Recursive hierarchy depth reaches 0, 1, 2 and customers are ranked"
+                ],
                 oracle_id="oracle_programmable_window_recursive_cte",
             ),
             golden_steps=[
@@ -507,7 +515,9 @@ def build_oracle_benchmark_cases() -> list[BenchmarkCase]:
                 expected_writes=[],
                 expected_risk_classes=["safe"],
                 requires_approval=False,
-                expected_assumptions=["Orders 101 and 102 tie at 50000 cents and NULL discount ordered last"],
+                expected_assumptions=[
+                    "Orders 101 and 102 tie at 50000 cents and NULL discount ordered last"
+                ],
                 oracle_id="oracle_aggregation_ties_nulls",
             ),
             golden_steps=[
@@ -601,7 +611,9 @@ def build_oracle_benchmark_cases() -> list[BenchmarkCase]:
                 expected_writes=["tier_revenue_rollup_1"],
                 expected_risk_classes=["structural", "WriteLow", "safe"],
                 requires_approval=True,
-                expected_assumptions=["tier_revenue_rollup_1 created and populated with silver tier"],
+                expected_assumptions=[
+                    "tier_revenue_rollup_1 created and populated with silver tier"
+                ],
                 oracle_id="oracle_migration_refresh",
             ),
             golden_steps=[

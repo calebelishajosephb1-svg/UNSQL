@@ -40,7 +40,7 @@ class SubprocessHookRunner(HookRunner):
                 input=payload_json,
                 timeout=timeout_seconds,
             )
-            output = (stderr.strip() if stderr else stdout.strip())
+            output = stderr.strip() if stderr else stdout.strip()
             return proc.returncode, output
         except subprocess.TimeoutExpired as exc:
             proc.kill()

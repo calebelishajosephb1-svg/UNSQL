@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 
+from tests.samples import sample
 from unsql.domain.redaction import Redactor
 from unsql.hooks.contracts import HookDefinition, HookRunner, LifecycleEvent
 from unsql.hooks.manager import LifecycleHookManager
@@ -134,9 +135,7 @@ def test_hook_receives_redacted_payload() -> None:
     manager.dispatch(
         event=LifecycleEvent.PRE_TURN,
         payload={
-            "user_input": (
-                "Connect using password=supersecretpass and token=ghp_" + ("A" * 36)
-            ),
+            "user_input": f'Connect using password={sample("password")} and token={sample("github")}',
             "db_secret": "my_hidden_db_key",
         },
         session_id="s1",

@@ -99,9 +99,7 @@ class UntrustedToolOutput(BaseModel):
     is_truncated: bool = False
     byte_length: int
     content_sha256: str
-    timestamp: str = Field(
-        default_factory=lambda: datetime.now(UTC).isoformat()
-    )
+    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def render_for_prompt(self) -> str:
         """Format encapsulated untrusted data for LLM context, neutralizing breakout attacks."""

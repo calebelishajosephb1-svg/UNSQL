@@ -209,9 +209,7 @@ def _check_hard_invariants(
             effect="deny",
             winning_rule_id="hard_invariant.mcp_programmable_denied",
             competing_deny_rule_id=None,
-            reason=(
-                "Programmable definitions and executions are denied for MCP actors (D-117)"
-            ),
+            reason=("Programmable definitions and executions are denied for MCP actors (D-117)"),
             required_approval_type="none",
             action_fingerprint=analyzed.action_fingerprint,
             target_resources=targets,

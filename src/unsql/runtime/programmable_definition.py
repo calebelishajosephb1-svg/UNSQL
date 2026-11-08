@@ -487,8 +487,7 @@ class ProgrammableDefinitionCoordinator:
                             name=object_name.upper(),
                         )
                         errors_list = [
-                            f"Line {line}:{pos} {text}"
-                            for line, pos, text in cur.fetchall()
+                            f"Line {line}:{pos} {text}" for line, pos, text in cur.fetchall()
                         ]
                 err_detail = (
                     "; ".join(errors_list) if errors_list else "PL/SQL unit compiled with errors"

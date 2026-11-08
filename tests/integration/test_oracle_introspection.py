@@ -131,9 +131,7 @@ def test_oracle_introspection_comprehensive_catalog(  # noqa: PLR0915
 
     # 9. Package
     oracle_adapter.execute_unit(
-        "CREATE OR REPLACE PACKAGE pkg_intro_tools AS "
-        "  PROCEDURE ping; "
-        "END pkg_intro_tools;",
+        "CREATE OR REPLACE PACKAGE pkg_intro_tools AS   PROCEDURE ping; END pkg_intro_tools;",
         _ticket_verified=True,
     )
 
@@ -245,6 +243,6 @@ def test_oracle_fingerprint_sensitivity(oracle_adapter: OracleEngineAdapter) -> 
 
     proc3 = next(r for r in snap3.routines if r.name == "PROC_INTRO_CALC")
     proc4 = next(r for r in snap4.routines if r.name == "PROC_INTRO_CALC")
-    assert (
-        proc3.source_hash != proc4.source_hash
-    ), "Procedure source_hash must reflect modified code"
+    assert proc3.source_hash != proc4.source_hash, (
+        "Procedure source_hash must reflect modified code"
+    )

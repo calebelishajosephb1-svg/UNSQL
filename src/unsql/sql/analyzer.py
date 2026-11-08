@@ -92,10 +92,13 @@ _FUNC_ALLOWLISTS: dict[str, tuple[set[str], set[str]]] = {}
 
 def _load_function_lists(dialect: str = "sqlite") -> tuple[set[str], set[str]]:
     """Load allowed and denied functions for dialect from TOML (D-79)."""
-    if dialect in _FUNC_ALLOWLISTS:
-        return _FUNC_ALLOWLISTS[dialect]
+    norm = dialect.lower()
+    if norm in ("mariadb", "mysql"):
+        norm = "mysql"
+    if norm in _FUNC_ALLOWLISTS:
+        return _FUNC_ALLOWLISTS[norm]
 
-    filename = f"functions_{dialect}.toml"
+    filename = f"functions_{norm}.toml"
     path = Path(__file__).parent / filename
     if not path.is_file():
         path = Path(__file__).parent / "functions_sqlite.toml"
@@ -117,7 +120,7 @@ def _load_function_lists(dialect: str = "sqlite") -> tuple[set[str], set[str]]:
     for name in deny_sect.get("functions", []):
         denied.add(name.lower())
 
-    _FUNC_ALLOWLISTS[dialect] = (allowed, denied)
+    _FUNC_ALLOWLISTS[norm] = (allowed, denied)
     return allowed, denied
 
 
@@ -441,6 +444,13 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
                 return native_sql
         except Exception as exc:
             logger.debug("Failed extracting native oracle function name: %s", exc)
+    elif dialect in ("mysql", "mariadb"):
+        try:
+            native_sql = func.sql(dialect="mysql").split("(")[0].strip().lower()
+            if native_sql and not any(ch in native_sql for ch in " ,;:"):
+                return native_sql
+        except Exception as exc:
+            logger.debug("Failed extracting native mysql function name: %s", exc)
 
     return sn
 
@@ -837,6 +847,45 @@ def analyze_statement(  # noqa: PLR0913
     # Non-transactional DDL operations (D-126)
     if "CONCURRENTLY" in raw_sql.upper() or raw_sql.strip().upper().startswith("VACUUM"):
         preview_safe = False
+
+    # MySQL and MariaDB safety constraints (D-104, D-120)
+    if eff_dialect.lower() in ("mysql", "mariadb"):
+        raw_upper = raw_sql.upper()
+        denied_mysql_constructs = (
+            "INTO OUTFILE",
+            "INTO DUMPFILE",
+            "LOAD DATA INFILE",
+            "LOAD DATA LOCAL INFILE",
+            "INSTALL PLUGIN",
+            "UNINSTALL PLUGIN",
+            "SHUTDOWN",
+            "RESET MASTER",
+            "RESET SLAVE",
+            "CHANGE MASTER TO",
+            "PURGE BINARY LOGS",
+        )
+        for dc in denied_mysql_constructs:
+            if dc in raw_upper:
+                findings.append(f"Denied MySQL construct detected: {dc.lower()}")
+                risk_class = "unknown"
+                confidence = "opaque"
+                observability = "unobserved"
+                preview_safe = False
+
+        if risk_class in ("structural", "destructive_structural") or kind in (
+            "create_table",
+            "drop_table",
+            "alter_table",
+            "create_index",
+            "drop_index",
+            "truncate",
+            "create_view",
+            "drop_view",
+        ):
+            preview_safe = False
+            findings.append(
+                "MySQL/MariaDB DDL triggers implicit commit and is not preview safe (D-104)"
+            )
 
     param_digest = compute_parameter_digest(parameters)
     action_fp = compute_action_fingerprint(
