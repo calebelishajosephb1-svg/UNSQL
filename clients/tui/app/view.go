@@ -107,7 +107,7 @@ func (m Model) View() tea.View {
 
 			// Card header and summary
 			expandMarker := ""
-			if card.Type == CardTable || card.Type == CardDiff || card.Type == CardPlan {
+			if card.Type == CardTable || card.Type == CardDiff || card.Type == CardSourceDiff || card.Type == CardPlan {
 				if card.Expanded {
 					expandMarker = "[-] "
 				} else {
@@ -129,8 +129,14 @@ func (m Model) View() tea.View {
 				case CardTable:
 					tableStr := RenderTableWindow(card.Columns, card.Rows, card.TableOffset, 10)
 					b.WriteString(textStyle.Render(tableStr))
-				case CardDiff:
-					diffStr := RenderDiff("target.old", "target.new", card.Additions, card.Deletions)
+				case CardDiff, CardSourceDiff:
+					oldLabel := "target.old"
+					newLabel := "target.new"
+					if card.Type == CardSourceDiff {
+						oldLabel = card.Header + " (current)"
+						newLabel = card.Header + " (updated)"
+					}
+					diffStr := RenderDiff(oldLabel, newLabel, card.Additions, card.Deletions)
 					b.WriteString(textStyle.Render(diffStr))
 				default:
 					if card.Details != "" {

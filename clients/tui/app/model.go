@@ -42,6 +42,7 @@ const (
 	CardPlan
 	CardTable
 	CardDiff
+	CardSourceDiff
 	CardUserInput
 	CardAIResponse
 )
@@ -197,6 +198,19 @@ func sendCancelCmd(sess session.Session, requestID string) tea.Cmd {
 	}
 }
 
+func sendCommandCmd(sess session.Session, commandLine string) tea.Cmd {
+	return func() tea.Msg {
+		cmdFrame := &protocol.CommandFrame{
+			SchemaVersion: protocol.ProtocolVersion,
+			FrameID:       generateID("frm"),
+			Type:          "command",
+			CommandLine:   commandLine,
+		}
+		_ = sess.Send(cmdFrame)
+		return nil
+	}
+}
+
 func waitForFrameCmd(incoming <-chan protocol.CoreFrame) tea.Cmd {
 	return func() tea.Msg {
 		frame, ok := <-incoming
@@ -340,6 +354,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.OutcomeMessage = "[press ctrl+c again or q to quit]"
 			return m, nil
 
+		case "tab":
+			if m.Input.Value() == "" && !m.InFlightTurn && m.State != StateDisconnected {
+				// Tab toggles workflow mode between "plan" and "build" (D-115, Packet 10.11)
+				if m.Mode == "plan" {
+					m.Mode = "build"
+				} else {
+					m.Mode = "plan"
+				}
+				m.Cards = append(m.Cards, Card{
+					ID:      generateID("crd"),
+					Type:    CardEvent,
+					Header:  "[MODE TOGGLED]",
+					Summary: fmt.Sprintf("Workflow mode set to %s (D-115)", m.Mode),
+				})
+				m.SelectedCard = len(m.Cards) - 1
+				return m, sendCommandCmd(m.Sess, "/mode "+m.Mode)
+			}
+
 		case "enter":
 			inputVal := strings.TrimSpace(m.Input.Value())
 			if inputVal != "" && !m.InFlightTurn && m.State != StateDisconnected {
@@ -353,6 +385,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if inputVal == "/connect" || inputVal == ".connect" {
 					m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
 					return m, nil
+				}
+				if inputVal == "/exit" || inputVal == "exit" || inputVal == "/quit" || inputVal == "quit" {
+					m.Done = true
+					return m, tea.Quit
+				}
+
+				// If command starts with '/' or '.', send as CommandFrame with zero client business logic (D-128, Packet 10.11)
+				if strings.HasPrefix(inputVal, "/") || strings.HasPrefix(inputVal, ".") {
+					m.InFlightTurn = true
+					m.ActiveTurnID = generateID("turn")
+					m.OutcomeMessage = ""
+					m.CtrlCPressedOnce = false
+					m.CancellationRequested = false
+
+					m.Cards = append(m.Cards, Card{
+						ID:      generateID("crd"),
+						Type:    CardUserInput,
+						Header:  "> " + inputVal,
+						Summary: inputVal,
+					})
+					m.SelectedCard = len(m.Cards) - 1
+
+					return m, sendCommandCmd(m.Sess, inputVal)
 				}
 
 				m.InFlightTurn = true
@@ -728,6 +783,51 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Deletions: dels,
 			Expanded:  true,
 		})
+
+	case "source_diff":
+		objectName, _ := f.Payload["object_name"].(string)
+		if objectName == "" {
+			objectName = "routine/view"
+		}
+		var adds, dels []string
+		if rawAdds, ok := f.Payload["additions"].([]any); ok {
+			for _, a := range rawAdds {
+				adds = append(adds, fmt.Sprintf("%v", a))
+			}
+		}
+		if rawDels, ok := f.Payload["deletions"].([]any); ok {
+			for _, d := range rawDels {
+				dels = append(dels, fmt.Sprintf("%v", d))
+			}
+		}
+		m.Cards = append(m.Cards, Card{
+			ID:        generateID("crd"),
+			Type:      CardSourceDiff,
+			Header:    fmt.Sprintf("[SOURCE DIFF: %s]", objectName),
+			Summary:   fmt.Sprintf("+%d / -%d lines", len(adds), len(dels)),
+			Additions: adds,
+			Deletions: dels,
+			Expanded:  true,
+		})
+
+	case "command_result":
+		cmd, _ := f.Payload["command"].(string)
+		success, _ := f.Payload["success"].(bool)
+		output, _ := f.Payload["output"].(string)
+		header := fmt.Sprintf("[OK: %s]", cmd)
+		if !success {
+			header = fmt.Sprintf("[FAILED: %s]", cmd)
+		}
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  header,
+			Summary: output,
+			Details: output,
+		})
+		m.InFlightTurn = false
+		m.ActiveTurnID = ""
+		m.OutcomeMessage = "anything else?"
 
 	case "turn_completed":
 		m.InFlightTurn = false

@@ -1,0 +1,248 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"unsql/tui/protocol"
+	"unsql/tui/session"
+)
+
+// TestTabPlanBuildToggle verifies that pressing Tab toggles workflow mode between
+// "plan" and "build" and dispatches a CommandFrame to the core (D-115, Packet 10.11).
+func TestTabPlanBuildToggle(t *testing.T) {
+	mockSess := session.NewMockSession()
+	m := New(mockSess)
+	m.State = StateConnected
+	m.Mode = "plan"
+
+	// 1. Press Tab: toggles from "plan" to "build"
+	newM, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = newM.(Model)
+	if m.Mode != "build" {
+		t.Fatalf("expected Mode='build', got %q", m.Mode)
+	}
+	if cmd == nil {
+		t.Fatal("expected cmd to send command frame upon Tab")
+	}
+	_ = cmd()
+
+	sent := mockSess.SentFrames()
+	if len(sent) != 1 {
+		t.Fatalf("expected 1 sent frame, got %d", len(sent))
+	}
+	cmdFrame, ok := sent[0].(*protocol.CommandFrame)
+	if !ok {
+		t.Fatalf("expected *protocol.CommandFrame, got %T", sent[0])
+	}
+	if cmdFrame.CommandLine != "/mode build" {
+		t.Fatalf("expected command '/mode build', got %q", cmdFrame.CommandLine)
+	}
+
+	// 2. Press Tab again: toggles from "build" back to "plan"
+	newM, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = newM.(Model)
+	if m.Mode != "plan" {
+		t.Fatalf("expected Mode='plan', got %q", m.Mode)
+	}
+	if cmd == nil {
+		t.Fatal("expected cmd to send command frame upon second Tab")
+	}
+	_ = cmd()
+
+	sent = mockSess.SentFrames()
+	if len(sent) != 2 {
+		t.Fatalf("expected 2 sent frames, got %d", len(sent))
+	}
+	cmdFrame2 := sent[1].(*protocol.CommandFrame)
+	if cmdFrame2.CommandLine != "/mode plan" {
+		t.Fatalf("expected command '/mode plan', got %q", cmdFrame2.CommandLine)
+	}
+}
+
+// TestTwoAxisStatusLineReflection verifies that status updates from the core
+// immediately reflect both workflow and safety axes in the UI (D-115, Packet 10.11).
+func TestTwoAxisStatusLineReflection(t *testing.T) {
+	mockSess := session.NewMockSession()
+	m := New(mockSess)
+	m.State = StateConnected
+
+	// Core sends status update with custom mode and access level
+	m.handleCoreFrame(&protocol.StatusFrame{
+		SchemaVersion: protocol.ProtocolVersion,
+		FrameID:       "frm_status_axis",
+		Type:          "status",
+		Mode:          "build",
+		AccessLevel:   "unrestricted",
+		ConnectionID:  "con_01HZX000000000000000000001",
+		DatabaseName:  "production_replica",
+		ActiveModel:   "stepfun-ai/step-5-preview",
+	})
+
+	if m.Mode != "build" {
+		t.Errorf("expected Mode='build', got %q", m.Mode)
+	}
+	if m.AccessLevel != "unrestricted" {
+		t.Errorf("expected AccessLevel='unrestricted', got %q", m.AccessLevel)
+	}
+
+	view := m.View().Content
+	if !strings.Contains(view, "Mode: build | Access: unrestricted") {
+		t.Errorf("status line did not reflect two-axis state:\n%s", view)
+	}
+}
+
+// TestSourceDiffViewForReplacedCode verifies that code replacement events
+// generate a CardSourceDiff with clear before/after diff views (Packet 10.11).
+func TestSourceDiffViewForReplacedCode(t *testing.T) {
+	mockSess := session.NewMockSession()
+	m := New(mockSess)
+	m.State = StateConnected
+
+	// Core sends source_diff event for a modified stored procedure
+	m.handleCoreFrame(&protocol.EventFrame{
+		SchemaVersion: protocol.ProtocolVersion,
+		FrameID:       "frm_diff_1",
+		Type:          "event",
+		EventType:     "source_diff",
+		Payload: map[string]any{
+			"object_name": "fn_calculate_discount",
+			"deletions":   []any{"-  RETURN total * 0.10;"},
+			"additions":   []any{"+  RETURN total * 0.15;"},
+		},
+	})
+
+	if len(m.Cards) != 1 {
+		t.Fatalf("expected 1 card, got %d", len(m.Cards))
+	}
+	c := m.Cards[0]
+	if c.Type != CardSourceDiff {
+		t.Fatalf("expected CardSourceDiff, got %v", c.Type)
+	}
+	if !strings.Contains(c.Header, "fn_calculate_discount") {
+		t.Fatalf("expected object name in header, got %q", c.Header)
+	}
+
+	view := m.View().Content
+	if !strings.Contains(view, "-  RETURN total * 0.10;") || !strings.Contains(view, "+  RETURN total * 0.15;") {
+		t.Errorf("view missing source diff lines:\n%s", view)
+	}
+}
+
+// TestUndoAvailabilityOnApprovals verifies that rollback/undo feasibility is explicitly
+// communicated on approval dialogs (Packet 10.11).
+func TestUndoAvailabilityOnApprovals(t *testing.T) {
+	// 1. Transactional rollback available
+	reqAvailable := &protocol.ApprovalRequestFrame{
+		SchemaVersion:        protocol.ProtocolVersion,
+		FrameID:              "frm_app_undo_1",
+		Type:                 "approval_request",
+		ChallengeID:          "chl_undo_1",
+		TurnID:               "turn_1",
+		StepID:               "step_1",
+		StatementFingerprint: "fp_update",
+		StatementSQL:         "UPDATE inventory SET qty = 5 WHERE item_id = 42;",
+		RiskClass:            "data_mutation",
+		Targets:              []string{"inventory"},
+		UndoAvailable:        true,
+		VerificationPlan:     "Check inventory count",
+	}
+	stateAvail := NewApprovalState(reqAvailable)
+	renderedAvail := stateAvail.Render(80)
+	if !strings.Contains(renderedAvail, "Undo / Rollback: Available (transactional rollback)") {
+		t.Errorf("missing available rollback line in:\n%s", renderedAvail)
+	}
+
+	// 2. Rollback unavailable with reason
+	reason := "DDL statements commit implicitly in SQLite/MySQL"
+	reqUnavailable := &protocol.ApprovalRequestFrame{
+		SchemaVersion:        protocol.ProtocolVersion,
+		FrameID:              "frm_app_undo_2",
+		Type:                 "approval_request",
+		ChallengeID:          "chl_undo_2",
+		TurnID:               "turn_2",
+		StepID:               "step_2",
+		StatementFingerprint: "fp_truncate",
+		StatementSQL:         "TRUNCATE TABLE staging_events;",
+		RiskClass:            "destructive",
+		Targets:              []string{"staging_events"},
+		UndoAvailable:        false,
+		UndoReason:           &reason,
+		VerificationPlan:     "Verify table is empty",
+	}
+	stateUnavail := NewApprovalState(reqUnavailable)
+	renderedUnavail := stateUnavail.Render(80)
+	if !strings.Contains(renderedUnavail, "Undo / Rollback: UNAVAILABLE (DDL statements commit implicitly in SQLite/MySQL)") {
+		t.Errorf("missing unavailable rollback reason in:\n%s", renderedUnavail)
+	}
+}
+
+// TestSlashCommandsForwardedWithZeroClientLogic verifies that Phase 19 and D-128
+// slash commands are forwarded verbatim as CommandFrames with zero local business logic (Packet 10.11).
+func TestSlashCommandsForwardedWithZeroClientLogic(t *testing.T) {
+	commands := []string{
+		"/plan index optimization",
+		"/undo",
+		"/report execution_summary",
+		"/describe users",
+		"/tables",
+		"/triggers orders",
+		"/routines",
+		"/sequences",
+		"/source calculate_total",
+		"/errors",
+		"/more",
+		"/prev",
+		"/explain SELECT * FROM users;",
+	}
+
+	for _, cmdStr := range commands {
+		mockSess := session.NewMockSession()
+		m := New(mockSess)
+		m.State = StateConnected
+		m.Input.SetValue(cmdStr)
+
+		newM, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		_ = newM
+		if cmd == nil {
+			t.Fatalf("expected cmd for slash command %q", cmdStr)
+		}
+		_ = cmd()
+
+		sent := mockSess.SentFrames()
+		if len(sent) != 1 {
+			t.Fatalf("expected 1 sent frame for %q, got %d", cmdStr, len(sent))
+		}
+		cmdFrame, ok := sent[0].(*protocol.CommandFrame)
+		if !ok {
+			t.Fatalf("expected CommandFrame for %q, got %T", cmdStr, sent[0])
+		}
+		if cmdFrame.CommandLine != cmdStr {
+			t.Fatalf("expected CommandLine=%q, got %q", cmdStr, cmdFrame.CommandLine)
+		}
+	}
+}
+
+// TestExitCommandQuitsOnlyClient verifies that 'exit' or '/exit' quits the client
+// cleanly without dispatching frames to the core (Packet 10.13(g)).
+func TestExitCommandQuitsOnlyClient(t *testing.T) {
+	for _, exitInput := range []string{"exit", "/exit", "quit", "/quit"} {
+		mockSess := session.NewMockSession()
+		m := New(mockSess)
+		m.State = StateConnected
+		m.Input.SetValue(exitInput)
+
+		newM, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = newM.(Model)
+		if !m.Done {
+			t.Fatalf("expected Done=true after typing %q", exitInput)
+		}
+		if cmd == nil {
+			t.Fatalf("expected tea.Quit command after typing %q", exitInput)
+		}
+		if len(mockSess.SentFrames()) != 0 {
+			t.Fatalf("exit command should never be sent to core, got frames: %v", mockSess.SentFrames())
+		}
+	}
+}

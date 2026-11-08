@@ -157,9 +157,13 @@ func (a *ApprovalState) Render(width int) string {
 	}
 
 	if a.UndoAvailable {
-		b.WriteString("  Rollback:  Available\n")
+		b.WriteString("  Undo / Rollback: Available (transactional rollback)\n")
 	} else {
-		b.WriteString(fmt.Sprintf("  Rollback:  UNAVAILABLE (%s)\n", a.UndoReason))
+		reason := a.UndoReason
+		if reason == "" {
+			reason = "DDL / irreversible action"
+		}
+		b.WriteString(fmt.Sprintf("  Undo / Rollback: UNAVAILABLE (%s)\n", reason))
 	}
 
 	b.WriteString(fmt.Sprintf("  Verify:    %s\n", a.VerificationPlan))
