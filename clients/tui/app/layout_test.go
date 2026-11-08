@@ -39,7 +39,7 @@ func TestRenderTableFormatAndWindowing(t *testing.T) {
 	}
 
 	windowedStr := RenderTable(cols, largeRows, 5)
-	if !strings.Contains(windowedStr, "... (showing 5 of 50 rows)") {
+	if !strings.Contains(windowedStr, "showing rows 1-5 of 50") {
 		t.Fatalf("expected windowing summary, got:\n%s", windowedStr)
 	}
 	if strings.Contains(windowedStr, "| 10 |") {

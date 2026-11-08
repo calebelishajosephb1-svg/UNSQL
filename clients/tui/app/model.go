@@ -24,10 +24,12 @@ const (
 	StateDisconnected
 )
 
-// Outcome values for turns.
+// Outcome values for turns (Packet 10.10).
 const (
 	OutcomeSuccess   = "SUCCESS"
+	OutcomePartial   = "PARTIAL"
 	OutcomeFailed    = "FAILED"
+	OutcomeRepairing = "REPAIRING"
 	OutcomeCancelled = "CANCELLED"
 	OutcomeUnknown   = "UNKNOWN"
 )
@@ -56,6 +58,7 @@ type Card struct {
 	Columns     []string
 	Rows        [][]string
 	TotalRows   int
+	TableOffset int
 	Additions   []string
 	Deletions   []string
 }
@@ -394,6 +397,56 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
+		case "pgup", "pageup", "page_up":
+			if m.SelectedCard >= 0 && m.SelectedCard < len(m.Cards) {
+				c := &m.Cards[m.SelectedCard]
+				if c.Type == CardTable && c.Expanded {
+					c.TableOffset -= 10
+					if c.TableOffset < 0 {
+						c.TableOffset = 0
+					}
+					return m, nil
+				}
+			}
+
+		case "pgdown", "pagedown", "page_down":
+			if m.SelectedCard >= 0 && m.SelectedCard < len(m.Cards) {
+				c := &m.Cards[m.SelectedCard]
+				if c.Type == CardTable && c.Expanded {
+					maxOffset := c.TotalRows - 1
+					if maxOffset < 0 {
+						maxOffset = 0
+					}
+					c.TableOffset += 10
+					if c.TableOffset > maxOffset {
+						c.TableOffset = maxOffset
+					}
+					return m, nil
+				}
+			}
+
+		case "home":
+			if m.Input.Value() == "" && m.SelectedCard >= 0 && m.SelectedCard < len(m.Cards) {
+				c := &m.Cards[m.SelectedCard]
+				if c.Type == CardTable {
+					c.TableOffset = 0
+					return m, nil
+				}
+			}
+
+		case "end":
+			if m.Input.Value() == "" && m.SelectedCard >= 0 && m.SelectedCard < len(m.Cards) {
+				c := &m.Cards[m.SelectedCard]
+				if c.Type == CardTable {
+					offset := c.TotalRows - 10
+					if offset < 0 {
+						offset = 0
+					}
+					c.TableOffset = offset
+					return m, nil
+				}
+			}
+
 		case "q":
 			if !m.InFlightTurn && m.Input.Value() == "" {
 				m.Done = true
@@ -528,6 +581,10 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		})
 
 	case *protocol.ErrorFrame:
+		m.LastOutcome = OutcomeFailed
+		m.OutcomeMessage = fmt.Sprintf("[FAILED] %s", f.Message)
+		m.InFlightTurn = false
+		m.ActiveTurnID = ""
 		m.Cards = append(m.Cards, Card{
 			ID:      generateID("crd"),
 			Type:    CardEvent,
@@ -591,6 +648,35 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Summary: summary,
 		})
 
+	case "step_failed":
+		if stepIdx, ok := f.Payload["step_index"].(float64); ok {
+			idx := int(stepIdx)
+			if idx > 0 && idx <= len(m.ActivePlan) {
+				m.ActivePlan[idx-1].Status = "FAILED"
+			}
+		}
+		summary, _ := f.Payload["summary"].(string)
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  "FAIL Step Failed",
+			Summary: summary,
+		})
+
+	case "repair_attempt", "repair_started":
+		m.LastOutcome = OutcomeRepairing
+		m.OutcomeMessage = "[REPAIRING] Attempting automated SQL repair..."
+		summary, _ := f.Payload["summary"].(string)
+		if summary == "" {
+			summary = "Automated repair in progress"
+		}
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  "[REPAIRING]",
+			Summary: summary,
+		})
+
 	case "table_result", "query_result":
 		var cols []string
 		if rawCols, ok := f.Payload["columns"].([]any); ok {
@@ -647,11 +733,26 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 		m.InFlightTurn = false
 		m.ActiveTurnID = ""
 		m.State = StateConnected
-		m.LastOutcome = OutcomeSuccess
+		hasFailedStep := false
+		for _, s := range m.ActivePlan {
+			if s.Status == "FAILED" {
+				hasFailedStep = true
+				break
+			}
+		}
+		if hasFailedStep {
+			m.LastOutcome = OutcomePartial
+			m.OutcomeMessage = "[PARTIAL] Turn completed with failures. anything else?"
+		} else if m.CancellationRequested {
+			m.LastOutcome = OutcomeCancelled
+			m.OutcomeMessage = "[CANCELLED] Operation cancelled by operator. anything else?"
+		} else {
+			m.LastOutcome = OutcomeSuccess
+			// Packet 10.13(b): "every completed action ends with 'anything else?' and returns to an idle prompt"
+			m.OutcomeMessage = "anything else?"
+		}
 		m.CancellationRequested = false
 		m.CtrlCPressedOnce = false
-		// Packet 10.13(b): "every completed action ends with 'anything else?' and returns to an idle prompt"
-		m.OutcomeMessage = "anything else?"
 
 	default:
 		m.Cards = append(m.Cards, Card{

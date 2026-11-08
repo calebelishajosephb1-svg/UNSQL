@@ -9,12 +9,31 @@ import (
 
 // RenderTable renders tabular SQL results as an authentic engine-style ASCII table
 // without wrapping or redaction that modifies values (Packet 10.13(c)).
-// Large result sets are windowed to maxRows to ensure the terminal remains responsive.
 func RenderTable(columns []string, rows [][]string, maxRows int) string {
+	return RenderTableWindow(columns, rows, 0, maxRows)
+}
+
+// RenderTableWindow renders a windowed slice of tabular results for massive result sets (Packet 10.10).
+// Guarantees O(limit) performance even for 100,000+ rows without terminal lag.
+func RenderTableWindow(columns []string, rows [][]string, offset, limit int) string {
 	if len(columns) == 0 {
 		return "(empty result set)\n"
 	}
 
+	totalRows := len(rows)
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= totalRows && totalRows > 0 {
+		offset = totalRows - 1
+	}
+
+	endIdx := totalRows
+	if limit > 0 && offset+limit < endIdx {
+		endIdx = offset + limit
+	}
+
+	windowRows := rows[offset:endIdx]
 	colCount := len(columns)
 	colWidths := make([]int, colCount)
 
@@ -26,14 +45,8 @@ func RenderTable(columns []string, rows [][]string, maxRows int) string {
 		}
 	}
 
-	// Limit inspection and rendering to window
-	displayRows := len(rows)
-	if maxRows > 0 && displayRows > maxRows {
-		displayRows = maxRows
-	}
-
-	for r := 0; r < displayRows; r++ {
-		row := rows[r]
+	// Measure only the window rows (O(limit) efficiency)
+	for _, row := range windowRows {
 		for c := 0; c < colCount; c++ {
 			val := ""
 			if c < len(row) {
@@ -82,9 +95,8 @@ func RenderTable(columns []string, rows [][]string, maxRows int) string {
 	// Header separator
 	drawBorder()
 
-	// Body rows
-	for r := 0; r < displayRows; r++ {
-		row := rows[r]
+	// Window body rows
+	for _, row := range windowRows {
 		b.WriteString("|")
 		for c := 0; c < colCount; c++ {
 			val := ""
@@ -103,8 +115,11 @@ func RenderTable(columns []string, rows [][]string, maxRows int) string {
 	// Bottom border
 	drawBorder()
 
-	if len(rows) > displayRows {
-		b.WriteString(fmt.Sprintf("... (showing %d of %d rows)\n", displayRows, len(rows)))
+	if totalRows > len(windowRows) {
+		startRow := offset + 1
+		endRow := endIdx
+		b.WriteString(fmt.Sprintf("... (showing rows %d-%d of %d; PgUp/PgDn to page)\n",
+			startRow, endRow, totalRows))
 	}
 
 	return b.String()

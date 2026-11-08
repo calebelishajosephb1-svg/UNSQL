@@ -34,11 +34,18 @@ func (m Model) View() tea.View {
 
 	var b strings.Builder
 
-	// 1. Two-axis status line at top (D-115)
-	statusText := fmt.Sprintf("[UNSQL] DB: %s | Mode: %s | Access: %s | Model: %s",
-		m.DatabaseName, m.Mode, m.AccessLevel, m.ActiveModel)
-	b.WriteString(boldStyle.Render(statusText))
-	b.WriteString("\n")
+	// 1. Two-axis status line at top (D-115) with narrow terminal wrapping (Packet 10.10)
+	if width < 60 {
+		statusText := fmt.Sprintf("[UNSQL] DB: %s | Model: %s\nMode: %s | Access: %s",
+			m.DatabaseName, m.ActiveModel, m.Mode, m.AccessLevel)
+		b.WriteString(boldStyle.Render(statusText))
+		b.WriteString("\n")
+	} else {
+		statusText := fmt.Sprintf("[UNSQL] DB: %s | Mode: %s | Access: %s | Model: %s",
+			m.DatabaseName, m.Mode, m.AccessLevel, m.ActiveModel)
+		b.WriteString(boldStyle.Render(statusText))
+		b.WriteString("\n")
+	}
 	b.WriteString(separator)
 	b.WriteString("\n")
 
@@ -120,7 +127,7 @@ func (m Model) View() tea.View {
 			if card.Expanded {
 				switch card.Type {
 				case CardTable:
-					tableStr := RenderTable(card.Columns, card.Rows, 10)
+					tableStr := RenderTableWindow(card.Columns, card.Rows, card.TableOffset, 10)
 					b.WriteString(textStyle.Render(tableStr))
 				case CardDiff:
 					diffStr := RenderDiff("target.old", "target.new", card.Additions, card.Deletions)
