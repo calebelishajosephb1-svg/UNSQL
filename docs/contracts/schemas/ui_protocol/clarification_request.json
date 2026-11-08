@@ -1,0 +1,57 @@
+{
+  "additionalProperties": false,
+  "description": "Core issuance of a clarifying question.",
+  "properties": {
+    "frame_id": {
+      "title": "Frame Id",
+      "type": "string"
+    },
+    "options": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Options"
+    },
+    "question_id": {
+      "title": "Question Id",
+      "type": "string"
+    },
+    "question_text": {
+      "title": "Question Text",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "turn_id": {
+      "title": "Turn Id",
+      "type": "string"
+    },
+    "type": {
+      "const": "clarification_request",
+      "default": "clarification_request",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "frame_id",
+    "question_id",
+    "turn_id",
+    "question_text"
+  ],
+  "title": "ClarificationRequestFrame",
+  "type": "object"
+}
