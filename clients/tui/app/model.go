@@ -103,9 +103,10 @@ type Model struct {
 	OutcomeMessage string
 
 	// Transcript and structured cards
-	Cards         []Card
-	SelectedCard  int
-	ActivePlan    []PlanStep
+	Cards           []Card
+	SelectedCard    int
+	ActivePlan      []PlanStep
+	PendingApproval *ApprovalState
 
 	// Text input component
 	Input textinput.Model
@@ -223,6 +224,40 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyPressMsg:
+		// If in approval dialog, route keystrokes directly to approval handler (except ctrl+c)
+		if m.State == StateAwaitingApproval && m.PendingApproval != nil {
+			if msg.String() == "ctrl+c" {
+				m.Done = true
+				return m, tea.Quit
+			}
+			res, cmd := m.PendingApproval.Update(msg)
+			if res != nil {
+				challengeID := m.PendingApproval.ChallengeID
+				stmt := m.PendingApproval.StatementSQL
+				approved := res.Approved
+				typed := res.TypedConfirmation
+
+				header := "[APPROVAL GRANTED]"
+				summary := fmt.Sprintf("Operator approved action %s", stmt)
+				if !approved {
+					header = "[APPROVAL DENIED]"
+					summary = fmt.Sprintf("Operator denied action %s", stmt)
+				}
+				m.Cards = append(m.Cards, Card{
+					ID:      generateID("crd"),
+					Type:    CardEvent,
+					Header:  header,
+					Summary: summary,
+				})
+				m.SelectedCard = len(m.Cards) - 1
+				m.PendingApproval = nil
+				m.State = StateInFlight
+
+				return m, sendApprovalResponseCmd(m.Sess, m.ActiveTurnID, challengeID, approved, typed)
+			}
+			return m, cmd
+		}
+
 		keyStr := msg.String()
 		switch keyStr {
 		case "ctrl+c":
@@ -399,6 +434,7 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 
 	case *protocol.ApprovalRequestFrame:
 		m.State = StateAwaitingApproval
+		m.PendingApproval = NewApprovalState(f)
 		m.Cards = append(m.Cards, Card{
 			ID:      generateID("crd"),
 			Type:    CardEvent,

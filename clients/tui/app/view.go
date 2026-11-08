@@ -140,6 +140,13 @@ func (m Model) View() tea.View {
 		}
 	}
 
+	// 4b. Active Approval Dialog (Packet 10.8)
+	if m.State == StateAwaitingApproval && m.PendingApproval != nil {
+		b.WriteString("\n")
+		b.WriteString(m.PendingApproval.Render(width))
+		b.WriteString("\n")
+	}
+
 	// 5. Outcome message / "anything else?" prompt ending (Packet 10.13(b))
 	if m.OutcomeMessage != "" {
 		b.WriteString("\n")
