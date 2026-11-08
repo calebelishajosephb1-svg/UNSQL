@@ -2,11 +2,32 @@
 
 from __future__ import annotations
 
+from unsql.tui.bridge import SessionBridge, TuiApprovalBroker
+from unsql.tui.messages import (
+    ApprovalRequestedMessage,
+    CommandCompletedMessage,
+    StatementExecutedMessage,
+    StatusChangedMessage,
+    TurnCancelledMessage,
+    TurnCompletedMessage,
+    TurnFailedMessage,
+    TurnStartedMessage,
+)
 from unsql.tui.screenshot import save_test_screenshot
 from unsql.tui.spike import ConfirmationModal, SpikeApp
 
 __all__ = [
+    "ApprovalRequestedMessage",
+    "CommandCompletedMessage",
     "ConfirmationModal",
+    "SessionBridge",
     "SpikeApp",
+    "StatementExecutedMessage",
+    "StatusChangedMessage",
+    "TuiApprovalBroker",
+    "TurnCancelledMessage",
+    "TurnCompletedMessage",
+    "TurnFailedMessage",
+    "TurnStartedMessage",
     "save_test_screenshot",
 ]
