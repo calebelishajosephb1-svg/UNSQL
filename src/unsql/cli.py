@@ -44,10 +44,25 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="unsql",
         description="Terminal-first, safety-first natural-language control layer for databases.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Terminal UI Client (D-168):\n"
+            "  unsql ui                        Launch or show how to start the Go terminal UI\n"
+            "  unsql-tui                       Direct executable command\n"
+            "  go run ./clients/tui            Run terminal client from source\n\n"
+            "UI Server (Core Protocol Stdio):\n"
+            "  unsql ui-server                 Start local UI stdio protocol server\n"
+        ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
+
+    # 'ui' subcommand (Packet 10.12)
+    subparsers.add_parser(
+        "ui",
+        help="Launch the interactive Go terminal UI client or print startup instructions.",
+    )
 
     # 'run' subcommand
     run_parser = subparsers.add_parser(
@@ -326,6 +341,24 @@ def _handle_ui_server(
         adapter.disconnect()
 
 
+def _handle_ui(
+    _parsed: argparse.Namespace,
+    out: io.TextIOBase,
+    _err: io.TextIOBase,
+) -> int:
+    """Print instructions on how to start the Go terminal UI client (D-168, Packet 10.12)."""
+    out.write(
+        "UNSQL Terminal UI is a native Go client communicating over local stdio (D-168).\n\n"
+        "To start the client:\n"
+        "  1. Installed binary:   unsql-tui\n"
+        "  2. Run from source:    go run ./clients/tui\n"
+        "  3. Custom core binary: UNSQL_CORE=unsql unsql-tui\n\n"
+        "To start the core UI server directly:\n"
+        "  unsql ui-server\n"
+    )
+    return 0
+
+
 def run_cli(
     args: Sequence[str] | None = None,
     *,
@@ -360,6 +393,8 @@ def run_cli(
         code = _handle_sessions(parsed, out_buf, err_buf)
     elif parsed.subcommand == "ui-server":
         code = _handle_ui_server(parsed, in_buf, out_buf, err_buf)
+    elif parsed.subcommand == "ui":
+        code = _handle_ui(parsed, out_buf, err_buf)
     else:
         out_buf.write(
             f"Subcommand '{parsed.subcommand}' will be available in later workflow packets.\n"

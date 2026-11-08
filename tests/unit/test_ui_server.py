@@ -529,3 +529,11 @@ def test_cli_ui_server_subcommand() -> None:
     assert len(frames) == 2
     assert isinstance(frames[0], CoreHelloAckFrame)
     assert frames[0].mode == "plan"
+
+
+def test_cli_ui_subcommand_prints_startup_instructions() -> None:
+    code, stdout_str, _stderr_str = run_cli(["ui"])
+    assert code == 0
+    assert "UNSQL Terminal UI is a native Go client" in stdout_str
+    assert "unsql-tui" in stdout_str
+    assert "go run ./clients/tui" in stdout_str

@@ -11,9 +11,21 @@ import (
 	"unsql/tui/session"
 )
 
+var (
+	version = "0.1.0"
+	commit  = "none"
+	date    = "unknown"
+)
+
 func main() {
+	versionFlag := flag.Bool("version", false, "Print client version and exit")
 	dbFlag := flag.String("db", "", "Path to SQLite database or database DSN")
 	flag.Parse()
+
+	if *versionFlag {
+		fmt.Printf("unsql-tui version %s (commit: %s, date: %s)\n", version, commit, date)
+		return
+	}
 
 	if *dbFlag != "" {
 		_ = os.Setenv("UNSQL_DB", *dbFlag)
