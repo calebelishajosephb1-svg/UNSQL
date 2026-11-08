@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from unsql.tui.bridge import SessionBridge, TuiApprovalBroker
-from unsql.tui.cards import OutcomeCard
+from unsql.tui.cards import OutcomeCard, PlanCard, SourceDiffCard
 from unsql.tui.connection_modal import ConnectionInfoModal, ModelPickerModal
 from unsql.tui.messages import (
     ApprovalRequestedMessage,
@@ -28,8 +28,10 @@ __all__ = [
     "ConnectionInfoModal",
     "ModelPickerModal",
     "OutcomeCard",
+    "PlanCard",
     "QueryResultTable",
     "SessionBridge",
+    "SourceDiffCard",
     "SpikeApp",
     "StatementExecutedMessage",
     "StatusChangedMessage",

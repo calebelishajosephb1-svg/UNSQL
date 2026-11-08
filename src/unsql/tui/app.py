@@ -24,7 +24,7 @@ from textual.widgets import Input, Label, Static
 
 from unsql.policy.broker import ApprovalResponse
 from unsql.tui.bridge import SessionBridge
-from unsql.tui.cards import OutcomeCard, OutcomeType
+from unsql.tui.cards import OutcomeCard, OutcomeType, PlanCard, SourceDiffCard
 from unsql.tui.connection_modal import ConnectionInfoModal, ModelPickerModal
 from unsql.tui.messages import (
     ApprovalRequestedMessage,
@@ -148,6 +148,18 @@ class TranscriptPane(VerticalScroll):
             self.mount(card)
             card.scroll_visible()
 
+    def add_plan_card(self, card: PlanCard) -> None:
+        """Add a structured multi-step plan card."""
+        with self.app.batch_update():
+            self.mount(card)
+            card.scroll_visible()
+
+    def add_diff_card(self, card: SourceDiffCard) -> None:
+        """Add a unified source diff card."""
+        with self.app.batch_update():
+            self.mount(card)
+            card.scroll_visible()
+
 
 class TwoAxisStatusLine(Widget):
     """Two-axis status line displaying workflow mode and safety policy mode (D-115)."""
@@ -246,9 +258,15 @@ class UnsqlApp(App[None]):
         if adapter is not None:
             ctx = getattr(adapter, "context", None)
             if ctx is not None:
-                engine_name = getattr(ctx, "engine_type", "SQLite").capitalize()
-                db_name = getattr(ctx, "database", getattr(ctx, "file_path", "local.db"))
-                db_name = Path(str(db_name)).name
+                engine_name = str(
+                    getattr(ctx, "engine", getattr(ctx, "engine_type", "SQLite"))
+                ).capitalize()
+                raw_db = getattr(
+                    ctx,
+                    "database_name",
+                    getattr(ctx, "database", getattr(ctx, "file_path", "database")),
+                )
+                db_name = Path(str(raw_db)).name
 
         model_name = self.app_service.get_model().split("/")[-1]
         yield HeaderBar(engine_name=engine_name, db_name=db_name, model_name=model_name)
@@ -350,7 +368,48 @@ class UnsqlApp(App[None]):
     def on_command_completed_message(self, message: CommandCompletedMessage) -> None:
         """Render command output in the transcript."""
         transcript = self.query_one(TranscriptPane)
-        transcript.add_assistant_card(message.result.output)
+        cmd_tokens = message.result.command_name.split()
+        cmd = cmd_tokens[0].lower() if cmd_tokens else ""
+
+        if cmd == "/plan":
+            if message.result.output.startswith("# Plan:"):
+                first_line = message.result.output.split("\n", 1)[0]
+                plan_id = first_line.replace("# Plan:", "").strip()
+                try:
+                    plan = self.app_service.load_plan(plan_id)
+                    steps_data = [
+                        {
+                            "description": step.purpose or step.step_id,
+                            "risk_class": step.category,
+                            "sql": step.preconditions[0] if step.preconditions else "",
+                        }
+                        for step in plan.steps
+                    ]
+                    plan_card = PlanCard(
+                        plan_id=plan.plan_id,
+                        fingerprint=plan.schema_fingerprint,
+                        steps=steps_data,
+                        undo_available=True,
+                    )
+                    transcript.add_plan_card(plan_card)
+                    self.refresh_status_line()
+                    return
+                except Exception:
+                    transcript.add_assistant_card(message.result.output)
+            else:
+                transcript.add_assistant_card(message.result.output)
+        elif cmd in ("/source", "/diff") and (
+            "---" in message.result.output
+            or "+++" in message.result.output
+            or "\n+" in message.result.output
+            or "\n-" in message.result.output
+        ):
+            obj_name = cmd_tokens[1] if len(cmd_tokens) > 1 else "object"
+            diff_card = SourceDiffCard(object_name=obj_name, diff_text=message.result.output)
+            transcript.add_diff_card(diff_card)
+        else:
+            transcript.add_assistant_card(message.result.output)
+
         if message.result.command_name == "/model":
             header = self.query_one(HeaderBar)
             header.set_model_name(self.app_service.get_model())

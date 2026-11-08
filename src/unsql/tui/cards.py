@@ -230,3 +230,192 @@ class OutcomeCard(Widget):
                 Text(f"Tip: {self.recovery_tip}"),
                 classes="outcome-recovery-tip",
             )
+
+
+class PlanCard(Widget):
+    """Widget displaying structured execution plan with action fingerprints and risk levels."""
+
+    DEFAULT_CSS: ClassVar[str] = """
+    PlanCard {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        padding: 1 2;
+        background: #121215;
+        border: solid #27272a;
+        border-left: thick #3b82f6;
+    }
+
+    .plan-header {
+        height: auto;
+        width: 100%;
+        margin-bottom: 1;
+        layout: horizontal;
+        align-vertical: middle;
+    }
+
+    .plan-title {
+        width: auto;
+        min-width: 25;
+        text-style: bold;
+        color: #ffffff;
+    }
+
+    .plan-badge {
+        background: #172554;
+        color: #60a5fa;
+        border: solid #3b82f6;
+        padding: 0 1;
+        text-style: bold;
+        height: 1;
+        margin-left: 2;
+    }
+
+    .plan-fingerprint {
+        width: 1fr;
+        text-align: right;
+        color: #71717a;
+    }
+
+    .plan-step-box {
+        margin: 1 0;
+        padding: 0 1;
+        background: #09090b;
+        border: solid #27272a;
+    }
+
+    .plan-step-line {
+        color: #f4f4f5;
+    }
+
+    .plan-step-sql {
+        color: #93c5fd;
+        margin-left: 2;
+    }
+
+    .plan-undo-line {
+        color: #a1a1aa;
+        margin-top: 1;
+        text-style: italic;
+    }
+    """
+
+    def __init__(
+        self,
+        plan_id: str,
+        fingerprint: str,
+        steps: list[dict[str, Any]],
+        undo_available: bool = True,
+        id: str | None = None,
+    ) -> None:
+        super().__init__(id=id)
+        self.plan_id = plan_id
+        self.fingerprint = fingerprint
+        self.steps = steps
+        self.undo_available = undo_available
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="plan-header"):
+            yield Label(f"Plan: {self.plan_id}", classes="plan-title")
+            yield Static(Text("[PLAN]"), classes="plan-badge")
+            yield Static(Text(f"SHA-256: {self.fingerprint[:12]}..."), classes="plan-fingerprint")
+
+        for idx, step in enumerate(self.steps, start=1):
+            with Container(classes="plan-step-box"):
+                desc = step.get("description", "Execute SQL")
+                risk = step.get("risk_class", "mutation")
+                yield Static(
+                    Text.from_markup(
+                        f"[bold #3b82f6]{idx}.[/bold #3b82f6] "
+                        f"[bold]{desc}[/bold] [dim]({risk})[/dim]"
+                    ),
+                    classes="plan-step-line",
+                )
+                sql = step.get("sql")
+                if sql:
+                    yield Static(Text(sql), classes="plan-step-sql")
+
+        undo_msg = (
+            "Undo: Available (atomic transaction rollback)"
+            if self.undo_available
+            else "Undo: None"
+        )
+        yield Static(Text(undo_msg), classes="plan-undo-line")
+
+
+class SourceDiffCard(Widget):
+    """Widget displaying unified syntax diff for replaced programmable objects (/source)."""
+
+    DEFAULT_CSS: ClassVar[str] = """
+    SourceDiffCard {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        padding: 1 2;
+        background: #121215;
+        border: solid #27272a;
+        border-left: thick #a855f7;
+    }
+
+    .diff-header {
+        height: auto;
+        width: 100%;
+        margin-bottom: 1;
+        layout: horizontal;
+        align-vertical: middle;
+    }
+
+    .diff-title {
+        width: auto;
+        min-width: 25;
+        text-style: bold;
+        color: #ffffff;
+    }
+
+    .diff-badge {
+        background: #2e1065;
+        color: #c084fc;
+        border: solid #a855f7;
+        padding: 0 1;
+        text-style: bold;
+        height: 1;
+        margin-left: 2;
+    }
+
+    .diff-content-box {
+        margin: 1 0;
+        padding: 0 1;
+        background: #09090b;
+        border: solid #27272a;
+        height: auto;
+        max-height: 12;
+        overflow-y: auto;
+    }
+    """
+
+    def __init__(
+        self,
+        object_name: str,
+        diff_text: str,
+        id: str | None = None,
+    ) -> None:
+        super().__init__(id=id)
+        self.object_name = object_name
+        self.diff_text = diff_text
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="diff-header"):
+            yield Label(f"Source Diff: {self.object_name}", classes="diff-title")
+            yield Static(Text("[DIFF]"), classes="diff-badge")
+
+        with Container(classes="diff-content-box"):
+            for line in self.diff_text.splitlines():
+                if line.startswith("+"):
+                    yield Static(Text(line, style="#10b981"))
+                elif line.startswith("-"):
+                    yield Static(Text(line, style="#ef4444"))
+                elif line.startswith("@"):
+                    yield Static(Text(line, style="#60a5fa"))
+                else:
+                    yield Static(Text(line, style="#a1a1aa"))
+
