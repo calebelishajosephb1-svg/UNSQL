@@ -43,7 +43,7 @@ PACKAGE_RANKS: dict[str, int] = {
     "ingest": 6,
     "export": 6,
     "extensions": 6,
-    "tui": 7,
+    "uiserver": 7,
     "mcp": 7,
     "testing": 8,
 }
@@ -168,9 +168,9 @@ def test_negative_control_domain_cannot_import_runtime() -> None:
 
 
 @pytest.mark.invariant("INV-02", "negative")
-def test_negative_control_tui_cannot_import_concrete_adapter() -> None:
-    """Negative control: tui (rank 7) attempting to import concrete adapter directly must fail."""
-    error = validate_import("unsql/tui/app.py", "unsql.engines.sqlite")
+def test_negative_control_uiserver_cannot_import_concrete_adapter() -> None:
+    """Negative control: uiserver (rank 7) cannot import concrete adapter directly."""
+    error = validate_import("unsql/uiserver/server.py", "unsql.engines.sqlite")
     assert error is not None
     assert "only importable by unsql.engines and unsql.runtime.gateway" in error
 

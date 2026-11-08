@@ -145,7 +145,7 @@ src/unsql/
   workflow/     plan files, undo journal, turn reports, sessions, managed policy loading
   ingest/       deterministic file inspection, schema proposal, import
   export/       safe result export and path policy
-  tui/          thin event-driven terminal client
+  uiserver/     thin adapter that serves the terminal client over a local stdio protocol (Phase 10)
   mcp/          server/client transports over the same application service
   extensions/   hooks, skills, agents, and plugin boundaries
 
@@ -156,6 +156,9 @@ tests/
   adversarial/
   benchmark/
   docker/               disposable real-engine containers, tests only (see Live engines)
+
+clients/
+  tui/          the Go terminal client (Bubble Tea): draws runtime events and forwards user choices; no credentials, no database driver, no business logic (Phase 10)
 
 scripts/
   notify.py             desktop notification at each phase end (D-52, D-149)
@@ -189,7 +192,7 @@ A package may import only from a lower rank, never from its own rank or a higher
 | 4 | `planning` |
 | 5 | `runtime` |
 | 6 | `workflow`, `ingest`, `export`, `extensions` |
-| 7 | `tui`, `mcp` |
+| 7 | `uiserver`, `mcp` |
 | 8 | `testing` |
 
 Two extra rules: concrete adapter classes are importable only from `unsql.engines` and `unsql.runtime.gateway` (D-70), and `entitlements` is never imported from `runtime`, `policy`, `sql`, or `engines`. The agent may adjust the table with an Agent-decided entry only if every import still points inward.
@@ -235,6 +238,23 @@ uv run pytest
 ```
 
 If `uv` is unavailable, `python -m venv .venv`, activation, and `python -m pip install -e ".[dev]"` give an equivalent environment. Equivalent commands may be used on Linux and macOS. The supported Python versions and dependency groups are defined in `pyproject.toml` and `docs/DECISIONS.md`, and must be verified in CI.
+
+### Go toolchain (needed from Phase 10)
+
+The terminal UI is a Go program in `clients/tui/`. The owner installs Go once (it is free): `winget install -e --id GoLang.Go`, then opens a new terminal and checks `go version`. An implementer never installs a system toolchain. Without Go, the Go criteria stay **Evidence pending** and the Python-side packets still run.
+
+```powershell
+cd clients\tui
+go vet ./...
+go test ./...
+go build -trimpath -o ..\..\dist\unsql-tui.exe .
+```
+
+Run the client with `dist\unsql-tui.exe`; it starts the Python core itself (`unsql ui-server`). Windows binaries are unsigned because code-signing certificates cost money (D-167), so Windows may show a SmartScreen warning. Build from source or check the published SHA-256 checksum instead.
+
+### Agent skills for the terminal client (owner-installed, optional)
+
+The owner may place reviewed third-party skills for the Charm stack (Bubble Tea, Bubbles, Lip Gloss, and TUI testing) in `.agent/skills/<name>/SKILL.md`. They are reference text only: they never override this README, `PROMPT.md` or `docs/DECISIONS.md`, and an implementer never installs, updates or fetches a skill. Packet 10.2 pins the Charm major version, and a skill written for a different major version is used for concepts only. The folder is committed so it survives a reset, and its files are Class B in the hygiene rules.
 
 ### Live engines (needed from Phase 7)
 
