@@ -24,6 +24,7 @@ from textual.widgets import Input, Label, Static
 
 from unsql.policy.broker import ApprovalResponse
 from unsql.tui.bridge import SessionBridge
+from unsql.tui.connection_modal import ConnectionInfoModal, ModelPickerModal
 from unsql.tui.messages import (
     ApprovalRequestedMessage,
     CommandCompletedMessage,
@@ -66,15 +67,22 @@ class HeaderBar(Widget):
         yield Label("UNSQL ⚡", id="header-title")
         with Horizontal(id="header-badges"):
             yield Static(
-                f"[{self.engine_name}: {self.db_name}]",
+                Text(f"[{self.engine_name}: {self.db_name}]"),
                 classes="pill pill-engine",
                 id="pill-engine",
             )
             env_class = "pill-env-prod" if self.env_tag == "production" else "pill-env-dev"
-            yield Static(f"[{self.env_tag}]", classes=f"pill {env_class}", id="pill-env")
-            yield Static(f"[{self.model_name}]", classes="pill pill-model", id="pill-model")
+            yield Static(Text(f"[{self.env_tag}]"), classes=f"pill {env_class}", id="pill-env")
+            yield Static(Text(f"[{self.model_name}]"), classes="pill pill-model", id="pill-model")
         now_str = datetime.datetime.now(datetime.UTC).strftime("%H:%M UTC")
         yield Label(now_str, id="header-clock")
+
+    def set_model_name(self, model_name: str) -> None:
+        """Update live model badge."""
+        self.model_name = model_name
+        display_name = model_name.rsplit("/", maxsplit=1)[-1]
+        pill = self.query_one("#pill-model", Static)
+        pill.update(Text(f"[{display_name}]"))
 
 
 class TranscriptPane(VerticalScroll):
@@ -204,6 +212,7 @@ class UnsqlApp(App[None]):
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("tab", "toggle_mode", "Toggle Plan/Build", priority=True),
+        Binding("ctrl+m", "pick_model", "Model Picker"),
         Binding("ctrl+c", "cancel_active", "Cancel"),
         Binding("ctrl+l", "clear_transcript", "Clear"),
         Binding("q", "quit", "Quit"),
@@ -226,7 +235,8 @@ class UnsqlApp(App[None]):
                 db_name = getattr(ctx, "database", getattr(ctx, "file_path", "local.db"))
                 db_name = Path(str(db_name)).name
 
-        yield HeaderBar(engine_name=engine_name, db_name=db_name)
+        model_name = self.app_service.get_model().split("/")[-1]
+        yield HeaderBar(engine_name=engine_name, db_name=db_name, model_name=model_name)
         yield TranscriptPane()
         yield TwoAxisStatusLine()
         yield InputBar()
@@ -273,6 +283,29 @@ class UnsqlApp(App[None]):
         for child in list(transcript.children):
             child.remove()
 
+    def action_pick_model(self) -> None:
+        """Open the searchable model picker modal."""
+
+        def _on_model_selected(selected_model: str | None) -> None:
+            if selected_model:
+                self.app_service.set_model(selected_model)
+                header = self.query_one(HeaderBar)
+                header.set_model_name(selected_model)
+                transcript = self.query_one(TranscriptPane)
+                transcript.add_assistant_card(
+                    f"Switched model to {selected_model} (connection, schema, and state preserved)."
+                )
+                self.notify(f"Model switched to {selected_model}")
+
+        modal = ModelPickerModal(current_model=self.app_service.get_model())
+        self.push_screen(modal, callback=_on_model_selected)
+
+    def action_show_connection(self) -> None:
+        """Open the connection details drawer/modal."""
+        conn_info = self.app_service.get_connection_info()
+        modal = ConnectionInfoModal(conn_info)
+        self.push_screen(modal)
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Handle prompt or command submission from the input box."""
         raw_val = event.value.strip()
@@ -282,6 +315,13 @@ class UnsqlApp(App[None]):
         event.input.value = ""
         transcript = self.query_one(TranscriptPane)
         transcript.add_user_card(raw_val)
+
+        if raw_val.lower() == "/model":
+            self.action_pick_model()
+            return
+        if raw_val.lower() in ("/connection", "/conn"):
+            self.action_show_connection()
+            return
 
         if raw_val.startswith(("/", ".")):
             self.bridge.submit_command(raw_val)
@@ -296,6 +336,9 @@ class UnsqlApp(App[None]):
         """Render command output in the transcript."""
         transcript = self.query_one(TranscriptPane)
         transcript.add_assistant_card(message.result.output)
+        if message.result.command_name == "/model":
+            header = self.query_one(HeaderBar)
+            header.set_model_name(self.app_service.get_model())
         self.refresh_status_line()
 
     def on_statement_executed_message(self, message: StatementExecutedMessage) -> None:

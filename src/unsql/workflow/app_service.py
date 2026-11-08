@@ -70,6 +70,42 @@ class AppService:
         self.user_data_dir = (
             Path(user_data_dir) if user_data_dir is not None else get_default_user_data_dir()
         )
+        provider = getattr(self.orchestrator, "default_provider", None)
+        self.model_name: str = getattr(provider, "model_name", "nvidia/nemotron-3-ultra-550b-a55b")
+
+    def get_model(self) -> str:
+        """Return the active AI model name."""
+        return self.model_name
+
+    def set_model(self, model_name: str) -> None:
+        """Switch active AI model while preserving connection, schema, history, policy and plans."""
+        self.model_name = model_name
+        provider = getattr(self.orchestrator, "default_provider", None)
+        if provider is not None and hasattr(provider, "model_name"):
+            provider.model_name = model_name
+
+    def get_connection_info(self) -> dict[str, Any]:
+        """Return safe, credential-free connection details for UI presentation."""
+        adapter = self.gateway.adapter
+        ctx = getattr(adapter, "context", None)
+        engine_name = getattr(adapter, "engine_name", type(adapter).__name__)
+        db_path = getattr(ctx, "database", getattr(ctx, "file_path", "database"))
+        db_str = Path(str(db_path)).name if db_path else "unknown"
+        conn_id = getattr(self.gateway, "connection_id", "con_default")
+
+        try:
+            snapshot = adapter.introspect()
+            tables = sorted(t.name for t in snapshot.tables)
+        except Exception:
+            tables = []
+
+        return {
+            "engine": engine_name,
+            "database": db_str,
+            "connection_id": conn_id,
+            "read_only": bool(getattr(ctx, "read_only", False)),
+            "tables": tables,
+        }
 
     def get_status(self) -> TwoAxisStatus:
         """Compute live two-axis status line facts (D-115)."""
@@ -102,6 +138,9 @@ class AppService:
             "/sessions": self._handle_sessions_command,
             "/session": self._handle_sessions_command,
             "/init": self._handle_init_command,
+            "/model": self._handle_model_command,
+            "/conn": self._handle_conn_command,
+            "/connection": self._handle_conn_command,
         }
         if cmd in handlers:
             return handlers[cmd](args)
@@ -372,6 +411,37 @@ class AppService:
                 output=f"Failed to initialize UNSQL.md: {exc}",
                 command_name="/init",
             )
+
+    def _handle_model_command(self, args: list[str]) -> CommandResult:
+        if not args:
+            return CommandResult(
+                success=True,
+                output=f"Active model: {self.get_model()}",
+                command_name="/model",
+            )
+        new_model = args[0]
+        self.set_model(new_model)
+        return CommandResult(
+            success=True,
+            output=f"Switched model to {new_model} (connection and state preserved)",
+            command_name="/model",
+        )
+
+    def _handle_conn_command(self, args: list[str]) -> CommandResult:
+        info = self.get_connection_info()
+        tbls = ", ".join(info["tables"]) if info["tables"] else "(none)"
+        lines = [
+            f"Engine:      {info['engine']}",
+            f"Database:    {info['database']}",
+            f"Connection:  {info['connection_id']}",
+            f"Read-Only:   {'Yes' if info['read_only'] else 'No'}",
+            f"Tables ({len(info['tables'])}): {tbls}",
+        ]
+        return CommandResult(
+            success=True,
+            output="\n".join(lines),
+            command_name="/connection",
+        )
 
     def list_sessions(
         self,

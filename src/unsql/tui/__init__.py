@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from unsql.tui.bridge import SessionBridge, TuiApprovalBroker
+from unsql.tui.connection_modal import ConnectionInfoModal, ModelPickerModal
 from unsql.tui.messages import (
     ApprovalRequestedMessage,
     CommandCompletedMessage,
@@ -22,6 +23,8 @@ __all__ = [
     "ApprovalRequestedMessage",
     "CommandCompletedMessage",
     "ConfirmationModal",
+    "ConnectionInfoModal",
+    "ModelPickerModal",
     "SessionBridge",
     "SpikeApp",
     "StatementExecutedMessage",
