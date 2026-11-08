@@ -103,10 +103,12 @@ type Model struct {
 	OutcomeMessage string
 
 	// Transcript and structured cards
-	Cards           []Card
-	SelectedCard    int
-	ActivePlan      []PlanStep
-	PendingApproval *ApprovalState
+	Cards                []Card
+	SelectedCard         int
+	ActivePlan           []PlanStep
+	PendingApproval      *ApprovalState
+	ActiveModelPicker    *ModelPickerState
+	ActiveConnectionForm *ConnectionFormState
 
 	// Text input component
 	Input textinput.Model
@@ -224,6 +226,59 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyPressMsg:
+		// If in model picker modal, route to picker
+		if m.ActiveModelPicker != nil {
+			if msg.String() == "ctrl+c" {
+				m.Done = true
+				return m, tea.Quit
+			}
+			selectedModel, closed, cmd := m.ActiveModelPicker.Update(msg)
+			if selectedModel != "" {
+				m.ActiveModel = selectedModel
+				m.Cards = append(m.Cards, Card{
+					ID:      generateID("crd"),
+					Type:    CardEvent,
+					Header:  "[MODEL SWITCHED]",
+					Summary: fmt.Sprintf("Active model switched to %s (connection and session state preserved)", selectedModel),
+				})
+				m.SelectedCard = len(m.Cards) - 1
+				m.ActiveModelPicker = nil
+				return m, sendSwitchModelCmd(m.Sess, selectedModel)
+			}
+			if closed {
+				m.ActiveModelPicker = nil
+				return m, nil
+			}
+			return m, cmd
+		}
+
+		// If in connection setup form, route to connection form
+		if m.ActiveConnectionForm != nil {
+			if msg.String() == "ctrl+c" {
+				m.Done = true
+				return m, tea.Quit
+			}
+			cfg, closed, cmd := m.ActiveConnectionForm.Update(msg)
+			if cfg != nil {
+				m.EngineName = cfg.Engine
+				m.DatabaseName = cfg.Database
+				m.Cards = append(m.Cards, Card{
+					ID:      generateID("crd"),
+					Type:    CardEvent,
+					Header:  "[CONNECTION SWITCHED]",
+					Summary: fmt.Sprintf("Connecting to %s (%s)", cfg.Database, cfg.Engine),
+				})
+				m.SelectedCard = len(m.Cards) - 1
+				m.ActiveConnectionForm = nil
+				return m, sendSwitchConnectionCmd(m.Sess, cfg.ConnectionID)
+			}
+			if closed {
+				m.ActiveConnectionForm = nil
+				return m, nil
+			}
+			return m, cmd
+		}
+
 		// If in approval dialog, route keystrokes directly to approval handler (except ctrl+c)
 		if m.State == StateAwaitingApproval && m.PendingApproval != nil {
 			if msg.String() == "ctrl+c" {
@@ -260,6 +315,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		keyStr := msg.String()
 		switch keyStr {
+		case "ctrl+m":
+			m.ActiveModelPicker = NewModelPickerState(nil)
+			return m, nil
+
+		case "ctrl+o":
+			m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
+			return m, nil
+
 		case "ctrl+c":
 			if m.CtrlCPressedOnce {
 				m.Done = true
@@ -278,6 +341,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			inputVal := strings.TrimSpace(m.Input.Value())
 			if inputVal != "" && !m.InFlightTurn && m.State != StateDisconnected {
 				m.Input.Reset()
+
+				// Local UI commands
+				if inputVal == "/model" || inputVal == ".model" {
+					m.ActiveModelPicker = NewModelPickerState(nil)
+					return m, nil
+				}
+				if inputVal == "/connect" || inputVal == ".connect" {
+					m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
+					return m, nil
+				}
+
 				m.InFlightTurn = true
 				m.ActiveTurnID = generateID("turn")
 				m.OutcomeMessage = ""

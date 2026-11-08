@@ -147,6 +147,17 @@ func (m Model) View() tea.View {
 		b.WriteString("\n")
 	}
 
+	// 4c. Active Model Picker or Connection Form (Packet 10.9)
+	if m.ActiveModelPicker != nil {
+		b.WriteString("\n")
+		b.WriteString(m.ActiveModelPicker.Render(width))
+		b.WriteString("\n")
+	} else if m.ActiveConnectionForm != nil {
+		b.WriteString("\n")
+		b.WriteString(m.ActiveConnectionForm.Render(width))
+		b.WriteString("\n")
+	}
+
 	// 5. Outcome message / "anything else?" prompt ending (Packet 10.13(b))
 	if m.OutcomeMessage != "" {
 		b.WriteString("\n")
