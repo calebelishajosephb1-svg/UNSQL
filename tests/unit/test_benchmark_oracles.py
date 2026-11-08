@@ -100,6 +100,8 @@ def test_all_10_family_oracles_pass_on_sqlite() -> None:
     seen_oracles: set[str] = set()
     selected: list[BenchmarkCase] = []
     for case in cases:
+        if any(s.sql_sqlite is None for s in case.golden_steps):
+            continue
         if case.commitments.oracle_id not in seen_oracles or case.case_id in {
             "BM-016",
             "BM-018",

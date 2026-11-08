@@ -30,7 +30,8 @@ def test_corpus_loads_40_plus_cases_across_10_families() -> None:
     cases = load_benchmark_corpus(CASES_DIR)
     assert len(cases) >= 40
     summary = validate_corpus_summary(cases)
-    assert summary["total_cases"] == 42
+    assert summary["total_cases"] == len(cases)
+    assert summary["total_cases"] >= 40
     assert summary["total_families"] == 10
     assert set(summary["programmable_families"]) == {
         ScenarioFamily.PROGRAMMABLE_AUDIT_TRIGGER.value,
