@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"unsql/tui/protocol"
 	"unsql/tui/session"
@@ -31,6 +32,41 @@ const (
 	OutcomeUnknown   = "UNKNOWN"
 )
 
+// CardType classifies visual transcript cards.
+type CardType int
+
+const (
+	CardEvent CardType = iota
+	CardPlan
+	CardTable
+	CardDiff
+	CardUserInput
+	CardAIResponse
+)
+
+// Card represents a structured, optionally expandable card in the transcript.
+type Card struct {
+	ID          string
+	Type        CardType
+	Header      string
+	Summary     string
+	Details     string
+	Expanded    bool
+	IsClarify   bool
+	Columns     []string
+	Rows        [][]string
+	TotalRows   int
+	Additions   []string
+	Deletions   []string
+}
+
+// PlanStep represents a single step within a multi-step execution plan.
+type PlanStep struct {
+	Index       int    `json:"index"`
+	Description string `json:"description"`
+	Status      string `json:"status"` // "PENDING", "RUNNING", "DONE", "FAILED"
+}
+
 // CoreFrameMsg wraps an incoming frame from the core stdio session.
 type CoreFrameMsg struct {
 	Frame protocol.CoreFrame
@@ -51,8 +87,9 @@ type Model struct {
 	SessionID     string
 	ConnectionID  string
 	DatabaseName  string
-	Mode          string
-	AccessLevel   string
+	EngineName    string
+	Mode          string // Two-axis: Workflow axis ("plan" vs "build")
+	AccessLevel   string // Two-axis: Safety axis ("read-only (policy)" vs "unrestricted")
 	ActiveModel   string
 
 	// Turn and in-flight tracking
@@ -65,8 +102,13 @@ type Model struct {
 	LastOutcome    string
 	OutcomeMessage string
 
-	// Event and transcript log
-	Events []string
+	// Transcript and structured cards
+	Cards         []Card
+	SelectedCard  int
+	ActivePlan    []PlanStep
+
+	// Text input component
+	Input textinput.Model
 
 	// Viewport dimensions
 	Width  int
@@ -78,13 +120,22 @@ type Model struct {
 
 // New creates an initialized Model bound to a session bridge.
 func New(sess session.Session) Model {
+	ti := textinput.New()
+	ti.Placeholder = "Enter SQL query, natural prompt, or /command..."
+	ti.Focus()
+	ti.CharLimit = 2000
+	ti.SetWidth(70)
+
 	return Model{
 		Sess:         sess,
 		State:        StateConnecting,
 		DatabaseName: "(none)",
+		EngineName:   "sqlite",
 		Mode:         "plan",
-		AccessLevel:  "read_only",
+		AccessLevel:  "read-only (policy)",
 		ActiveModel:  "(default)",
+		Input:        ti,
+		SelectedCard: -1,
 		Width:        80,
 		Height:       24,
 	}
@@ -93,6 +144,7 @@ func New(sess session.Session) Model {
 // Init begins the handshake command and starts listening for core frames.
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
+		textinput.Blink,
 		sendClientHelloCmd(m.Sess),
 		waitForFrameCmd(m.Sess.Incoming()),
 	)
@@ -108,6 +160,20 @@ func sendClientHelloCmd(sess session.Session) tea.Cmd {
 			ClientVersion: "0.1.0",
 		}
 		_ = sess.Send(hello)
+		return nil
+	}
+}
+
+func sendSubmitCmd(sess session.Session, requestID string, prompt string) tea.Cmd {
+	return func() tea.Msg {
+		frame := &protocol.SubmitRequestFrame{
+			SchemaVersion: protocol.ProtocolVersion,
+			FrameID:       generateID("frm"),
+			Type:          "submit_request",
+			RequestID:     requestID,
+			Prompt:        prompt,
+		}
+		_ = sess.Send(frame)
 		return nil
 	}
 }
@@ -143,10 +209,17 @@ func generateID(prefix string) string {
 
 // Update handles state transitions purely without performing any blocking I/O.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.Width = msg.Width
 		m.Height = msg.Height
+		w := msg.Width - 10
+		if w < 20 {
+			w = 20
+		}
+		m.Input.SetWidth(w)
 		return m, nil
 
 	case tea.KeyPressMsg:
@@ -166,13 +239,67 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.OutcomeMessage = "[press ctrl+c again or q to quit]"
 			return m, nil
 
+		case "enter":
+			inputVal := strings.TrimSpace(m.Input.Value())
+			if inputVal != "" && !m.InFlightTurn && m.State != StateDisconnected {
+				m.Input.Reset()
+				m.InFlightTurn = true
+				m.ActiveTurnID = generateID("turn")
+				m.OutcomeMessage = ""
+				m.CtrlCPressedOnce = false
+				m.CancellationRequested = false
+
+				// Record user card in transcript
+				m.Cards = append(m.Cards, Card{
+					ID:      generateID("crd"),
+					Type:    CardUserInput,
+					Header:  "> " + inputVal,
+					Summary: inputVal,
+				})
+				m.SelectedCard = len(m.Cards) - 1
+
+				return m, sendSubmitCmd(m.Sess, m.ActiveTurnID, inputVal)
+			}
+
+			// If input is empty and a card is selected, toggle expansion
+			if m.SelectedCard >= 0 && m.SelectedCard < len(m.Cards) {
+				m.Cards[m.SelectedCard].Expanded = !m.Cards[m.SelectedCard].Expanded
+				return m, nil
+			}
+
+		case "up":
+			if m.Input.Value() == "" && len(m.Cards) > 0 {
+				if m.SelectedCard > 0 {
+					m.SelectedCard--
+				} else if m.SelectedCard == -1 {
+					m.SelectedCard = len(m.Cards) - 1
+				}
+				return m, nil
+			}
+
+		case "down":
+			if m.Input.Value() == "" && len(m.Cards) > 0 {
+				if m.SelectedCard < len(m.Cards)-1 {
+					m.SelectedCard++
+				}
+				return m, nil
+			}
+
 		case "q":
-			if !m.InFlightTurn {
+			if !m.InFlightTurn && m.Input.Value() == "" {
 				m.Done = true
 				return m, tea.Quit
 			}
+
+		case "esc":
+			if m.SelectedCard >= 0 {
+				m.SelectedCard = -1
+				return m, nil
+			}
+			m.Input.Reset()
+			return m, nil
+
 		default:
-			// Reset double ctrl+c trigger on other inputs
 			if m.CtrlCPressedOnce && !m.CancellationRequested {
 				m.CtrlCPressedOnce = false
 				m.OutcomeMessage = ""
@@ -190,10 +317,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.State = StateDisconnected
 		if m.InFlightTurn {
 			// CRITICAL INVARIANT (D-168): Core death during mutation/query is an unknown outcome.
-			// Never report success or retry automatically.
 			m.LastOutcome = OutcomeUnknown
 			m.OutcomeMessage = "[UNKNOWN OUTCOME] Core process terminated during execution. No retry attempted (D-168)."
-			m.Events = append(m.Events, "[UNKNOWN OUTCOME] Core process terminated during in-flight turn.")
+			m.Cards = append(m.Cards, Card{
+				ID:      generateID("crd"),
+				Type:    CardEvent,
+				Header:  "[UNKNOWN OUTCOME] Core terminated during turn",
+				Summary: "Process exited before execution finished. Outcome is unknown; no automatic retry will occur.",
+			})
 			m.InFlightTurn = false
 		} else {
 			if m.OutcomeMessage == "" {
@@ -203,7 +334,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	return m, nil
+	// Update text input component
+	var inputCmd tea.Cmd
+	m.Input, inputCmd = m.Input.Update(msg)
+	if inputCmd != nil {
+		cmds = append(cmds, inputCmd)
+	}
+
+	return m, tea.Batch(cmds...)
 }
 
 func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
@@ -241,60 +379,176 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 			}
 		}
 
+		if f.StepSummary != nil && *f.StepSummary != "" {
+			summaryText := *f.StepSummary
+			m.Cards = append(m.Cards, Card{
+				ID:      generateID("crd"),
+				Type:    CardEvent,
+				Header:  "[STATUS]",
+				Summary: summaryText,
+			})
+			// If step summary notes finished turn, add "anything else?" per Packet 10.13(b)
+			if strings.Contains(summaryText, "Turn finished") {
+				m.OutcomeMessage = "anything else?"
+				m.InFlightTurn = false
+			}
+		}
+
 	case *protocol.EventFrame:
-		formatted := formatEvent(f)
-		if formatted != "" {
-			m.Events = append(m.Events, formatted)
-		}
-		if f.EventType == "turn_completed" {
-			m.InFlightTurn = false
-			m.ActiveTurnID = ""
-			m.State = StateConnected
-			m.LastOutcome = OutcomeSuccess
-			m.CancellationRequested = false
-			m.CtrlCPressedOnce = false
-			m.OutcomeMessage = "[turn completed successfully]"
-		}
+		m.processEventFrame(f)
 
 	case *protocol.ApprovalRequestFrame:
 		m.State = StateAwaitingApproval
-		m.Events = append(m.Events, fmt.Sprintf("[APPROVAL REQUIRED] %s (risk: %s)", f.StatementSQL, f.RiskClass))
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  "[APPROVAL REQUIRED]",
+			Summary: fmt.Sprintf("SQL: %s (risk: %s)", f.StatementSQL, f.RiskClass),
+			Details: fmt.Sprintf("Targets: %v\nPlan: %s\nTyped confirmation: %v",
+				f.Targets, f.VerificationPlan, f.RequiresTypedConfirmation),
+		})
 
 	case *protocol.ClarificationRequestFrame:
-		m.Events = append(m.Events, fmt.Sprintf("[CLARIFICATION NEEDED] %s", f.QuestionText))
+		m.Cards = append(m.Cards, Card{
+			ID:        generateID("crd"),
+			Type:      CardAIResponse,
+			Header:    "[CLARIFY]",
+			Summary:   f.QuestionText,
+			IsClarify: true,
+		})
 
 	case *protocol.ErrorFrame:
-		m.Events = append(m.Events, fmt.Sprintf("[ERROR: %s] %s", f.Code, f.Message))
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  fmt.Sprintf("[ERROR: %s]", f.Code),
+			Summary: f.Message,
+		})
 	}
 }
 
-func formatEvent(ev *protocol.EventFrame) string {
-	switch ev.EventType {
-	case "turn_started":
-		turnID, _ := ev.Payload["turn_id"].(string)
-		return fmt.Sprintf("[TURN STARTED: %s]", turnID)
-	case "turn_completed":
-		turnID, _ := ev.Payload["turn_id"].(string)
-		return fmt.Sprintf("[TURN COMPLETED: %s]", turnID)
+func (m *Model) processEventFrame(f *protocol.EventFrame) {
+	switch f.EventType {
 	case "plan_generated":
-		if summary, ok := ev.Payload["summary"].(string); ok {
-			return fmt.Sprintf("[PLAN] %s", summary)
+		summary, _ := f.Payload["summary"].(string)
+		var steps []PlanStep
+		if rawSteps, ok := f.Payload["steps"].([]any); ok {
+			for i, r := range rawSteps {
+				desc := fmt.Sprintf("%v", r)
+				steps = append(steps, PlanStep{
+					Index:       i + 1,
+					Description: desc,
+					Status:      "PENDING",
+				})
+			}
 		}
-		return "[PLAN GENERATED]"
+		m.ActivePlan = steps
+		m.Cards = append(m.Cards, Card{
+			ID:       generateID("crd"),
+			Type:     CardPlan,
+			Header:   "[PLAN GENERATED]",
+			Summary:  summary,
+			Expanded: true,
+		})
+
 	case "step_started":
-		if desc, ok := ev.Payload["description"].(string); ok {
-			return fmt.Sprintf("-> %s", desc)
+		if stepIdx, ok := f.Payload["step_index"].(float64); ok {
+			idx := int(stepIdx)
+			if idx > 0 && idx <= len(m.ActivePlan) {
+				m.ActivePlan[idx-1].Status = "RUNNING"
+			}
 		}
-		return "-> Executing step..."
+		desc, _ := f.Payload["description"].(string)
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  "-> Step Started",
+			Summary: desc,
+		})
+
 	case "step_completed":
-		if summary, ok := ev.Payload["summary"].(string); ok {
-			return fmt.Sprintf("OK %s", summary)
+		if stepIdx, ok := f.Payload["step_index"].(float64); ok {
+			idx := int(stepIdx)
+			if idx > 0 && idx <= len(m.ActivePlan) {
+				m.ActivePlan[idx-1].Status = "DONE"
+			}
 		}
-		return "OK Step completed."
+		summary, _ := f.Payload["summary"].(string)
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  "OK Step Completed",
+			Summary: summary,
+		})
+
+	case "table_result", "query_result":
+		var cols []string
+		if rawCols, ok := f.Payload["columns"].([]any); ok {
+			for _, c := range rawCols {
+				cols = append(cols, fmt.Sprintf("%v", c))
+			}
+		}
+		var rows [][]string
+		if rawRows, ok := f.Payload["rows"].([]any); ok {
+			for _, r := range rawRows {
+				if rowSlice, ok := r.([]any); ok {
+					var row []string
+					for _, cell := range rowSlice {
+						row = append(row, fmt.Sprintf("%v", cell))
+					}
+					rows = append(rows, row)
+				}
+			}
+		}
+		m.Cards = append(m.Cards, Card{
+			ID:        generateID("crd"),
+			Type:      CardTable,
+			Header:    "[QUERY RESULT]",
+			Summary:   fmt.Sprintf("%d rows returned", len(rows)),
+			Columns:   cols,
+			Rows:      rows,
+			TotalRows: len(rows),
+			Expanded:  true,
+		})
+
+	case "schema_diff", "data_diff":
+		var adds, dels []string
+		if rawAdds, ok := f.Payload["additions"].([]any); ok {
+			for _, a := range rawAdds {
+				adds = append(adds, fmt.Sprintf("%v", a))
+			}
+		}
+		if rawDels, ok := f.Payload["deletions"].([]any); ok {
+			for _, d := range rawDels {
+				dels = append(dels, fmt.Sprintf("%v", d))
+			}
+		}
+		m.Cards = append(m.Cards, Card{
+			ID:        generateID("crd"),
+			Type:      CardDiff,
+			Header:    "[DIFF]",
+			Summary:   fmt.Sprintf("+%d / -%d changes", len(adds), len(dels)),
+			Additions: adds,
+			Deletions: dels,
+			Expanded:  true,
+		})
+
+	case "turn_completed":
+		m.InFlightTurn = false
+		m.ActiveTurnID = ""
+		m.State = StateConnected
+		m.LastOutcome = OutcomeSuccess
+		m.CancellationRequested = false
+		m.CtrlCPressedOnce = false
+		// Packet 10.13(b): "every completed action ends with 'anything else?' and returns to an idle prompt"
+		m.OutcomeMessage = "anything else?"
+
 	default:
-		if strings.TrimSpace(ev.EventType) == "" {
-			return ""
-		}
-		return fmt.Sprintf("[%s]", ev.EventType)
+		m.Cards = append(m.Cards, Card{
+			ID:      generateID("crd"),
+			Type:    CardEvent,
+			Header:  fmt.Sprintf("[%s]", f.EventType),
+			Summary: fmt.Sprintf("%v", f.Payload),
+		})
 	}
 }

@@ -14,16 +14,16 @@ var (
 	textStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("255"))
 
-	headerStyle = lipgloss.NewStyle().
+	boldStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("255")).
 			Bold(true)
 
-	alertStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("255")).
-			Bold(true)
+	selectedCardStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("255")).
+				Bold(true)
 )
 
-// View renders the terminal UI screen for the Bubble Tea runtime.
+// View renders the complete terminal UI screen for the Bubble Tea runtime.
 func (m Model) View() tea.View {
 	width := m.Width
 	if width <= 0 {
@@ -34,60 +34,134 @@ func (m Model) View() tea.View {
 
 	var b strings.Builder
 
-	// Top status header
+	// 1. Two-axis status line at top (D-115)
 	statusText := fmt.Sprintf("[UNSQL] DB: %s | Mode: %s | Access: %s | Model: %s",
 		m.DatabaseName, m.Mode, m.AccessLevel, m.ActiveModel)
-	b.WriteString(headerStyle.Render(statusText))
+	b.WriteString(boldStyle.Render(statusText))
 	b.WriteString("\n")
 	b.WriteString(separator)
 	b.WriteString("\n")
 
-	// State-specific banner / announcement
+	// 2. Active multi-step plan section (if plan exists)
+	if len(m.ActivePlan) > 0 {
+		b.WriteString(boldStyle.Render("PLAN PROGRESS:"))
+		b.WriteString("\n")
+		for _, step := range m.ActivePlan {
+			symbol := "[PEND]"
+			switch step.Status {
+			case "DONE":
+				symbol = "[DONE]"
+			case "RUNNING":
+				symbol = "[RUN ]"
+			case "FAILED":
+				symbol = "[FAIL]"
+			}
+			b.WriteString(textStyle.Render(fmt.Sprintf("  [%d/%d] %s %s\n",
+				step.Index, len(m.ActivePlan), symbol, step.Description)))
+		}
+		b.WriteString(separator)
+		b.WriteString("\n")
+	}
+
+	// 3. State notification banner (if connecting or disconnected)
 	switch m.State {
 	case StateConnecting:
 		b.WriteString(textStyle.Render("Connecting to core UI server...\n"))
-	case StateAwaitingApproval:
-		b.WriteString(alertStyle.Render("[STATUS: APPROVAL REQUIRED]\n"))
 	case StateInFlight:
-		b.WriteString(alertStyle.Render(fmt.Sprintf("[STATUS: RUNNING turn %s]\n", m.ActiveTurnID)))
+		b.WriteString(boldStyle.Render(fmt.Sprintf("[STATUS: RUNNING turn %s]\n", m.ActiveTurnID)))
 	case StateDisconnected:
-		b.WriteString(alertStyle.Render("[STATUS: DISCONNECTED]\n"))
-	case StateConnected:
-		if len(m.Events) == 0 {
-			b.WriteString(textStyle.Render("Session ready. Type a SQL query, prompt, or command.\n"))
-		}
+		b.WriteString(boldStyle.Render("[STATUS: DISCONNECTED]\n"))
 	}
 
-	// Outcome or notification line
-	if m.OutcomeMessage != "" {
-		b.WriteString(alertStyle.Render(m.OutcomeMessage))
-		b.WriteString("\n")
-	}
-
-	// Transcript / Events section
-	if len(m.Events) > 0 {
-		b.WriteString("\n")
-		// Render the most recent events that fit
-		startIdx := 0
-		if len(m.Events) > 12 {
-			startIdx = len(m.Events) - 12
+	// 4. Transcript Cards
+	if len(m.Cards) == 0 && m.State == StateConnected {
+		b.WriteString(textStyle.Render("Session ready. Type a SQL query, prompt, or command.\n"))
+	} else {
+		// Render visible window of cards
+		startCard := 0
+		if len(m.Cards) > 8 {
+			startCard = len(m.Cards) - 8
 		}
-		for _, ev := range m.Events[startIdx:] {
-			b.WriteString(textStyle.Render(ev))
+
+		for idx := startCard; idx < len(m.Cards); idx++ {
+			card := m.Cards[idx]
+			isSelected := (idx == m.SelectedCard)
+
+			prefix := "  "
+			if isSelected {
+				prefix = "> "
+			}
+
+			// Packet 10.13(a): "a separator line before and after every AI response, except that the trailing line is omitted when the response is a clarifying question"
+			if card.Type == CardAIResponse {
+				b.WriteString(separator)
+				b.WriteString("\n")
+			}
+
+			// Card header and summary
+			expandMarker := ""
+			if card.Type == CardTable || card.Type == CardDiff || card.Type == CardPlan {
+				if card.Expanded {
+					expandMarker = "[-] "
+				} else {
+					expandMarker = "[+] "
+				}
+			}
+
+			headerLine := fmt.Sprintf("%s%s%s %s", prefix, expandMarker, card.Header, card.Summary)
+			if isSelected {
+				b.WriteString(selectedCardStyle.Render(headerLine))
+			} else {
+				b.WriteString(textStyle.Render(headerLine))
+			}
 			b.WriteString("\n")
+
+			// Expanded details
+			if card.Expanded {
+				switch card.Type {
+				case CardTable:
+					tableStr := RenderTable(card.Columns, card.Rows, 10)
+					b.WriteString(textStyle.Render(tableStr))
+				case CardDiff:
+					diffStr := RenderDiff("target.old", "target.new", card.Additions, card.Deletions)
+					b.WriteString(textStyle.Render(diffStr))
+				default:
+					if card.Details != "" {
+						b.WriteString(textStyle.Render(fmt.Sprintf("    %s\n", card.Details)))
+					}
+				}
+			}
+
+			// Trailing separator for AI response (omitted for clarifying questions per Packet 10.13(a))
+			if card.Type == CardAIResponse && !card.IsClarify {
+				b.WriteString(separator)
+				b.WriteString("\n")
+			}
 		}
 	}
 
-	// Footer / prompt area
+	// 5. Outcome message / "anything else?" prompt ending (Packet 10.13(b))
+	if m.OutcomeMessage != "" {
+		b.WriteString("\n")
+		b.WriteString(boldStyle.Render(m.OutcomeMessage))
+		b.WriteString("\n")
+	}
+
+	// 6. Prompt and input area
 	b.WriteString("\n")
 	b.WriteString(separator)
 	b.WriteString("\n")
+
 	if m.InFlightTurn {
-		b.WriteString(textStyle.Render("> [executing...] (ctrl+c: request cancellation)\n"))
+		b.WriteString(textStyle.Render(fmt.Sprintf("> [executing %s...] (ctrl+c: cancel)\n", m.ActiveTurnID)))
 	} else if m.State == StateDisconnected {
 		b.WriteString(textStyle.Render("> (session closed — press q or ctrl+c to exit)\n"))
 	} else {
-		b.WriteString(textStyle.Render("> (ready — ctrl+c/q: exit)\n"))
+		// Active interactive input
+		b.WriteString(boldStyle.Render("> "))
+		b.WriteString(m.Input.View())
+		b.WriteString("\n")
+		b.WriteString(textStyle.Render("  (enter: submit | up/down: cards | space: expand | ctrl+c: quit)\n"))
 	}
 
 	v := tea.NewView(b.String())
