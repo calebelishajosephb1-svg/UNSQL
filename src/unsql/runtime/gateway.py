@@ -48,7 +48,7 @@ from unsql.policy.broker import (
     TrustedSessionManager,
 )
 from unsql.policy.classifier import classify_statement_risk
-from unsql.policy.evaluator import PolicyRule, evaluate_policy
+from unsql.policy.evaluator import EvaluationContext, PolicyRule, evaluate_policy
 from unsql.policy.managed import (
     ManagedPolicy,
     ManagedPolicyStatus,
@@ -282,22 +282,24 @@ class ExecutionGateway:
         elif self.managed_policy.min_mode is not None:
             active_mode = clamp_mode_to_floor(active_mode, self.managed_policy.min_mode)
 
+        eval_ctx = EvaluationContext(
+            actor=act.kind,
+            interface="mcp" if act.kind == "mcp" else "cli",
+            engine=self._adapter.context.engine,
+            connection=self.connection_id,
+            database=self._adapter.context.database_name,
+            schema=self._adapter.context.schema_name or "public",
+            environment_tag=getattr(self._adapter.context, "environment", "development"),
+        )
         all_rules = list(self.managed_policy.rules) + (self.policy_rules or [])
-        if all_rules:
-            rule_decision = evaluate_policy(
-                analyzed, custom_rules=all_rules, assessment=_risk_assessment
-            )
-            if rule_decision.effect == "deny":
-                decision = rule_decision
-            else:
-                decision = evaluate_mode_policy(
-                    analyzed,
-                    mode=active_mode,
-                    schema_fingerprint=snapshot.schema_fingerprint,
-                    assessment=_risk_assessment,
-                    trusted_session=self.trusted_session,
-                    now=current_time,
-                )
+        rule_decision = evaluate_policy(
+            analyzed,
+            custom_rules=all_rules,
+            assessment=_risk_assessment,
+            context=eval_ctx,
+        )
+        if rule_decision.effect == "deny":
+            decision = rule_decision
         else:
             decision = evaluate_mode_policy(
                 analyzed,

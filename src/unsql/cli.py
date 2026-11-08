@@ -23,6 +23,7 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import PolicyError
 from unsql.engines.sqlite import SqliteEngineAdapter
+from unsql.mcp.server import run_mcp_server
 from unsql.policy.broker import ApprovalBroker, HeadlessDenyApprovalBroker
 from unsql.policy.managed import load_managed_policy
 from unsql.runtime.gateway import ExecutionGateway
@@ -131,6 +132,30 @@ def build_cli_parser() -> argparse.ArgumentParser:
         dest="session_id",
         default=None,
         help="Optional session ID to resume or label.",
+    )
+
+    # 'mcp-server' subcommand (D-101, Packet 11.2)
+    mcp_parser = subparsers.add_parser(
+        "mcp-server",
+        help="Run Model Context Protocol stdio server for external AI agents.",
+    )
+    mcp_parser.add_argument(
+        "--db",
+        dest="database_path",
+        default=None,
+        help="Path to SQLite database file or engine DSN.",
+    )
+    mcp_parser.add_argument(
+        "--client-name",
+        dest="client_name",
+        default="default",
+        help="MCP client identifier name. Defaults to 'default'.",
+    )
+    mcp_parser.add_argument(
+        "--mode",
+        choices=["plan", "build"],
+        default="plan",
+        help="Initial workflow execution mode. Defaults to 'plan'.",
     )
 
     return parser
@@ -359,6 +384,41 @@ def _handle_ui(
     return 0
 
 
+def _handle_mcp_server(
+    parsed: argparse.Namespace,
+    _in: io.TextIOBase | TextIO,
+    _out: io.TextIOBase | TextIO,
+    _err: io.TextIOBase | TextIO,
+) -> int:
+    """Handle 'unsql mcp-server' subcommand over stdio (D-101, Packet 11.2)."""
+    adapter = _create_default_adapter(parsed.database_path)
+    try:
+        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
+        managed = load_managed_policy()
+        gateway = ExecutionGateway(
+            adapter,
+            approval_broker=broker,
+            managed_policy=managed,
+        )
+        client_name = getattr(parsed, "client_name", "default")
+        actor = Actor(kind="mcp", id=f"mcp:{client_name}")
+        orchestrator = SessionOrchestrator(gateway=gateway, actor=actor)
+        mode_manager = WorkflowModeManager(
+            initial_mode=parsed.mode,
+            managed_policy=managed,
+        )
+        app_service = AppService(
+            gateway=gateway,
+            orchestrator=orchestrator,
+            mode_manager=mode_manager,
+            actor=actor,
+        )
+        run_mcp_server(app_service, client_name=client_name)
+        return 0
+    finally:
+        adapter.disconnect()
+
+
 def run_cli(
     args: Sequence[str] | None = None,
     *,
@@ -395,6 +455,8 @@ def run_cli(
         code = _handle_ui_server(parsed, in_buf, out_buf, err_buf)
     elif parsed.subcommand == "ui":
         code = _handle_ui(parsed, out_buf, err_buf)
+    elif parsed.subcommand == "mcp-server":
+        code = _handle_mcp_server(parsed, in_buf, out_buf, err_buf)
     else:
         out_buf.write(
             f"Subcommand '{parsed.subcommand}' will be available in later workflow packets.\n"
@@ -412,13 +474,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser = build_cli_parser()
         parsed = parser.parse_args(raw_args)
         return _handle_ui_server(parsed, sys.stdin, sys.stdout, sys.stderr)
+    if raw_args and raw_args[0] == "mcp-server":
+        parser = build_cli_parser()
+        parsed = parser.parse_args(raw_args)
+        return _handle_mcp_server(parsed, sys.stdin, sys.stdout, sys.stderr)
 
-    code, out, err = run_cli(argv)
-    if out:
-        sys.stdout.write(out)
-    if err:
-        sys.stderr.write(err)
-    return code
     code, out, err = run_cli(argv)
     if out:
         sys.stdout.write(out)

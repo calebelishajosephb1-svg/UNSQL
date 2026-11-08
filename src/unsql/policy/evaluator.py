@@ -196,8 +196,11 @@ def _check_hard_invariants(
             decision_time=now_iso,
         )
 
-    # Hard Invariant: MCP actors cannot execute programmable definitions/executions (PROMPT.md §7.3)
-    if ctx.actor.lower() == "mcp" and assessment.risk_class in (
+    # Hard Invariant: MCP actors cannot execute programmable definitions/executions or privileged operations (PROMPT.md §7.3, D-117)
+    actor_kind = (ctx.actor or "").lower()
+    interface_kind = (ctx.interface or "").lower()
+    is_mcp = actor_kind == "mcp" or actor_kind.startswith("mcp:") or interface_kind == "mcp"
+    if is_mcp and assessment.risk_class in (
         "programmable_definition",
         "programmable_execution",
     ):
@@ -207,8 +210,21 @@ def _check_hard_invariants(
             winning_rule_id="hard_invariant.mcp_programmable_denied",
             competing_deny_rule_id=None,
             reason=(
-                "Programmable definitions and executions are denied for MCP actors (PROMPT.md §7.3)"
+                "Programmable definitions and executions are denied for MCP actors (PROMPT.md §7.3, D-117)"
             ),
+            required_approval_type="none",
+            action_fingerprint=analyzed.action_fingerprint,
+            target_resources=targets,
+            decision_time=now_iso,
+        )
+
+    if is_mcp and assessment.risk_class == "privileged":
+        return PolicyDecision(
+            step_id=analyzed.step_id,
+            effect="deny",
+            winning_rule_id="hard_invariant.mcp_privileged_denied",
+            competing_deny_rule_id=None,
+            reason="Privileged operations are denied for MCP actors (D-117)",
             required_approval_type="none",
             action_fingerprint=analyzed.action_fingerprint,
             target_resources=targets,

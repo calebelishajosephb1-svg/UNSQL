@@ -253,6 +253,7 @@ class AppService:
         parameters: dict[str, Any] | None = None,
         *,
         purpose: str = "",
+        actor: Actor | None = None,
     ) -> ExecutionGatewayResponse:
         """Execute a single SQL statement respecting the active workflow mode."""
         effective_mode = self.mode_manager.get_effective_policy_mode()
@@ -261,8 +262,138 @@ class AppService:
             parameters=parameters,
             purpose=purpose,
             mode=effective_mode,
-            actor=self.actor,
+            actor=actor or self.actor,
         )
+
+    def inspect_schema(self, table_name: str | None = None) -> dict[str, Any]:
+        """Introspect database schema and format structure for grounding (D-144)."""
+        adapter = self.gateway.adapter
+        snapshot = adapter.introspect()
+        tables_data: list[dict[str, Any]] = []
+        for tbl in snapshot.tables:
+            if table_name and tbl.name.lower() != table_name.lower():
+                continue
+            pk_cols: list[str] = []
+            fk_list: list[dict[str, Any]] = []
+            for c in tbl.constraints:
+                if c.type == "primary_key":
+                    pk_cols.extend(c.columns)
+                elif c.type == "foreign_key":
+                    fk_list.append(
+                        {
+                            "columns": c.columns,
+                            "target_table": c.referenced_table,
+                            "target_columns": c.referenced_columns,
+                            "on_delete": c.on_delete,
+                            "on_update": c.on_update,
+                        }
+                    )
+            cols_data = [
+                {
+                    "name": col.name,
+                    "data_type": col.data_type,
+                    "nullable": col.nullable,
+                    "is_primary_key": col.name in pk_cols,
+                    "default_value": col.default_value,
+                }
+                for col in tbl.columns
+            ]
+            tables_data.append(
+                {
+                    "name": tbl.name,
+                    "columns": cols_data,
+                    "primary_keys": pk_cols,
+                    "foreign_keys": fk_list,
+                }
+            )
+        ctx = getattr(adapter, "context", None)
+        return {
+            "engine": getattr(adapter, "engine_name", type(adapter).__name__),
+            "database": getattr(ctx, "database_name", getattr(ctx, "database", "database")),
+            "schema_fingerprint": snapshot.schema_fingerprint,
+            "tables": tables_data,
+        }
+
+    def explain_query(
+        self,
+        sql: str,
+        parameters: dict[str, Any] | None = None,
+        *,
+        actor: Actor | None = None,
+    ) -> str:
+        """Fetch query execution plan without executing mutations (D-95, INV-09)."""
+        sql_upper = sql.upper()
+        if "EXPLAIN" in sql_upper and "ANALYZE" in sql_upper:
+            raise ValueError(
+                "EXPLAIN ANALYZE is forbidden for preflight queries as it executes mutations (D-95)"
+            )
+        adapter = self.gateway.adapter
+        if hasattr(adapter, "explain"):
+            plan = adapter.explain(sql, parameters)
+            if isinstance(plan, list):
+                lines = []
+                for row in plan:
+                    if isinstance(row, dict):
+                        lines.append(" | ".join(f"{k}: {v}" for k, v in row.items()))
+                    else:
+                        lines.append(str(row))
+                return "\n".join(lines)
+            return str(plan)
+        gw_resp = self.gateway.execute(
+            f"EXPLAIN {sql}",
+            parameters=parameters,
+            actor=actor or self.actor,
+        )
+        if gw_resp.rows:
+            return "\n".join(str(r) for r in gw_resp.rows)
+        return gw_resp.summary
+
+    def plan_query(self, prompt: str) -> dict[str, Any]:
+        """Analyze statement and generate execution plan without executing writes (D-144)."""
+        grounding = self.orchestrator.grounding_manager.capture(
+            self.gateway.adapter,
+        )
+        dialect = getattr(self.gateway.adapter, "engine_name", "sqlite")
+        clean_upper = prompt.strip().upper()
+        sql_verbs = ("SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "MERGE")
+        if clean_upper.startswith(sql_verbs):
+            plan = self.orchestrator.planner.propose_plan_from_sql(
+                prompt,
+                grounding,
+                dialect=dialect,
+            )
+        elif self.orchestrator.default_provider:
+            plan = self.orchestrator.planner.propose_plan(
+                prompt,
+                grounding,
+                provider=self.orchestrator.default_provider,
+                dialect=dialect,
+            )
+        else:
+            plan = self.orchestrator.planner.propose_plan_from_sql(
+                prompt,
+                grounding,
+                dialect=dialect,
+            )
+        return {
+            "plan_id": plan.plan_id,
+            "schema_fingerprint": plan.schema_fingerprint,
+            "assumptions": plan.assumptions,
+            "steps": [
+                {
+                    "step_id": s.step_id,
+                    "purpose": s.purpose,
+                    "category": s.category,
+                    "targets": [{"name": t.name, "kind": t.kind} for t in s.targets],
+                    "preconditions": s.preconditions,
+                    "postconditions": [
+                        {"type": p.type, "parameters": p.parameters} for p in s.postconditions
+                    ],
+                    "declared_write_set": s.declared_write_set,
+                }
+                for s in plan.steps
+            ],
+        }
 
     def execute_turn(
         self,
