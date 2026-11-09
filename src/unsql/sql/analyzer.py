@@ -464,6 +464,13 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
                 return native_sql
         except Exception as exc:
             logger.debug("Failed extracting native clickhouse function name: %s", exc)
+    elif dialect == "duckdb":
+        try:
+            native_sql = func.sql(dialect="duckdb").split("(")[0].strip().lower()
+            if native_sql and not any(ch in native_sql for ch in " ,;:"):
+                return native_sql
+        except Exception as exc:
+            logger.debug("Failed extracting native duckdb function name: %s", exc)
 
     return sn
 
@@ -1038,6 +1045,57 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
                 "ClickHouse does not support transactional rollback; "
                 "statement is not preview safe (D-104, D-165)"
             )
+
+    # DuckDB safety constraints (Packet 24.5, D-165, D-167)
+    if eff_dialect.lower() == "duckdb":
+        raw_upper = raw_sql.upper()
+        # 1. Denied DuckDB commands, table functions, and administrative constructs
+        denied_duckdb_constructs = (
+            "ATTACH ",
+            "DETACH ",
+            "INSTALL ",
+            "LOAD ",
+            "COPY ",
+            "EXPORT DATABASE",
+            "IMPORT DATABASE",
+            "PRAGMA ",
+            "CHECKPOINT",
+            "READ_CSV(",
+            "READ_CSV_AUTO(",
+            "READ_PARQUET(",
+            "READ_JSON(",
+            "READ_JSON_AUTO(",
+            "READ_NDJSON(",
+            "READ_NDJSON_AUTO(",
+            "READ_TEXT(",
+            "READ_BLOB(",
+            "GLOB(",
+            "SCAN_CSV(",
+            "SCAN_PARQUET(",
+            "PARQUET_SCAN(",
+            "SNIFF_CSV(",
+            "SQLITE_SCAN(",
+            "POSTGRES_SCAN(",
+            "MYSQL_SCAN(",
+        )
+        for dc in denied_duckdb_constructs:
+            if dc in raw_upper:
+                findings.append(f"Denied DuckDB construct detected: {dc.strip().lower()} (D-165)")
+                risk_class = "unknown"
+                confidence = "opaque"
+                observability = "unobserved"
+                preview_safe = False
+
+        # 2. Denied DuckDB bare file paths in query
+        for bare in ("FROM '", 'FROM "', "JOIN '", 'JOIN "'):
+            if bare in raw_upper:
+                findings.append(
+                    f"Denied DuckDB bare file path in query: {bare.strip().lower()} (D-165)"
+                )
+                risk_class = "unknown"
+                confidence = "opaque"
+                observability = "unobserved"
+                preview_safe = False
 
     param_digest = compute_parameter_digest(parameters)
     action_fp = compute_action_fingerprint(

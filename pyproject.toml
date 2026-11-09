@@ -57,6 +57,7 @@ all = [
     "pyodbc>=5.1.0",
     "ibm_db>=3.3.0",
     "clickhouse-connect>=0.8.0",
+    "duckdb>=1.1.0",
 ]
 oracle = [
     "oracledb>=26.1.0",
@@ -69,6 +70,9 @@ db2 = [
 ]
 clickhouse = [
     "clickhouse-connect>=0.8.0",
+]
+duckdb = [
+    "duckdb>=1.1.0",
 ]
 
 [project.scripts]

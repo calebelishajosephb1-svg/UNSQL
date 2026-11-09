@@ -69,6 +69,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     is_mssql = dialect in ("mssql", "sqlserver", "tsql")
     is_db2 = dialect == "db2"
     is_clickhouse = dialect in ("clickhouse", "ch")
+    is_duckdb = dialect == "duckdb"
     if is_oracle:
         text_type = "VARCHAR2(4000)"
     elif is_mysql or is_db2:
@@ -124,6 +125,9 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
             _exec_raw(adapter, f"DROP TABLE IF EXISTS {tbl};")
     if is_mysql:
         _exec_raw(adapter, "SET FOREIGN_KEY_CHECKS = 1;")
+
+    if is_duckdb:
+        _exec_raw(adapter, "DROP SEQUENCE IF EXISTS audit_trail_seq;")
 
     if is_pg:
         for i in range(1, 6):
@@ -242,11 +246,12 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
             "discount_pct INTEGER, "
             f"notes {text_type});",
         )
+        fk_cascade = "" if is_duckdb else " ON DELETE CASCADE"
         _exec_raw(
             adapter,
             "CREATE TABLE order_items ("
             "item_id INTEGER NOT NULL PRIMARY KEY, "
-            "order_id INTEGER NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE, "
+            f"order_id INTEGER NOT NULL REFERENCES orders(order_id){fk_cascade}, "
             "product_id INTEGER NOT NULL REFERENCES products(product_id), "
             "qty INTEGER NOT NULL, "
             "line_cents INTEGER NOT NULL);",
@@ -295,6 +300,17 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
                 f"operation {text_type} NOT NULL, "
                 "record_id INTEGER NOT NULL, "
                 f"details {text_type} NOT NULL);",
+            )
+        elif is_duckdb:
+            _exec_raw(
+                adapter,
+                "CREATE SEQUENCE IF NOT EXISTS audit_trail_seq; "
+                "CREATE TABLE audit_trail ("
+                "audit_id INTEGER PRIMARY KEY DEFAULT nextval('audit_trail_seq'), "
+                "table_name TEXT NOT NULL, "
+                "operation TEXT NOT NULL, "
+                "record_id INTEGER NOT NULL, "
+                "details TEXT NOT NULL);",
             )
         else:
             _exec_raw(

@@ -118,6 +118,11 @@ def sql_type_for_engine(logical_type: LogicalColumnType, engine: str) -> str:  #
             return "Date32"
         if logical_type == LogicalColumnType.TIMESTAMP:
             return "DateTime64(3)"
+    elif eng == "duckdb":
+        if logical_type == LogicalColumnType.REAL:
+            return "DOUBLE"
+        if logical_type == LogicalColumnType.TEXT:
+            return "VARCHAR"
     return logical_type.value
 
 

@@ -98,6 +98,7 @@ class GoldenStepSpec(BaseModel):
     sql_mssql: str | None = Field(default=None)
     sql_db2: str | None = Field(default=None)
     sql_clickhouse: str | None = Field(default=None)
+    sql_duckdb: str | None = Field(default=None)
     depends_on: list[str] = Field(default_factory=list)
     read_tables: list[str] = Field(default_factory=list)
     write_tables: list[str] = Field(default_factory=list)
@@ -107,7 +108,7 @@ class GoldenStepSpec(BaseModel):
     def sql_for_engine(self, dialect: str) -> str:
         """Return the SQL statement for the target dialect.
 
-        Supported dialects: 'sqlite', 'postgres', 'oracle', 'mssql', 'db2'.
+        Supported dialects: 'sqlite', 'postgres', 'oracle', 'mssql', 'db2', 'clickhouse', 'duckdb'.
         """
         norm = dialect.lower().strip()
         if norm in ("postgres", "postgresql"):
@@ -120,6 +121,8 @@ class GoldenStepSpec(BaseModel):
             sql = self.sql_db2 or self.sql_postgres or self.sql_sqlite
         elif norm in ("clickhouse", "ch"):
             sql = self.sql_clickhouse or self.sql_postgres or self.sql_sqlite
+        elif norm in ("duckdb", "duck"):
+            sql = self.sql_duckdb or self.sql_postgres or self.sql_sqlite
         else:
             sql = self.sql_sqlite or self.sql_postgres
         if not sql:

@@ -234,3 +234,21 @@ CLICKHOUSE_CAPABILITIES = EngineCapabilities(
     server_side_cursors=False,
     supported_languages=["sql"],
 )
+
+DUCKDB_CAPABILITIES = EngineCapabilities(
+    engine_type="duckdb",
+    transactions=True,
+    savepoints=False,  # DuckDB does not support savepoints
+    ddl_transactions=True,  # DuckDB natively supports transactional DDL rollback
+    cancellation=True,  # conn.interrupt()
+    parameter_styles=["qmark", "named", "numeric"],
+    explain_supported=True,
+    explain_formats=["text"],
+    identifier_quote_char='"',
+    default_schema="main",
+    preview_rollback_safe=True,  # Transactional DDL + DML rollback is safe in transactions
+    write_observation=True,
+    read_only_transactions=True,  # Enforced natively via read_only file open
+    server_side_cursors=False,
+    supported_languages=["sql"],
+)
