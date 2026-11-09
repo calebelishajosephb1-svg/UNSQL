@@ -151,17 +151,19 @@ class CentralAuditRequestHandler(BaseHTTPRequestHandler):
         return ctx.tenant_id if ctx else None
 
     def do_POST(self) -> None:
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else ""
+
         tenant_id = self._authenticate()
         if not tenant_id:
             self.send_response(401)
+            self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"error": "Unauthorized"}\n')
             return
 
         parsed_url = urlparse(self.path)
         if parsed_url.path == "/api/v1/audit/ingest":
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length).decode("utf-8")
             try:
                 data = json.loads(body)
                 session_id = data["session_id"]

@@ -39,8 +39,12 @@ class MCPDeploymentRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self) -> None:
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else ""
+
         if not self.config.enabled:
             self.send_response(403)
+            self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"error": "Self-hosted MCP deployment is disabled by default"}\n')
             return
@@ -49,14 +53,13 @@ class MCPDeploymentRequestHandler(BaseHTTPRequestHandler):
         expected = f"Bearer {self.config.auth_token}"
         if not self.config.auth_token or auth_header != expected:
             self.send_response(401)
+            self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"error": "Unauthorized"}\n')
             return
 
         parsed_url = urlparse(self.path)
         if parsed_url.path == "/mcp/v1/rpc":
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length).decode("utf-8")
             try:
                 rpc_req = json.loads(body)
                 rpc_resp = {
@@ -73,6 +76,7 @@ class MCPDeploymentRequestHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps(rpc_resp).encode("utf-8") + b"\n")
             except Exception as exc:
                 self.send_response(400)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(exc)}).encode("utf-8") + b"\n")
             return
