@@ -27,7 +27,6 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import PolicyError
 from unsql.engines.sqlite import SqliteEngineAdapter
-from unsql.mcp.server import run_mcp_server
 from unsql.policy.broker import ApprovalBroker, HeadlessDenyApprovalBroker
 from unsql.policy.managed import load_managed_policy
 from unsql.runtime.gateway import ExecutionGateway
@@ -424,6 +423,14 @@ def _handle_mcp_server(
     _err: io.TextIOBase | TextIO,
 ) -> int:
     """Handle 'unsql mcp-server' subcommand over stdio (D-101, Packet 11.2)."""
+    try:
+        from unsql.mcp.server import run_mcp_server  # noqa: PLC0415
+    except ImportError:
+        _err.write(
+            "MCP server extra is not installed. Install with: pip install 'unsql[mcp]'\n"
+        )
+        return 1
+
     adapter = _create_default_adapter(parsed.database_path)
     try:
         broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())

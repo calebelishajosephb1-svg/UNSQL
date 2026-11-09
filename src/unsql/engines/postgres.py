@@ -21,9 +21,14 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-import psycopg
-from psycopg import errors
-from psycopg.rows import dict_row
+try:
+    import psycopg
+    from psycopg import errors
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None  # type: ignore[assignment]
+    errors = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
 
 from unsql.domain.contracts import (
     ConnectionCapabilities,
@@ -337,6 +342,15 @@ class PostgresEngineAdapter(EngineAdapter):
 
     def connect(self) -> None:
         """Establish native PostgreSQL connection and execute bootstrap statements (D-77, D-130)."""
+        if psycopg is None:
+            raise EngineError(
+                message=(
+                    "PostgreSQL driver 'psycopg' is not installed. "
+                    "Install with: pip install 'unsql[postgres]'"
+                ),
+                error_code=ErrorCode.ENGINE_CONNECT_FAILED,
+            )
+
         if self._conn is not None and not self._conn.closed:
             return
 

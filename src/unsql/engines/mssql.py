@@ -24,7 +24,10 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import parse_qs, unquote, urlparse
 
-import pyodbc
+try:
+    import pyodbc
+except ImportError:
+    pyodbc = None  # type: ignore[assignment]
 
 from unsql.domain.contracts import (
     ConnectionContext,
@@ -285,6 +288,15 @@ class MSSQLEngineAdapter(EngineAdapter):
 
     def connect(self) -> None:
         """Establish connection to SQL Server via ODBC Driver 18."""
+        if pyodbc is None:
+            raise EngineError(
+                message=(
+                    "SQL Server driver 'pyodbc' is not installed. "
+                    "Install with: pip install 'unsql[mssql]'"
+                ),
+                error_code=ErrorCode.ENGINE_CONNECT_FAILED,
+            )
+
         user = self.config.user
         env_allow = os.environ.get("UNSQL_TEST_ALLOW_SA", "").strip().lower() in (
             "1",

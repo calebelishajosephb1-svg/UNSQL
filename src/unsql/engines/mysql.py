@@ -20,9 +20,13 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import unquote, urlparse
 
-import pymysql
-import pymysql.cursors
-from pymysql import err as mysql_errors
+try:
+    import pymysql
+    import pymysql.cursors
+    from pymysql import err as mysql_errors
+except ImportError:
+    pymysql = None  # type: ignore[assignment]
+    mysql_errors = None  # type: ignore[assignment]
 
 try:
     import keyring
@@ -282,6 +286,15 @@ class MySQLEngineAdapter(EngineAdapter):
 
     def connect(self) -> None:
         """Establish connection to MySQL / MariaDB server."""
+        if pymysql is None:
+            raise EngineError(
+                message=(
+                    "MySQL driver 'PyMySQL' is not installed. "
+                    "Install with: pip install 'unsql[mysql]'"
+                ),
+                error_code=ErrorCode.ENGINE_CONNECT_FAILED,
+            )
+
         # Enforce refusal of privileged 'root' role (D-165)
         user = self.config.user
         env_allow = os.environ.get("UNSQL_TEST_ALLOW_ROOT", "").strip().lower() in (
