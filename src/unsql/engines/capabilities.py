@@ -37,6 +37,9 @@ class EngineCapabilities(BaseModel):
     server_side_cursors: bool
     supported_languages: list[str] = Field(min_length=1)
     engine_version: str | None = None
+    is_managed_service: bool = False
+    session_state_persistent: bool = True
+    superuser_permitted: bool = True
 
     def supports(self, capability: str) -> bool:
         """Check whether a specific named capability is supported."""
@@ -100,6 +103,28 @@ POSTGRES_CAPABILITIES = EngineCapabilities(
     read_only_transactions=True,  # BEGIN READ ONLY
     server_side_cursors=True,
     supported_languages=["sql", "plpgsql"],
+)
+
+MANAGED_POSTGRES_CAPABILITIES = EngineCapabilities(
+    engine_type="postgres",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=True,  # Transactional DDL preserved on managed PostgreSQL
+    cancellation=True,  # Safe driver cancellation
+    parameter_styles=["numeric"],
+    explain_supported=True,
+    explain_formats=["text", "json", "yaml"],
+    identifier_quote_char='"',
+    default_schema="public",
+    preview_rollback_safe=True,
+    write_observation=True,
+    read_only_transactions=True,
+    # Server-side cursors disabled for transaction poolers / idle suspension
+    server_side_cursors=False,
+    supported_languages=["sql", "plpgsql"],
+    is_managed_service=True,
+    session_state_persistent=False,  # Session settings fallback to per-transaction SET LOCAL
+    superuser_permitted=False,  # Superuser strictly refused on managed services (D-165)
 )
 
 MYSQL_CAPABILITIES = EngineCapabilities(

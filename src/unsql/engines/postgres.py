@@ -14,8 +14,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import os
 import re
 import time
+import urllib.parse
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import psycopg
@@ -23,6 +26,7 @@ from psycopg import errors
 from psycopg.rows import dict_row
 
 from unsql.domain.contracts import (
+    ConnectionCapabilities,
     ConnectionContext,
     ExecutionResult,
     MaterializedViewMetadata,
@@ -38,14 +42,20 @@ from unsql.domain.contracts import (
     VerificationResult,
     ViewMetadata,
 )
-from unsql.domain.errors import EngineError, ErrorCode
+from unsql.domain.errors import ConfigurationError, EngineError, ErrorCode, PolicyError
+from unsql.domain.ids import ConnectionID
 from unsql.domain.tickets import ExecutionTicket
 from unsql.engines.base import EngineAdapter, EngineHealth
-from unsql.engines.capabilities import POSTGRES_CAPABILITIES
+from unsql.engines.capabilities import MANAGED_POSTGRES_CAPABILITIES, POSTGRES_CAPABILITIES
 from unsql.engines.execution import ExecutionLimits
 from unsql.engines.introspection import compute_sha256
 
 logger = logging.getLogger(__name__)
+
+try:
+    import keyring
+except ImportError:
+    keyring = None  # type: ignore[assignment]
 
 POSTGRES_BOOTSTRAP_STATEMENTS: tuple[str, ...] = (
     "SET search_path = public;",
@@ -63,6 +73,240 @@ POSTGRES_BOOTSTRAP_READONLY_STATEMENTS: tuple[str, ...] = (
 _NAMED_PARAM_PATTERN = re.compile(r":([a-zA-Z0-9_]+)")
 
 
+@dataclass(frozen=True)
+class PostgresFlavourInfo:
+    """Detected flavour metadata for a PostgreSQL connection (Packet 23.2, D-165)."""
+
+    is_managed: bool
+    is_superuser: bool
+    session_state_persistent: bool
+    server_version: str
+    user: str
+    pooler_detected: bool = False
+
+
+def _resolve_secret_reference(val: str) -> str:
+    """Resolve env: or keyring: secret indirection tokens."""
+    if val.startswith("env:"):
+        var_name = val[4:]
+        return os.environ.get(var_name, "")
+    if val.startswith("keyring:") and keyring is not None:
+        try:
+            parts = val[8:].split(":", 1)
+            service = parts[0]
+            username = parts[1] if len(parts) > 1 else "unsql"
+            return keyring.get_password(service, username) or ""
+        except Exception:
+            return ""
+    return val
+
+
+def detect_postgres_flavour(
+    conn: psycopg.Connection[Any],
+    *,
+    managed_hint: bool = False,
+) -> PostgresFlavourInfo:
+    """Detect whether connected PostgreSQL instance is a managed non-superuser service (D-165)."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        # 1. Superuser probe
+        cur.execute("SELECT usename, usesuper FROM pg_user WHERE usename = current_user;")
+        row = cur.fetchone()
+        is_super = bool(row["usesuper"]) if row else False
+        user = row["usename"] if row else "unknown"
+
+        # 2. Server version
+        cur.execute("SELECT version();")
+        vrow = cur.fetchone()
+        srv_ver = vrow["version"] if vrow else "unknown"
+
+        # 3. Host / managed signature probe
+        host = getattr(conn.info, "host", "") or ""
+        ssl_in_use = bool(getattr(conn.pgconn, "ssl_in_use", False))
+        is_managed = (
+            managed_hint
+            or any(
+                domain in host.lower()
+                for domain in (
+                    ".neon.tech",
+                    ".supabase.co",
+                    "aws.neon.tech",
+                    "pooler.supabase.com",
+                )
+            )
+            or (not is_super and ssl_in_use and host not in ("127.0.0.1", "localhost", ""))
+        )
+
+        # 4. Superuser refusal on managed target per D-165
+        if is_managed and is_super and not os.environ.get("UNSQL_TEST_ALLOW_SUPERUSER"):
+            raise PolicyError(
+                f"Refused superuser role '{user}' on managed PostgreSQL per D-165.",
+                error_code=ErrorCode.POLICY_DENIED,
+                details={"user": user, "host": host},
+            )
+
+        # 5. Session state persistence / pooler check
+        pooler_detected = False
+        session_persistent = not is_managed  # default non-persistent for managed/pooled
+        if is_managed:
+            with contextlib.suppress(Exception):
+                cur.execute("SHOW pool_mode;")
+                pooler_detected = True
+                session_persistent = False
+
+        return PostgresFlavourInfo(
+            is_managed=is_managed,
+            is_superuser=is_super,
+            session_state_persistent=session_persistent,
+            server_version=srv_ver,
+            user=user,
+            pooler_detected=pooler_detected,
+        )
+
+
+@dataclass
+class ManagedPostgresConnectionConfig:
+    """Connection parameters for managed PostgreSQL services (Neon, Supabase) per D-165."""
+
+    host: str
+    port: int
+    user: str
+    password: str
+    database: str
+    sslmode: str = "require"
+    schema: str = "public"
+    options: dict[str, str] = field(default_factory=dict)
+
+    def __repr__(self) -> str:
+        return (
+            f"ManagedPostgresConnectionConfig(host='{self.host}', port={self.port}, "
+            f"user='{self.user}', password='******', database='{self.database}', "
+            f"sslmode='{self.sslmode}', schema='{self.schema}')"
+        )
+
+    def to_dsn(self) -> str:
+        """Construct standard libpq connection URI."""
+        params = [f"sslmode={self.sslmode}"]
+        for k, v in self.options.items():
+            params.append(f"{k}={v}")
+        query_str = f"?{'&'.join(params)}" if params else ""
+        encoded_user = urllib.parse.quote(self.user, safe="")
+        encoded_pw = urllib.parse.quote(self.password, safe="")
+        return f"postgresql://{encoded_user}:{encoded_pw}@{self.host}:{self.port}/{self.database}{query_str}"
+
+    def to_connection_context(
+        self,
+        *,
+        read_only: bool = False,
+        policy_set_id: str = "pol_default",
+    ) -> ConnectionContext:
+        """Construct ConnectionContext for managed PostgreSQL adapter."""
+        return ConnectionContext(
+            connection_id=str(ConnectionID.generate()),
+            engine="postgres",
+            server_version="PostgreSQL (Managed)",
+            database_name=self.to_dsn(),
+            schema_name=self.schema,
+            role_name=self.user,
+            read_only=read_only,
+            policy_set_id=policy_set_id,
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=True,
+                savepoints=True,
+                cancellation=True,
+                preview_rollback_safe=True,
+                write_observation=True,
+            ),
+            secret_references={},
+        )
+
+
+def parse_managed_pg_dsn(
+    dsn: str,
+    *,
+    allow_superuser: bool = False,
+    allow_non_test_db: bool = False,
+    allow_unencrypted: bool = False,
+) -> ManagedPostgresConnectionConfig:
+    """Parse and validate managed PostgreSQL DSN enforcing safety constraints (D-165, D-167)."""
+    parsed = urllib.parse.urlsplit(dsn)
+    if parsed.scheme not in ("postgresql", "postgres"):
+        raise ConfigurationError(
+            f"Unsupported scheme '{parsed.scheme}'. Expected 'postgresql://' or 'postgres://'",
+            error_code=ErrorCode.CONFIG_INVALID,
+        )
+
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 5432
+    user = urllib.parse.unquote(parsed.username or "")
+    raw_password = urllib.parse.unquote(parsed.password or "")
+    resolved_password = _resolve_secret_reference(raw_password)
+    database = (parsed.path or "").lstrip("/")
+
+    # Parse query parameters
+    query_params = urllib.parse.parse_qs(parsed.query)
+    sslmode_vals = query_params.get("sslmode", [])
+    sslmode = sslmode_vals[0] if sslmode_vals else "require"
+
+    other_options: dict[str, str] = {}
+    for k, v in query_params.items():
+        if k != "sslmode" and v:
+            other_options[k] = v[0]
+
+    # Validate TLS enforcement (D-165)
+    env_allow_unenc = bool(os.environ.get("UNSQL_TEST_ALLOW_UNENCRYPTED"))
+    if not allow_unencrypted and not env_allow_unenc and sslmode.lower() in ("disable", "allow"):
+        raise PolicyError(
+            f"Managed PostgreSQL requires encrypted connection, got '{sslmode}' per D-165.",
+            error_code=ErrorCode.POLICY_DENIED,
+            details={"sslmode": sslmode},
+        )
+
+    # Validate non-superuser requirement (D-165)
+    env_allow_super = bool(os.environ.get("UNSQL_TEST_ALLOW_SUPERUSER"))
+    if (
+        not allow_superuser
+        and not env_allow_super
+        and user.lower() in ("postgres", "root", "superuser")
+    ):
+        raise PolicyError(
+            f"Refused superuser role '{user}' on managed PostgreSQL per D-165.",
+            error_code=ErrorCode.POLICY_DENIED,
+            details={"user": user},
+        )
+
+    # Validate dedicated test database requirement (D-165)
+    env_allow_non_test = bool(os.environ.get("UNSQL_TEST_ALLOW_NON_TEST_DB"))
+    if (
+        not allow_non_test_db
+        and not env_allow_non_test
+        and database.lower()
+        in (
+            "postgres",
+            "template1",
+            "template0",
+            "prod",
+            "production",
+            "live",
+            "",
+        )
+    ):
+        raise PolicyError(
+            f"Refused non-test or production database target '{database}' per D-165.",
+            error_code=ErrorCode.POLICY_DENIED,
+            details={"database": database},
+        )
+
+    return ManagedPostgresConnectionConfig(
+        host=host,
+        port=port,
+        user=user,
+        password=resolved_password,
+        database=database,
+        sslmode=sslmode,
+        options=other_options,
+    )
+
+
 class PostgresEngineAdapter(EngineAdapter):
     """PostgreSQL database engine adapter powered by psycopg 3 (D-95)."""
 
@@ -71,16 +315,25 @@ class PostgresEngineAdapter(EngineAdapter):
         context: ConnectionContext,
         *,
         enforce_tickets: bool = False,
+        managed_flavour: bool | None = None,
     ) -> None:
-        super().__init__(context, POSTGRES_CAPABILITIES, enforce_tickets=enforce_tickets)
+        caps = MANAGED_POSTGRES_CAPABILITIES if managed_flavour else POSTGRES_CAPABILITIES
+        super().__init__(context, caps, enforce_tickets=enforce_tickets)
         self._conn: psycopg.Connection[dict[str, Any]] | None = None
         self._in_transaction: bool = False
         self._savepoint_stack: list[str] = []
+        self._is_managed: bool = bool(managed_flavour)
+        self._flavour_info: PostgresFlavourInfo | None = None
 
     @property
     def raw_connection(self) -> psycopg.Connection[dict[str, Any]] | None:
         """Return the underlying psycopg connection."""
         return self._conn
+
+    @property
+    def flavour_info(self) -> PostgresFlavourInfo | None:
+        """Return detected PostgreSQL flavour metadata."""
+        return self._flavour_info
 
     def connect(self) -> None:
         """Establish native PostgreSQL connection and execute bootstrap statements (D-77, D-130)."""
@@ -97,6 +350,15 @@ class PostgresEngineAdapter(EngineAdapter):
                 row_factory=dict_row,
             )
 
+            # D-165: Flavour detection and capability adaptation
+            self._flavour_info = detect_postgres_flavour(
+                self._conn,
+                managed_hint=self._is_managed,
+            )
+            if self._flavour_info.is_managed:
+                self._is_managed = True
+                self._capabilities = MANAGED_POSTGRES_CAPABILITIES
+
             # Execute bootstrap statements
             stmts = (
                 POSTGRES_BOOTSTRAP_READONLY_STATEMENTS
@@ -111,6 +373,9 @@ class PostgresEngineAdapter(EngineAdapter):
                     else:
                         cur.execute(stmt)
 
+        except PolicyError:
+            self.disconnect()
+            raise
         except Exception as exc:
             self._conn = None
             raise EngineError(
@@ -186,6 +451,16 @@ class PostgresEngineAdapter(EngineAdapter):
             self._conn.execute("BEGIN;")
         self._in_transaction = True
 
+        # When session state is not persistent (managed flavour),
+        # apply per-transaction settings (D-130, D-165)
+        if not self.capabilities.session_state_persistent or self._is_managed:
+            with self._conn.cursor() as cur:
+                cur.execute("SET LOCAL application_name = 'unsql';")
+                if self.context.schema_name:
+                    cur.execute(f"SET LOCAL search_path = {self.context.schema_name};")
+                cur.execute("SET LOCAL statement_timeout = 30000;")
+                cur.execute("SET LOCAL lock_timeout = 5000;")
+
     @property
     def in_transaction(self) -> bool:
         """Return True if a transaction is currently in flight."""
@@ -239,6 +514,9 @@ class PostgresEngineAdapter(EngineAdapter):
         self._conn.execute(f"RELEASE SAVEPOINT {savepoint_name};")
         if savepoint_name in self._savepoint_stack:
             self._savepoint_stack.remove(savepoint_name)
+
+    savepoint = create_savepoint
+    rollback_to_savepoint = rollback_savepoint
 
     def introspect_triggers(self, table_name: str | None = None) -> list[dict[str, Any]]:
         """Introspect triggers to identify implicit side effects (D-95)."""
@@ -552,6 +830,78 @@ class PostgresEngineAdapter(EngineAdapter):
         except Exception as exc:
             dur = (time.perf_counter() - start_time) * 1000.0
             norm_err = self.normalize_error(exc)
+
+            # Check if this was a connection dropped mid-write (D-165, Packet 23.3)
+            is_conn_drop = (
+                isinstance(
+                    exc,
+                    (
+                        errors.OperationalError,
+                        errors.AdminShutdown,
+                        errors.CrashShutdown,
+                        errors.ConnectionException,
+                    ),
+                )
+                or getattr(exc, "sqlstate", None)
+                in ("57P01", "57P02", "57P03", "08000", "08003", "08006")
+                or "closed the connection" in str(exc).lower()
+                or "terminating connection" in str(exc).lower()
+                or "server closed the connection unexpectedly" in str(exc).lower()
+            )
+            is_write = (
+                not read_only
+                and not self.context.read_only
+                and (
+                    self._in_transaction
+                    or any(
+                        k in sql.upper()
+                        for k in (
+                            "INSERT",
+                            "UPDATE",
+                            "DELETE",
+                            "CREATE",
+                            "DROP",
+                            "ALTER",
+                            "TRUNCATE",
+                        )
+                    )
+                )
+            )
+
+            if is_conn_drop:
+                self.disconnect()
+                if is_write:
+                    unknown_msg = (
+                        "Connection dropped during write - "
+                        "outcome unknown (never retried per D-165)"
+                    )
+                    if raise_on_error:
+                        raise EngineError(
+                            unknown_msg,
+                            error_code=ErrorCode.ENGINE_CONNECT_FAILED,
+                            details={
+                                "outcome": "unknown",
+                                "retryable": False,
+                                "original_error": str(exc),
+                            },
+                        ) from exc
+
+                    return ExecutionResult(
+                        schema_version="1.0",
+                        step_id=sid,
+                        status="error",
+                        rows_affected=0,
+                        columns=[],
+                        rows=[],
+                        truncated=False,
+                        execution_time_ms=round(dur, 2),
+                        transaction_outcome="outcome_unknown",
+                        cancellation_state="outcome_unknown",
+                        verification_result=VerificationResult(passed=False, details=unknown_msg),
+                        error_code=ErrorCode.ENGINE_CONNECT_FAILED.value,
+                        error_message=unknown_msg,
+                    )
+
             if raise_on_error:
                 raise norm_err from exc
 
@@ -1003,3 +1353,27 @@ def _query_pg_materialized_views(
                 )
             )
     return materialized_views
+
+
+class ManagedPostgresEngineAdapter(PostgresEngineAdapter):
+    """Specialized engine adapter for managed PostgreSQL services (Neon, Supabase) per D-165."""
+
+    def __init__(
+        self,
+        context: ConnectionContext,
+        *,
+        enforce_tickets: bool = False,
+    ) -> None:
+        super().__init__(context, enforce_tickets=enforce_tickets, managed_flavour=True)
+
+
+__all__ = [
+    "POSTGRES_BOOTSTRAP_READONLY_STATEMENTS",
+    "POSTGRES_BOOTSTRAP_STATEMENTS",
+    "ManagedPostgresConnectionConfig",
+    "ManagedPostgresEngineAdapter",
+    "PostgresEngineAdapter",
+    "PostgresFlavourInfo",
+    "detect_postgres_flavour",
+    "parse_managed_pg_dsn",
+]

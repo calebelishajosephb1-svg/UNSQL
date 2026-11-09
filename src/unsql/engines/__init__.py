@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unsql.engines.base import EngineAdapter, EngineHealth
 from unsql.engines.capabilities import (
+    MANAGED_POSTGRES_CAPABILITIES,
     MYSQL_CAPABILITIES,
     ORACLE_CAPABILITIES,
     POSTGRES_CAPABILITIES,
@@ -38,7 +39,10 @@ from unsql.engines.oracle import OracleEngineAdapter, parse_oracle_dsn
 from unsql.engines.postgres import (
     POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
     POSTGRES_BOOTSTRAP_STATEMENTS,
+    ManagedPostgresConnectionConfig,
+    ManagedPostgresEngineAdapter,
     PostgresEngineAdapter,
+    parse_managed_pg_dsn,
 )
 from unsql.engines.sqlite import SqliteEngineAdapter
 
@@ -48,6 +52,7 @@ __all__ = [
     "DEFAULT_MAX_ROWS",
     "HARD_MAX_CELL_BYTES",
     "HARD_MAX_ROWS",
+    "MANAGED_POSTGRES_CAPABILITIES",
     "MYSQL_CAPABILITIES",
     "ORACLE_CAPABILITIES",
     "POSTGRES_BOOTSTRAP_READONLY_STATEMENTS",
@@ -59,6 +64,8 @@ __all__ = [
     "EngineCapabilities",
     "EngineHealth",
     "ExecutionLimits",
+    "ManagedPostgresConnectionConfig",
+    "ManagedPostgresEngineAdapter",
     "OracleEngineAdapter",
     "ParameterStyle",
     "PostgresEngineAdapter",
@@ -73,5 +80,6 @@ __all__ = [
     "generate_pg_restore_guidance",
     "generate_pgpass_entry",
     "introspect_sqlite",
+    "parse_managed_pg_dsn",
     "parse_oracle_dsn",
 ]
