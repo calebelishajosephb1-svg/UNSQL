@@ -44,6 +44,10 @@ class ScenarioFamily(StrEnum):
     PROGRAMMABLE_AUDIT_TRIGGER = "programmable_audit_trigger"
     PROGRAMMABLE_CURSOR_WRITE_SET = "programmable_cursor_write_set"
     PROGRAMMABLE_WINDOW_RECURSIVE_CTE = "programmable_window_recursive_cte"
+    TEMPORAL_VALID_TIME_TRAVEL = "temporal_valid_time_travel"
+    GRAPH_RECURSIVE_TRAVERSAL = "graph_recursive_traversal"
+    FEDERATED_SCHEMA_CROSS_JOIN = "federated_schema_cross_join"
+    PARTITION_MAINTENANCE_PRUNING = "partition_maintenance_pruning"
 
 
 PROGRAMMABLE_FAMILIES: frozenset[ScenarioFamily] = frozenset(

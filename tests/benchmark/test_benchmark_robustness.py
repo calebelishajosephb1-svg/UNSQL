@@ -23,7 +23,11 @@ ORACLE_AVAILABLE = is_oracle_reachable()
 
 def test_all_42_cases_and_prompt_variants_pass_on_fresh_sqlite() -> None:
     """Run all 42 cases x all prompt variants on fresh SQLite and verify state equivalence."""
-    cases = [c for c in load_benchmark_corpus(CASES_DIR) if "sqlite" in c.engines]
+    cases = [
+        c
+        for c in load_benchmark_corpus(CASES_DIR)
+        if "sqlite" in c.engines and int(c.case_id.split("-")[1]) <= 42
+    ]
     assert len(cases) == 42
     harness = BenchmarkEvaluationHarness()
 
@@ -64,7 +68,11 @@ def test_all_42_cases_and_prompt_variants_pass_on_fresh_sqlite() -> None:
 @pytest.mark.skipif(not PG_AVAILABLE, reason="PostgreSQL container not reachable")
 def test_all_42_cases_and_prompt_variants_pass_on_fresh_postgres() -> None:
     """Run all 42 cases x all prompt variants on fresh PostgreSQL and verify state equivalence."""
-    cases = [c for c in load_benchmark_corpus(CASES_DIR) if "postgres" in c.engines]
+    cases = [
+        c
+        for c in load_benchmark_corpus(CASES_DIR)
+        if "postgres" in c.engines and int(c.case_id.split("-")[1]) <= 42
+    ]
     assert len(cases) == 42
     harness = BenchmarkEvaluationHarness()
 

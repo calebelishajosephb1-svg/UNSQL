@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO
 
+from unsql.audit.purge import purge_audit_session
 from unsql.config.loader import get_default_user_data_dir
+from unsql.diagnostics.doctor import collect_doctor_report, format_doctor_report
 from unsql.domain.contracts import (
     Actor,
     ConnectionCapabilities,
@@ -156,6 +160,35 @@ def build_cli_parser() -> argparse.ArgumentParser:
         choices=["plan", "build"],
         default="plan",
         help="Initial workflow execution mode. Defaults to 'plan'.",
+    )
+
+    # 'doctor' subcommand (D-107)
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Check system health, installed drivers, permissions, and operational metrics.",
+    )
+    doctor_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output presentation format.",
+    )
+
+    # 'audit' subcommand (D-107, D-139)
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Audit retention governance and explicit purging.",
+    )
+    audit_subparsers = audit_parser.add_subparsers(dest="audit_action", help="Audit actions")
+    purge_parser = audit_subparsers.add_parser(
+        "purge",
+        help="Purge a session audit log and record an append-only tombstone in _deleted.jsonl.",
+    )
+    purge_parser.add_argument("session_id", help="Session ID to purge.")
+    purge_parser.add_argument(
+        "--reason",
+        default="Operator explicit purge",
+        help="Audit log justification for purging.",
     )
 
     return parser
@@ -419,6 +452,48 @@ def _handle_mcp_server(
         adapter.disconnect()
 
 
+def _handle_doctor(
+    parsed: argparse.Namespace,
+    stdout: io.TextIOBase | TextIO,
+    _stderr: io.TextIOBase | TextIO,
+) -> int:
+    """Handle 'unsql doctor' diagnostics and system health reporting (D-107)."""
+    fmt = getattr(parsed, "format", "text") or "text"
+    report = collect_doctor_report()
+    if fmt == "json":
+        stdout.write(json.dumps(asdict(report), indent=2) + "\n")
+    else:
+        stdout.write(format_doctor_report(report) + "\n")
+    return 0 if report.ready else 1
+
+
+def _handle_audit(
+    parsed: argparse.Namespace,
+    stdout: io.TextIOBase | TextIO,
+    stderr: io.TextIOBase | TextIO,
+) -> int:
+    """Handle 'unsql audit purge <session_id>' retention management (D-107)."""
+    action = getattr(parsed, "audit_action", None)
+    if action == "purge":
+        session_id = getattr(parsed, "session_id", None)
+        if not session_id:
+            stderr.write("Usage: unsql audit purge <session_id> [--reason <reason>]\n")
+            return 1
+        reason = getattr(parsed, "reason", "Operator explicit purge") or "Operator explicit purge"
+        user_data = get_default_user_data_dir()
+        audit_dir = user_data / "audit"
+        actor = Actor(kind="operator", id="cli:audit_purge")
+        res = purge_audit_session(session_id, audit_dir=audit_dir, reason=reason, actor=actor)
+        if res.deleted:
+            stdout.write(f"OK: {res.details}\nTombstone: {res.tombstone_hash}\n")
+            return 0
+        stderr.write(f"Purge failed: {res.details}\n")
+        return 1
+
+    stderr.write("Usage: unsql audit purge <session_id> [--reason <reason>]\n")
+    return 1
+
+
 def run_cli(
     args: Sequence[str] | None = None,
     *,
@@ -455,6 +530,10 @@ def run_cli(
         code = _handle_ui_server(parsed, in_buf, out_buf, err_buf)
     elif parsed.subcommand == "ui":
         code = _handle_ui(parsed, out_buf, err_buf)
+    elif parsed.subcommand == "doctor":
+        code = _handle_doctor(parsed, out_buf, err_buf)
+    elif parsed.subcommand == "audit":
+        code = _handle_audit(parsed, out_buf, err_buf)
     elif parsed.subcommand == "mcp-server":
         code = _handle_mcp_server(parsed, in_buf, out_buf, err_buf)
     else:

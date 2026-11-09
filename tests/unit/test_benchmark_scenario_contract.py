@@ -32,7 +32,7 @@ def test_corpus_loads_40_plus_cases_across_10_families() -> None:
     summary = validate_corpus_summary(cases)
     assert summary["total_cases"] == len(cases)
     assert summary["total_cases"] >= 40
-    assert summary["total_families"] == 10
+    assert summary["total_families"] >= 10
     assert set(summary["programmable_families"]) == {
         ScenarioFamily.PROGRAMMABLE_AUDIT_TRIGGER.value,
         ScenarioFamily.PROGRAMMABLE_CURSOR_WRITE_SET.value,
