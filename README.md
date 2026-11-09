@@ -191,8 +191,8 @@ A package may import only from a lower rank, never from its own rank or a higher
 | 3 | `policy` |
 | 4 | `planning` |
 | 5 | `runtime` |
-| 6 | `workflow`, `ingest`, `export`, `extensions` |
-| 7 | `uiserver`, `mcp` |
+| 6 | `workflow`, `ingest`, `export`, `extensions`, `audit` |
+| 7 | `uiserver`, `mcp`, `diagnostics`, `enterprise` |
 | 8 | `testing` |
 
 Two extra rules: concrete adapter classes are importable only from `unsql.engines` and `unsql.runtime.gateway` (D-70), and `entitlements` is never imported from `runtime`, `policy`, `sql`, or `engines`. The agent may adjust the table with an Agent-decided entry only if every import still points inward.

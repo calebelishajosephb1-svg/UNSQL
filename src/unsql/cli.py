@@ -426,9 +426,7 @@ def _handle_mcp_server(
     try:
         from unsql.mcp.server import run_mcp_server  # noqa: PLC0415
     except ImportError:
-        _err.write(
-            "MCP server extra is not installed. Install with: pip install 'unsql[mcp]'\n"
-        )
+        _err.write("MCP server extra is not installed. Install with: pip install 'unsql[mcp]'\n")
         return 1
 
     adapter = _create_default_adapter(parsed.database_path)

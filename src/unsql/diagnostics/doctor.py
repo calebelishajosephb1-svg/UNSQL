@@ -127,9 +127,7 @@ def collect_doctor_report(base_data_dir: Path | None = None) -> DoctorReport:
 
     # 3. TUI client status
     tui_go_mod = Path("clients/tui/go.mod")
-    tui_status = (
-        "source_available (clients/tui)" if tui_go_mod.exists() else "installed_via_path"
-    )
+    tui_status = "source_available (clients/tui)" if tui_go_mod.exists() else "installed_via_path"
 
     # 4. In-process operational metrics
     audit_files = list(audit_dir.glob("*.jsonl")) if audit_dir.exists() else []

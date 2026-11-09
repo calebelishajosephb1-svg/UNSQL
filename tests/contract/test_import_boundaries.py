@@ -43,6 +43,7 @@ PACKAGE_RANKS: dict[str, int] = {
     "ingest": 6,
     "export": 6,
     "extensions": 6,
+    "audit": 6,
     "agents": 7,
     "ai": 7,
     "hooks": 7,
@@ -51,6 +52,8 @@ PACKAGE_RANKS: dict[str, int] = {
     "skills": 7,
     "uiserver": 7,
     "mcp": 7,
+    "diagnostics": 7,
+    "enterprise": 7,
     "testing": 8,
 }
 
