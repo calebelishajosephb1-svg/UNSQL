@@ -173,3 +173,21 @@ MSSQL_CAPABILITIES = EngineCapabilities(
     server_side_cursors=False,
     supported_languages=["sql", "tsql"],
 )
+
+DB2_CAPABILITIES = EngineCapabilities(
+    engine_type="db2",
+    transactions=True,
+    savepoints=True,
+    ddl_transactions=True,  # Db2 LUW supports transactional DDL
+    cancellation=True,
+    parameter_styles=["qmark"],
+    explain_supported=True,
+    explain_formats=["text"],
+    identifier_quote_char='"',
+    default_schema="",
+    preview_rollback_safe=True,
+    write_observation=True,
+    read_only_transactions=False,
+    server_side_cursors=False,
+    supported_languages=["sql"],
+)

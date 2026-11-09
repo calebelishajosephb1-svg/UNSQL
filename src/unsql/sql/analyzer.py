@@ -785,8 +785,18 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
     ast = statement.ast
     raw_sql = statement.raw_sql
 
-    kind = _classify_statement(ast, raw_sql)
     eff_dialect = statement.dialect if statement.dialect else dialect
+    if eff_dialect.lower() == "db2":
+        from unsql.sql.db2_analyzer import analyze_db2_statement  # noqa: PLC0415  # Avoid circular import with db2_analyzer
+
+        return analyze_db2_statement(
+            statement,
+            schema_snapshot=schema_snapshot,
+            parameters=parameters,
+            step_id=step_id,
+        )
+
+    kind = _classify_statement(ast, raw_sql)
     read_res, write_res, targets = _extract_resources(ast, kind, dialect=eff_dialect)
     target_table = write_res[0] if write_res else None
     func_findings, has_denied_func, has_user_defined = _validate_functions(

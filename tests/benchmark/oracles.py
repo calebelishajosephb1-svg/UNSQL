@@ -67,9 +67,10 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     is_oracle = dialect == "oracle"
     is_mysql = dialect in ("mysql", "mariadb")
     is_mssql = dialect in ("mssql", "sqlserver", "tsql")
+    is_db2 = dialect == "db2"
     if is_oracle:
         text_type = "VARCHAR2(4000)"
-    elif is_mysql:
+    elif is_mysql or is_db2:
         text_type = "VARCHAR(255)"
     elif is_mssql:
         text_type = "NVARCHAR(4000)"
@@ -115,6 +116,9 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
             _exec_raw(adapter, f"DROP TABLE IF EXISTS {tbl} CASCADE CONSTRAINTS PURGE;")
         elif is_mssql:
             _exec_raw(adapter, f"IF OBJECT_ID('dbo.{tbl}', 'U') IS NOT NULL DROP TABLE dbo.{tbl};")
+        elif is_db2:
+            with contextlib.suppress(Exception):
+                _exec_raw(adapter, f"DROP TABLE {tbl};")
         else:
             _exec_raw(adapter, f"DROP TABLE IF EXISTS {tbl};")
     if is_mysql:
@@ -131,7 +135,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     _exec_raw(
         adapter,
         "CREATE TABLE departments ("
-        "dept_id INTEGER PRIMARY KEY, "
+        "dept_id INTEGER NOT NULL PRIMARY KEY, "
         f"dept_name {text_type} NOT NULL, "
         "parent_dept_id INTEGER REFERENCES departments(dept_id), "
         "budget_usd REAL NOT NULL);",
@@ -139,7 +143,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     _exec_raw(
         adapter,
         "CREATE TABLE customers ("
-        "customer_id INTEGER PRIMARY KEY, "
+        "customer_id INTEGER NOT NULL PRIMARY KEY, "
         f"full_name {text_type} NOT NULL, "
         f"tier {text_type} NOT NULL, "
         f"email {text_type}, "
@@ -149,7 +153,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     _exec_raw(
         adapter,
         "CREATE TABLE products ("
-        "product_id INTEGER PRIMARY KEY, "
+        "product_id INTEGER NOT NULL PRIMARY KEY, "
         f"sku {text_type} NOT NULL UNIQUE, "
         f"product_name {text_type} NOT NULL, "
         "unit_price REAL NOT NULL, "
@@ -158,7 +162,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     _exec_raw(
         adapter,
         "CREATE TABLE orders ("
-        "order_id INTEGER PRIMARY KEY, "
+        "order_id INTEGER NOT NULL PRIMARY KEY, "
         "customer_id INTEGER NOT NULL REFERENCES customers(customer_id), "
         f"order_status {text_type} NOT NULL, "
         "total_cents INTEGER NOT NULL, "
@@ -168,7 +172,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     _exec_raw(
         adapter,
         "CREATE TABLE order_items ("
-        "item_id INTEGER PRIMARY KEY, "
+        "item_id INTEGER NOT NULL PRIMARY KEY, "
         "order_id INTEGER NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE, "
         "product_id INTEGER NOT NULL REFERENCES products(product_id), "
         "qty INTEGER NOT NULL, "
@@ -177,7 +181,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     _exec_raw(
         adapter,
         "CREATE TABLE customer_spend_summary ("
-        "customer_id INTEGER PRIMARY KEY, "
+        "customer_id INTEGER NOT NULL PRIMARY KEY, "
         "order_count INTEGER NOT NULL, "
         "gross_cents INTEGER NOT NULL, "
         "stale_flag INTEGER DEFAULT 0 NOT NULL);",
@@ -185,11 +189,11 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
     _exec_raw(
         adapter,
         "CREATE TABLE archived_orders ("
-        "archive_id INTEGER PRIMARY KEY, "
+        "archive_id INTEGER NOT NULL PRIMARY KEY, "
         "order_id INTEGER NOT NULL, "
         f"reason {text_type} NOT NULL);",
     )
-    if is_pg or is_oracle:
+    if is_pg or is_oracle or is_db2:
         _exec_raw(
             adapter,
             "CREATE TABLE audit_trail ("

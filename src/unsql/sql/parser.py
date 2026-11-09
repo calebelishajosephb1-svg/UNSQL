@@ -19,7 +19,18 @@ from sqlglot.expressions import Expr
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
 
 SUPPORTED_DIALECTS = frozenset(
-    {"sqlite", "postgres", "mysql", "mariadb", "oracle", "duckdb", "mssql", "tsql", "sqlserver"}
+    {
+        "sqlite",
+        "postgres",
+        "mysql",
+        "mariadb",
+        "oracle",
+        "duckdb",
+        "mssql",
+        "tsql",
+        "sqlserver",
+        "db2",
+    }
 )
 
 _PROCEDURAL_START_RE = re.compile(
@@ -154,8 +165,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             flags=re.IGNORECASE,
         )
 
+    read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
     try:
-        expressions = sqlglot.parse(parse_sql, read=norm_dialect)
+        expressions = sqlglot.parse(parse_sql, read=read_dialect)
     except ParseError as exc:
         raise AnalysisError(
             message=f"SQL parse error: {exc}",
@@ -183,7 +195,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 
     statement_ast = valid_exprs[0]
     named_params = _check_and_extract_parameters(statement_ast)
-    canonical_sql = statement_ast.sql(dialect=norm_dialect)
+    canonical_sql = (
+        statement_ast.sql() if norm_dialect == "db2" else statement_ast.sql(dialect=norm_dialect)
+    )
     fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
 
     return ParsedStatement(
@@ -232,8 +246,9 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
             flags=re.IGNORECASE,
         )
 
+    read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
     try:
-        expressions = sqlglot.parse(parse_sql, read=norm_dialect)
+        expressions = sqlglot.parse(parse_sql, read=read_dialect)
     except ParseError as exc:
         raise AnalysisError(
             message=f"SQL parse error during split: {exc}",
@@ -255,7 +270,9 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
     parsed_list: list[ParsedStatement] = []
     for item_ast in valid_exprs:
         named_params = _check_and_extract_parameters(item_ast)
-        canonical_sql = item_ast.sql(dialect=norm_dialect)
+        canonical_sql = (
+            item_ast.sql() if norm_dialect == "db2" else item_ast.sql(dialect=norm_dialect)
+        )
         fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
         parsed_list.append(
             ParsedStatement(
