@@ -191,3 +191,21 @@ DB2_CAPABILITIES = EngineCapabilities(
     server_side_cursors=False,
     supported_languages=["sql"],
 )
+
+CLICKHOUSE_CAPABILITIES = EngineCapabilities(
+    engine_type="clickhouse",
+    transactions=False,  # No multi-statement transactions in ClickHouse
+    savepoints=False,  # No savepoints in ClickHouse
+    ddl_transactions=False,  # DDL executes immediately and cannot be rolled back
+    cancellation=True,  # KILL QUERY
+    parameter_styles=["named", "pyformat"],
+    explain_supported=True,
+    explain_formats=["text", "ast", "syntax", "pipeline"],
+    identifier_quote_char="`",
+    default_schema="default",
+    preview_rollback_safe=False,  # ClickHouse cannot roll back mutations
+    write_observation=True,  # Observed synchronously via mutations_sync=1
+    read_only_transactions=False,  # Enforced via user readonly profile
+    server_side_cursors=False,
+    supported_languages=["sql"],
+)

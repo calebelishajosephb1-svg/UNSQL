@@ -30,6 +30,7 @@ SUPPORTED_DIALECTS = frozenset(
         "tsql",
         "sqlserver",
         "db2",
+        "clickhouse",
     }
 )
 

@@ -111,3 +111,26 @@ services:
       retries: 30
     profiles:
       - db2
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    container_name: unsql-test-clickhouse
+    labels:
+      com.unsql.test: "true"
+      com.unsql.profile: "clickhouse"
+      com.unsql.engine: "clickhouse"
+    environment:
+      CLICKHOUSE_DB: unsql_test_db
+      CLICKHOUSE_USER: unsql_admin
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_TEST_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q 127.0.0.1:8123/ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    profiles:
+      - clickhouse

@@ -99,6 +99,8 @@ def _load_function_lists(dialect: str = "sqlite") -> tuple[set[str], set[str]]:
         norm = "mysql"
     elif norm in ("mssql", "sqlserver", "tsql"):
         norm = "tsql"
+    elif norm in ("clickhouse", "ch"):
+        norm = "clickhouse"
     if norm in _FUNC_ALLOWLISTS:
         return _FUNC_ALLOWLISTS[norm]
 
@@ -414,7 +416,7 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
         if qualified_name and not any(ch in qualified_name for ch in " ,;:"):
             return qualified_name
 
-    if isinstance(func, exp.Anonymous):
+    if isinstance(func, (exp.Anonymous, getattr(exp, "AnonymousAggFunc", exp.Anonymous))):
         name = str(func.this).strip().lower()
         if "." in name:
             name = name.split(".")[-1]
@@ -455,6 +457,13 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
                 return native_sql
         except Exception as exc:
             logger.debug("Failed extracting native mysql function name: %s", exc)
+    elif dialect in ("clickhouse", "ch"):
+        try:
+            native_sql = func.sql(dialect="clickhouse").split("(")[0].strip().lower()
+            if native_sql and not any(ch in native_sql for ch in " ,;:"):
+                return native_sql
+        except Exception as exc:
+            logger.debug("Failed extracting native clickhouse function name: %s", exc)
 
     return sn
 
@@ -965,6 +974,70 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
                 confidence = "opaque"
                 observability = "unobserved"
                 preview_safe = False
+
+    # ClickHouse safety constraints (Packet 22.5, D-104, D-165)
+    if eff_dialect.lower() in ("clickhouse", "ch"):
+        raw_upper = raw_sql.upper()
+        # 1. Denied ClickHouse table functions and constructs
+        denied_ch_constructs = (
+            "FILE(",
+            "URL(",
+            "S3(",
+            "REMOTE(",
+            "REMOTE_SECURE(",
+            "REMOTESECURE(",
+            "MYSQL(",
+            "POSTGRESQL(",
+            "ODBC(",
+            "JDBC(",
+            "HDFS(",
+            "EXECUTABLE(",
+            "INPUT(",
+            "INSERT INTO FUNCTION",
+            "SYSTEM ",
+            "KILL QUERY",
+            "KILL MUTATION",
+            "ATTACH ",
+            "DETACH ",
+            "DROP DATABASE",
+            "EXCHANGE TABLES",
+            "GRANT ",
+            "REVOKE ",
+        )
+        for dc in denied_ch_constructs:
+            if dc in raw_upper:
+                findings.append(
+                    f"Denied ClickHouse construct detected: {dc.strip().lower()} (D-165)"
+                )
+                risk_class = "unknown"
+                confidence = "opaque"
+                observability = "unobserved"
+                preview_safe = False
+
+        # 2. ClickHouse DDL and mutations are never preview safe (D-104, D-165)
+        if risk_class in (
+            "structural",
+            "destructive_structural",
+            "destructive_data",
+            "data_mutation",
+        ) or kind in (
+            "create_table",
+            "drop_table",
+            "alter_table",
+            "create_index",
+            "drop_index",
+            "truncate",
+            "create_view",
+            "drop_view",
+            "insert",
+            "update",
+            "delete",
+        ):
+            preview_safe = False
+            findings.append(
+                "ClickHouse does not support transactional rollback; "
+                "statement is not preview safe (D-104, D-165)"
+            )
 
     param_digest = compute_parameter_digest(parameters)
     action_fp = compute_action_fingerprint(

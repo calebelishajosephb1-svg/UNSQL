@@ -105,6 +105,19 @@ def sql_type_for_engine(logical_type: LogicalColumnType, engine: str) -> str:  #
             return "DECIMAL(18, 6)"
         if logical_type == LogicalColumnType.BOOLEAN:
             return "BOOLEAN"
+    elif eng in ("clickhouse", "ch"):
+        if logical_type == LogicalColumnType.INTEGER:
+            return "Int64"
+        if logical_type == LogicalColumnType.REAL:
+            return "Float64"
+        if logical_type == LogicalColumnType.TEXT:
+            return "String"
+        if logical_type == LogicalColumnType.BOOLEAN:
+            return "Bool"
+        if logical_type == LogicalColumnType.DATE:
+            return "Date32"
+        if logical_type == LogicalColumnType.TIMESTAMP:
+            return "DateTime64(3)"
     return logical_type.value
 
 
