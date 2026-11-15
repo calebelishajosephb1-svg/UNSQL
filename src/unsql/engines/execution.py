@@ -5,6 +5,7 @@ Enforces D-13, D-74, INV-02, and INV-10.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +39,22 @@ class ExecutionLimits:
 
 
 DEFAULT_LIMITS = ExecutionLimits()
+
+
+def unique_column_names(columns: list[str]) -> list[str]:
+    """Give duplicate labels stable, distinct keys without shadowing real labels."""
+    reserved = set(columns)
+    seen: set[str] = set()
+    names: list[str] = []
+    for column in columns:
+        name = column
+        suffix = 2
+        while name in seen or (name != column and name in reserved):
+            name = f"{column}_{suffix}"
+            suffix += 1
+        names.append(name)
+        seen.add(name)
+    return names
 
 
 def format_cell_value(val: Any, max_cell_bytes: int) -> tuple[Any, bool]:
@@ -89,8 +106,11 @@ def format_execution_rows(
 
     for r in rows_to_process:
         row_dict: dict[str, Any] = {}
-        for col in columns:
-            raw_val = r[col] if hasattr(r, "__getitem__") else getattr(r, col, None)
+        for index, col in enumerate(columns):
+            if isinstance(r, Mapping):
+                raw_val = r[col]
+            else:
+                raw_val = r[index] if hasattr(r, "__getitem__") else getattr(r, col, None)
             formatted_val, cell_truncated = format_cell_value(raw_val, lim.max_cell_bytes)
             if cell_truncated:
                 truncated = True

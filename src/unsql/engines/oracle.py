@@ -359,7 +359,10 @@ class OracleEngineAdapter(EngineAdapter):
             return ErrorCode.POLICY_DENIED
         if "ORA-00942" in msg or "ORA-00904" in msg:
             return ErrorCode.ANALYSIS_AMBIGUOUS_TARGET
-        if any(f"ORA-009{i:02d}" in msg for i in range(40)):
+        if any(f"ORA-009{i:02d}" in msg for i in range(40)) or any(
+            diagnostic in msg
+            for diagnostic in ("ORA-00979", "ORA-01436", "ORA-32039", "ORA-32041", "ORA-32044")
+        ):
             return ErrorCode.ANALYSIS_UNPARSEABLE
         if "ORA-00001" in msg or "ORA-02291" in msg or "ORA-02292" in msg or "ORA-01400" in msg:
             return ErrorCode.ENGINE_CONSTRAINT_VIOLATION
@@ -432,8 +435,21 @@ class OracleEngineAdapter(EngineAdapter):
             )
 
         clean_sql = sql.strip()
+        is_plsql = bool(
+            re.search(
+                r"^\s*(?:BEGIN|DECLARE|CREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE))\b",
+                clean_sql,
+                re.IGNORECASE,
+            )
+        )
+        # Strip trailing delimiters, SQL*Plus slashes, and whitespace
+        clean_sql = re.sub(r"[;\s/]+$", "", clean_sql)
+        if is_plsql:
+            clean_sql = clean_sql + ";"
+
         is_block = clean_sql.upper().startswith(("BEGIN", "DECLARE"))
 
+        own_read_transaction = read_only and not self._in_transaction and not self.context.read_only
         cur = self._conn.cursor()
         effective_limits = limits or DEFAULT_LIMITS
 
@@ -445,14 +461,46 @@ class OracleEngineAdapter(EngineAdapter):
                 logger.debug("Failed to enable dbms_output: %s", exc)
 
         try:
+            if own_read_transaction:
+                self.begin(read_only=True)
             exec_params: Any = params
             if isinstance(params, dict):
-                exec_params = {k: v for k, v in params.items() if not k.startswith("_source_")}
+                exec_params = {}
+                for k, v in params.items():
+                    if not k.startswith("_source_"):
+                        exec_params[k] = v
+                        exec_params[k.upper()] = v
+                        exec_params[k.lower()] = v
 
             if exec_params:
                 cur.execute(clean_sql, exec_params)
             else:
                 cur.execute(clean_sql)
+
+            # Check for PL/SQL compilation errors on created procedural units
+            create_prog_match = re.search(
+                r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(PROCEDURE|FUNCTION|PACKAGE(?:\s+BODY)?|TRIGGER|TYPE)\s+(\w+)",
+                clean_sql,
+                re.IGNORECASE,
+            )
+            if create_prog_match:
+                unit_kind = create_prog_match.group(1).upper()
+                unit_name = create_prog_match.group(2).upper()
+                chk_cur = self._conn.cursor()
+                try:
+                    chk_cur.execute(
+                        "SELECT LINE, POSITION, TEXT FROM USER_ERRORS WHERE NAME = :name ORDER BY SEQUENCE",
+                        {"name": unit_name},
+                    )
+                    err_rows = chk_cur.fetchall()
+                    if err_rows:
+                        err_text = "\n".join(f"Line {r[0]}:{r[1]} {r[2]}" for r in err_rows)
+                        raise EngineError(
+                            f"PL/SQL compilation error in {unit_kind} {unit_name}:\n{err_text}",
+                            error_code=ErrorCode.ENGINE_UNKNOWN_OUTCOME,
+                        )
+                finally:
+                    chk_cur.close()
 
             rows: list[dict[str, Any]] = []
             columns: list[str] = []
@@ -501,7 +549,7 @@ class OracleEngineAdapter(EngineAdapter):
             )
 
             outcome: Literal["committed", "rolled_back", "non_transactional", "outcome_unknown"] = (
-                "committed" if not self._in_transaction else "non_transactional"
+                "non_transactional" if read_only or self._in_transaction else "committed"
             )
 
             return ExecutionResult(
@@ -548,6 +596,8 @@ class OracleEngineAdapter(EngineAdapter):
             )
         finally:
             cur.close()
+            if own_read_transaction and self._in_transaction:
+                self.rollback()
 
     def introspect(self) -> SchemaSnapshot:
         """Extract schema metadata from ALL_* views limited to connected schema (D-132, D-145)."""

@@ -33,6 +33,16 @@ _DENIED_CACHE: dict[str, DeniedConstructs] = {}
 _MIN_SQLITE_TRIGGER_TOKENS = 4
 
 
+def postgres_security_definer(sql: str) -> bool:
+    """Recognize a SECURITY DEFINER clause outside comments and routine bodies."""
+    words = [
+        token.value.upper()
+        for token in PLpgSQLLexer().tokenize(sql)
+        if token.token_type not in {TokenType.WHITESPACE, TokenType.COMMENT}
+    ]
+    return any(pair == ("SECURITY", "DEFINER") for pair in zip(words, words[1:]))
+
+
 @dataclass(frozen=True)
 class DeniedConstructs:
     """Loaded denied constructs configuration for a database dialect."""
@@ -421,6 +431,7 @@ def _inspect_postgres_body_tokens(  # noqa: PLR0912
 
     i = 0
     n = len(tokens)
+    previous_word = ""
     while i < n:
         tok = tokens[i]
         if tok.token_type in (
@@ -461,7 +472,13 @@ def _inspect_postgres_body_tokens(  # noqa: PLR0912
             if nxt and nxt.token_type == TokenType.IDENTIFIER:
                 cursors.append("cursor_for_loop")
 
-        if val in ("into", "update", "from", "truncate"):
+        is_target_write = (
+            (val == "into" and previous_word == "insert")
+            or (val == "from" and previous_word == "delete")
+            or val in ("update", "truncate")
+        )
+        previous_word = val
+        if is_target_write:
             nxt = _peek_next_meaningful(tokens, i)
             if nxt and nxt.token_type in (TokenType.IDENTIFIER, TokenType.KEYWORD):
                 t_name = nxt.value.strip('"')
@@ -582,7 +599,13 @@ def _inspect_oracle_tokens(  # noqa: PLR0912, PLR0915
         if val == "cursor":
             cursors.append("explicit_cursor")
 
-        if val in ("into", "update", "from", "delete") and i + 1 < n:
+        prev_val = tokens[i - 1].value.lower() if i > 0 else ""
+        is_target_write = (
+            (val == "into" and prev_val == "insert")
+            or (val == "from" and prev_val == "delete")
+            or val in ("update", "delete", "truncate")
+        )
+        if is_target_write and i + 1 < n:
             nxt = meaningful[i + 1]
             if nxt.token_type in (TokenType.IDENTIFIER, TokenType.KEYWORD):
                 t_name = nxt.value.strip('"')
@@ -771,7 +794,7 @@ class OutlineAnalyzer:
         name: str | None = None
         language = "plpgsql"
         volatility: str | None = None
-        security_definer = False
+        security_definer = postgres_security_definer(sql)
         body_text = ""
 
         try:
@@ -802,9 +825,6 @@ class OutlineAnalyzer:
             elif "VOLATILE" in sql_upper:
                 volatility = "volatile"
 
-            if "SECURITY DEFINER" in sql_upper:
-                security_definer = True
-
         elif isinstance(ast, exp.Command):
             cmd_kw = (ast.this or "").upper()
             if cmd_kw == "DO":
@@ -825,14 +845,16 @@ class OutlineAnalyzer:
             elif "PROCEDURE" in s_up:
                 kind = "procedure"
 
-        if not name:
+        if not name or kind == "unknown":
             m_name = re.search(
-                r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-zA-Z0-9_]+)\"?",
+                r'CREATE\s+(?:OR\s+REPLACE\s+)?(FUNCTION|PROCEDURE|TRIGGER)\s+'
+                r'(?:IF\s+NOT\s+EXISTS\s+)?(?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"?',
                 sql,
                 re.IGNORECASE,
             )
             if m_name:
-                name = m_name.group(1)
+                kind = m_name.group(1).lower()
+                name = m_name.group(2)
 
         # Extract body text and outside SQL
         body_match = re.search(r"(\$[a-zA-Z0-9_]*\$)(.*?)\1", sql, re.DOTALL)

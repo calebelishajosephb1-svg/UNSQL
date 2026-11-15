@@ -13,6 +13,7 @@ from typing import Any
 from unsql.config.loader import get_default_user_data_dir
 from unsql.domain.contracts import Actor, Plan, TurnResult
 from unsql.policy.managed import load_managed_policy
+from unsql.providers.adapters import resolve_provider_for_model
 from unsql.runtime.cancellation import CancellationToken
 from unsql.runtime.commands import CommandResult
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
@@ -40,7 +41,7 @@ from unsql.workflow.unsql_md import init_unsql_md
 class AppService:
     """Core application facade serving TUI, headless CLI, and MCP transports."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         gateway: ExecutionGateway,
         orchestrator: SessionOrchestrator | None = None,
@@ -48,12 +49,14 @@ class AppService:
         mode_manager: WorkflowModeManager | None = None,
         actor: Actor | None = None,
         user_data_dir: Path | str | None = None,
+        exporter_fn: Any | None = None,
     ) -> None:
         self.gateway = gateway
         self.orchestrator = orchestrator or SessionOrchestrator(
             gateway=gateway,
             actor=actor,
         )
+        self.exporter_fn = exporter_fn
         self.managed_policy = (
             getattr(gateway, "managed_policy", None)
             or (mode_manager.managed_policy if mode_manager else None)
@@ -71,26 +74,38 @@ class AppService:
             Path(user_data_dir) if user_data_dir is not None else get_default_user_data_dir()
         )
         provider = getattr(self.orchestrator, "default_provider", None)
-        self.model_name: str = getattr(provider, "model_name", "nvidia/nemotron-3-ultra-550b-a55b")
+        self.model_name: str = getattr(provider, "model_name", "unconfigured")
 
     def get_model(self) -> str:
         """Return the active AI model name."""
         return self.model_name
 
-    def set_model(self, model_name: str) -> None:
+    def set_model(self, model_name: str) -> bool:
         """Switch active AI model while preserving connection, schema, history, policy and plans."""
-        self.model_name = model_name
-        provider = getattr(self.orchestrator, "default_provider", None)
-        if provider is not None and hasattr(provider, "model_name"):
-            provider.model_name = model_name
+        resolved = resolve_provider_for_model(model_name)
+        if resolved is None:
+            return False
+        self.orchestrator.default_provider = resolved
+        self.model_name = resolved.model_name
+        return True
 
     def get_connection_info(self) -> dict[str, Any]:
         """Return safe, credential-free connection details for UI presentation."""
         adapter = self.gateway.adapter
         ctx = getattr(adapter, "context", None)
         engine_name = getattr(adapter, "engine_name", type(adapter).__name__)
-        db_path = getattr(ctx, "database", getattr(ctx, "file_path", "database"))
-        db_str = Path(str(db_path)).name if db_path else "unknown"
+        raw_db = getattr(
+            ctx,
+            "database_name",
+            getattr(ctx, "database", getattr(ctx, "file_path", "database")),
+        )
+        raw_str = str(raw_db) if raw_db else "database"
+        if "@" in raw_str:
+            db_str = raw_str.split("/")[-1] if "/" in raw_str else raw_str.split("@")[-1]
+        elif raw_str:
+            db_str = Path(raw_str).name
+        else:
+            db_str = "database"
         conn_id = getattr(self.gateway, "connection_id", "con_default")
 
         try:
@@ -141,6 +156,8 @@ class AppService:
             "/model": self._handle_model_command,
             "/conn": self._handle_conn_command,
             "/connection": self._handle_conn_command,
+            "/export": self._handle_export_command,
+            "/to_csv": self._handle_export_command,
         }
         if cmd in handlers:
             return handlers[cmd](args)
@@ -367,7 +384,6 @@ class AppService:
                 prompt,
                 grounding,
                 provider=self.orchestrator.default_provider,
-                dialect=dialect,
             )
         else:
             plan = self.orchestrator.planner.propose_plan_from_sql(
@@ -400,6 +416,7 @@ class AppService:
         user_prompt: str,
         *,
         cancellation_token: CancellationToken | None = None,
+        turn_id: str | None = None,
     ) -> TurnResult:
         """Execute a full conversational turn through the orchestrator under active mode."""
         effective_mode = self.mode_manager.get_effective_policy_mode()
@@ -407,6 +424,7 @@ class AppService:
             user_prompt,
             mode=effective_mode,
             cancellation_token=cancellation_token,
+            turn_id=turn_id,
         )
 
     def save_plan(
@@ -551,7 +569,12 @@ class AppService:
                 command_name="/model",
             )
         new_model = args[0]
-        self.set_model(new_model)
+        if not self.set_model(new_model):
+            return CommandResult(
+                success=False,
+                output=f"Model {new_model!r} has no configured provider credentials.",
+                command_name="/model",
+            )
         return CommandResult(
             success=True,
             output=f"Switched model to {new_model} (connection and state preserved)",
@@ -572,6 +595,76 @@ class AppService:
             success=True,
             output="\n".join(lines),
             command_name="/connection",
+        )
+
+    def _handle_export_command(self, args: list[str]) -> CommandResult:
+        """Handle /export and /to_csv commands with safe result streaming (D-42, D-99)."""
+        if not args:
+            return CommandResult(
+                success=True,
+                output=(
+                    "Usage: /export [output_file.csv] <SELECT query>\n"
+                    "Note: In the TUI, typing /export opens the interactive export query popup."
+                ),
+                command_name="/export",
+            )
+
+        # 1. Parse optional filename and query
+        min_args_for_filename = 2
+        first_token = args[0].lower()
+        has_file_ext = first_token.endswith(".csv") or first_token.endswith(".json")
+        if len(args) >= min_args_for_filename and has_file_ext:
+            out_filename = args[0]
+            sql = " ".join(args[1:]).strip()
+        else:
+            out_filename = "export.csv"
+            sql = " ".join(args).strip()
+
+        if not sql:
+            return CommandResult(
+                success=False,
+                output="A SELECT query is required to export (D-99).",
+                command_name="/export",
+            )
+
+        if self.exporter_fn is not None:
+            try:
+                report = self.exporter_fn(
+                    gateway=self.gateway,
+                    sql=sql,
+                    output_path=out_filename,
+                    export_format="json" if out_filename.lower().endswith(".json") else "csv",
+                    actor=self.actor,
+                    user_data_dir=self.user_data_dir,
+                )
+                rows_count = getattr(report, "rows_exported", 0)
+                neutralized = getattr(report, "neutralized_cells_count", 0)
+                redacted = getattr(report, "redacted_columns", [])
+                sha256 = getattr(report, "file_sha256", "")
+                out_path = getattr(report, "output_path", out_filename)
+                fmt_str = "JSON" if out_filename.lower().endswith(".json") else "CSV"
+                return CommandResult(
+                    success=True,
+                    output=(
+                        f"✓ Exported {rows_count:,} rows to {out_path}\n"
+                        f"  • Format: {fmt_str}\n"
+                        f"  • Neutralized formula cells: {neutralized}\n"
+                        f"  • Redacted columns: {', '.join(redacted) or 'none'}\n"
+                        f"  • SHA-256: {sha256[:16]}..."
+                    ),
+                    command_name="/export",
+                )
+            except Exception as err:
+                return CommandResult(
+                    success=False,
+                    output=f"Export failed: {err}",
+                    command_name="/export",
+                )
+
+        return CommandResult(
+            success=True,
+            output=f"✓ Export requested for query: {sql} -> {out_filename}",
+            command_name="/export",
         )
 
     def list_sessions(

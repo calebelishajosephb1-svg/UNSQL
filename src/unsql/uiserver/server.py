@@ -17,12 +17,14 @@ import threading
 from dataclasses import dataclass
 from typing import TextIO
 
-from unsql.domain.contracts import AuditEvent
-from unsql.domain.ids import generate_id
+from unsql.domain.contracts import AuditEvent, TurnResult
+from unsql.domain.ids import TurnID, generate_id
+from unsql.domain.redaction import Redactor
 from unsql.events.bus import Event
 from unsql.policy.broker import ApprovalRequest, ApprovalResponse, InjectableApprovalBroker
 from unsql.runtime.cancellation import CancellationToken
 from unsql.uiserver.protocol import (
+    MAX_FRAME_SIZE,
     ApprovalRequestFrame,
     ApprovalResponseFrame,
     CancelFrame,
@@ -79,6 +81,8 @@ class UIServer:
         self._active_turn_id: str | None = None
         self._worker_thread: threading.Thread | None = None
         self._running = False
+        bus = self.app_service.orchestrator.event_bus
+        self._redactor = bus.redactor if bus is not None else Redactor()
         self._handshake_completed = False
 
         # Configure approval callback on gateway's broker
@@ -98,14 +102,26 @@ class UIServer:
         """Subscribe to all events emitted during turns to stream to UI."""
         bus = getattr(self.app_service.orchestrator, "event_bus", None)
         if bus is not None and hasattr(bus, "subscribe"):
-            bus.subscribe("*", self._on_event, critical=False)
+            bus.subscribe(self._on_event, event_type="*", critical=False)
 
     def _send_frame(self, frame: CoreFrame) -> None:
-        """Serialize and write a single protocol frame to stdout."""
-        line = serialize_frame(frame)
+        """Scrub sensitive values and write a single protocol frame to stdout."""
+        payload = frame.model_dump(mode="json")
+        line = serialize_frame(
+            type(frame).model_validate(self._scrub_frame_values(payload))
+        )
         with self._stdout_lock:
             self.stdout.write(line)
             self.stdout.flush()
+
+    def _scrub_frame_values(self, value: object) -> object:
+        if isinstance(value, str):
+            return self._redactor.redact(value)
+        if isinstance(value, dict):
+            return {key: self._scrub_frame_values(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._scrub_frame_values(item) for item in value]
+        return value
 
     def _send_error(self, code: str, message: str, *, recoverable: bool = False) -> None:
         """Emit an error frame."""
@@ -116,6 +132,33 @@ class UIServer:
             recoverable=recoverable,
         )
         self._send_frame(frame)
+
+    def _send_query_results(self, turn_result: TurnResult) -> None:
+        """Send each result set in the shape the terminal client renders."""
+        for step in turn_result.model_dump(mode="json")["step_results"]:
+            columns = step.get("columns")
+            if step.get("status") != "ok" or not columns:
+                continue
+            rows = [self._redactor.redact(row) for row in step.get("rows", [])]
+            frame = EventFrame(
+                frame_id=generate_id("frm_"),
+                event_type="query_result",
+                payload={
+                    "turn_id": turn_result.turn_id,
+                    "step_id": step["step_id"],
+                    "columns": self._redactor.redact(columns),
+                    "rows": [[row.get(column) for column in columns] for row in rows],
+                    "truncated": step.get("truncated", False),
+                },
+            )
+            if len(serialize_frame(frame).encode("utf-8")) > MAX_FRAME_SIZE:
+                self._send_error(
+                    "result_too_large",
+                    "Result is too large to display. Narrow the query.",
+                    recoverable=True,
+                )
+                continue
+            self._send_frame(frame)
 
     def _send_status(self, *, step_summary: str | None = None) -> None:
         """Emit current status frame."""
@@ -167,6 +210,9 @@ class UIServer:
         # Determine undo availability
         undo_available = req.risk_class != "destructive"
         undo_reason = None if undo_available else "Destructive operations cannot be rolled back"
+        verification_plan = f"Verify state of {', '.join(req.target_resources)}"
+        if req.target_row_count is not None:
+            verification_plan += f". Target preview: {req.target_row_count:,} rows visible before approval"
 
         # Emit ApprovalRequestFrame to client
         frame = ApprovalRequestFrame(
@@ -181,7 +227,7 @@ class UIServer:
             masked_parameters=dict(req.masked_parameters),
             undo_available=undo_available,
             undo_reason=undo_reason,
-            verification_plan=f"Verify state of {', '.join(req.target_resources)}",
+            verification_plan=verification_plan,
             requires_typed_confirmation=requires_typed,
             expected_confirmation_text=req.expected_confirmation_token,
         )
@@ -261,7 +307,7 @@ class UIServer:
 
         token = CancellationToken()
         self._active_cancellation_token = token
-        turn_id = generate_id("turn_")
+        turn_id = TurnID.generate().value
         self._active_turn_id = turn_id
 
         self._send_status(step_summary=f"Executing: {frame.prompt}")
@@ -271,32 +317,17 @@ class UIServer:
             summary = ""
             try:
                 clean = frame.prompt.strip()
-                sql_verbs = (
-                    "SELECT",
-                    "INSERT",
-                    "UPDATE",
-                    "DELETE",
-                    "CREATE",
-                    "DROP",
-                    "ALTER",
-                    "EXPLAIN",
-                )
-                if clean.upper().startswith(sql_verbs):
-                    gw_res = self.app_service.run_statement(clean)
-                    if gw_res.status == "ok":
-                        rows_cnt = len(gw_res.rows) if gw_res.rows else 0
-                        summary = f"OK ({rows_cnt} rows, {gw_res.rows_affected} affected)"
-                    else:
-                        outcome = "Failed"
-                        summary = gw_res.error_message or "Execution failed"
-                elif clean.startswith(("/", ".")):
+                if clean.startswith(("/", ".")):
                     cmd_res = self.app_service.execute_command(clean)
                     outcome = "Success" if cmd_res.success else "Failed"
                     summary = cmd_res.output
                 else:
-                    turn_res = self.app_service.execute_turn(clean, cancellation_token=token)
+                    turn_res = self.app_service.execute_turn(
+                        clean, cancellation_token=token, turn_id=turn_id
+                    )
                     outcome = turn_res.outcome
                     summary = turn_res.summary
+                    self._send_query_results(turn_res)
             except Exception as exc:
                 outcome = "Failed"
                 summary = str(exc)
@@ -419,7 +450,13 @@ class UIServer:
 
     def _handle_switch_model(self, frame: SwitchModelFrame) -> None:
         """Handle AI model switch preserving state."""
-        self.app_service.set_model(frame.model)
+        if not self.app_service.set_model(frame.model):
+            self._send_error(
+                "model_unconfigured", "The selected model has no configured provider credentials.",
+                recoverable=True,
+            )
+            self._send_status()
+            return
         self._send_status(step_summary=f"Switched model to {frame.model}")
 
     def _handle_switch_connection(self, frame: SwitchConnectionFrame) -> None:

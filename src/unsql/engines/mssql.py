@@ -278,6 +278,11 @@ class MSSQLEngineAdapter(EngineAdapter):
         self._active_cursor: pyodbc.Cursor | None = None
 
     @property
+    def raw_connection(self) -> Any | None:
+        """Return the underlying native connection."""
+        return self._conn
+
+    @property
     def conn(self) -> pyodbc.Connection:
         if self._conn is None:
             raise EngineError(
@@ -448,7 +453,7 @@ class MSSQLEngineAdapter(EngineAdapter):
         _ticket_verified: bool = False,
     ) -> ExecutionResult:
         """Execute statement with outcome tracking, bounds enforcement, and ticket verification."""
-        sid = step_id or (ticket.step_id if ticket else "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        sid = step_id or "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV"
         t0 = time.perf_counter()
 
         if (
@@ -554,7 +559,7 @@ class MSSQLEngineAdapter(EngineAdapter):
                 error_code=eng_err.error_code,
                 execution_time_ms=round(dur, 2),
                 transaction_outcome="rolled_back" if self._in_transaction else "non_transactional",
-                cancellation_state="cancelled"
+                cancellation_state="driver_confirmed"
                 if eng_err.error_code == ErrorCode.ENGINE_CANCELLED
                 else "not_cancelled",
                 verification_result=VerificationResult(passed=False, details=str(exc)),

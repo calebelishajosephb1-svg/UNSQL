@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -54,8 +55,8 @@ from unsql.engines.introspection import compute_sha256
 logger = logging.getLogger(__name__)
 
 MYSQL_BOOTSTRAP_STATEMENTS: tuple[str, ...] = (
-    "SET wait_timeout = 30;",
-    "SET lock_wait_timeout = 5;",
+    "SET wait_timeout = 600;",
+    "SET lock_wait_timeout = 30;",
 )
 
 
@@ -69,9 +70,9 @@ class MySQLConnectionConfig:
     password: str = ""
     database: str = "unsql_test_db"
     engine_type: Literal["mysql", "mariadb"] = "mysql"
-    connect_timeout: int = 10
-    read_timeout: int = 30
-    write_timeout: int = 30
+    connect_timeout: int = 15
+    read_timeout: int = 120
+    write_timeout: int = 120
     charset: str = "utf8mb4"
 
 
@@ -133,10 +134,22 @@ MYSQL_ERR_READ_ONLY = 1792
 MYSQL_ERR_STMT_TIMEOUT = 3024
 
 
+_NAMED_PARAM_PATTERN = re.compile(r":([a-zA-Z0-9_]+)")
+_LITERAL_PERCENT_PATTERN = re.compile(r"%(?!\()")
+
+
 def map_mysql_error(exc: Exception) -> EngineError:  # noqa: PLR0911, PLR0912
     """Map PyMySQL exceptions to canonical UNSQL EngineError subtypes (D-13)."""
     code_num = exc.args[0] if getattr(exc, "args", None) and isinstance(exc.args[0], int) else 0
     msg = str(exc)
+
+    if code_num in {1055, 1056, 1057, 1140}:
+        return EngineError(
+            message=f"MySQL grouping error: {exc}",
+            error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+            native_code=str(code_num),
+            native_message=msg,
+        )
 
     if isinstance(exc, mysql_errors.OperationalError):
         # Read-only transaction violation (1792 in MySQL)
@@ -276,7 +289,15 @@ class MySQLEngineAdapter(EngineAdapter):
         self._in_transaction = False
 
     @property
+    def raw_connection(self) -> pymysql.Connection | None:
+        """Return the underlying native connection."""
+        return self._conn
+
+    @property
     def conn(self) -> pymysql.Connection:
+        if self._conn is None or not getattr(self._conn, "open", False):
+            with contextlib.suppress(Exception):
+                self.connect()
         if self._conn is None or not getattr(self._conn, "open", False):
             raise EngineError(
                 message="MySQL connection is not open",
@@ -320,18 +341,17 @@ class MySQLEngineAdapter(EngineAdapter):
                 read_timeout=self.config.read_timeout,
                 write_timeout=self.config.write_timeout,
                 cursorclass=pymysql.cursors.DictCursor,
-                autocommit=False,
+                autocommit=True,
             )
             # Run bootstrap statements
             with self._conn.cursor() as cur:
                 for stmt in MYSQL_BOOTSTRAP_STATEMENTS:
                     cur.execute(stmt)
                 if self.context.read_only:
-                    with contextlib.suppress(Exception):
-                        cur.execute("SET SESSION TRANSACTION READ ONLY;")
-            self._conn.commit()
+                    cur.execute("SET SESSION TRANSACTION READ ONLY;")
             self._in_transaction = False
         except Exception as exc:
+            self.disconnect()
             raise map_mysql_error(exc) from exc
 
     def disconnect(self) -> None:
@@ -395,7 +415,7 @@ class MySQLEngineAdapter(EngineAdapter):
         _ticket_verified: bool = False,
     ) -> ExecutionResult:
         """Execute a mutation, query, or DDL statement with outcome tracking."""
-        sid = step_id or (ticket.step_id if ticket else "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        sid = step_id or "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV"
         t0 = time.perf_counter()
 
         if (
@@ -412,7 +432,11 @@ class MySQLEngineAdapter(EngineAdapter):
                 error_code=ErrorCode.POLICY_DENIED,
             )
 
+        own_read_transaction = read_only and not self._in_transaction
+        dispatched = False
         try:
+            if own_read_transaction:
+                self.begin(read_only=True)
             with self.conn.cursor() as cur:
                 if timeout_ms is not None:
                     # In MariaDB: max_statement_time in seconds; in MySQL: max_execution_time in ms
@@ -421,7 +445,24 @@ class MySQLEngineAdapter(EngineAdapter):
                     with contextlib.suppress(Exception):
                         cur.execute(f"SET SESSION max_execution_time = {int(timeout_ms)};")
 
-                cur.execute(sql, params)
+                exec_sql = sql
+                exec_params = params
+                if isinstance(params, dict):
+                    sql_params = {k: v for k, v in params.items() if not k.startswith("_source_")}
+                    if sql_params and _NAMED_PARAM_PATTERN.search(sql):
+                        exec_sql = _LITERAL_PERCENT_PATTERN.sub("%%", exec_sql)
+                        exec_sql = _NAMED_PARAM_PATTERN.sub(r"%(\1)s", exec_sql)
+                        exec_params = sql_params
+                    else:
+                        exec_params = None
+                elif not params:
+                    exec_params = None
+
+                dispatched = True
+                if exec_params is not None:
+                    cur.execute(exec_sql, exec_params)
+                else:
+                    cur.execute(exec_sql)
                 rows: list[dict[str, Any]] = []
                 columns: list[str] = []
                 truncated = False
@@ -457,23 +498,30 @@ class MySQLEngineAdapter(EngineAdapter):
         except Exception as exc:
             dur = (time.perf_counter() - t0) * 1000.0
             norm_err = self.normalize_error(exc)
+            lost_connection = norm_err.native_code in {"2006", "2013", "2055"}
+            unknown_write = dispatched and lost_connection and not read_only
+            if lost_connection:
+                self.disconnect()
             if raise_on_error:
                 raise norm_err from exc
             return ExecutionResult(
                 schema_version="1.0",
                 step_id=sid,
-                status="error",
+                status="outcome_unknown" if unknown_write else "error",
                 rows_affected=0,
                 columns=[],
                 rows=[],
                 truncated=False,
                 execution_time_ms=round(dur, 2),
-                transaction_outcome="rolled_back" if self._in_transaction else "non_transactional",
-                cancellation_state="not_cancelled",
+                transaction_outcome="outcome_unknown" if unknown_write else "non_transactional",
+                cancellation_state="outcome_unknown" if unknown_write else "not_cancelled",
                 verification_result=VerificationResult(passed=False, details=str(exc)),
                 error_code=norm_err.error_code.value,
                 error_message=str(exc),
             )
+        finally:
+            if own_read_transaction and self._in_transaction:
+                self.rollback()
 
     def begin(self, *, read_only: bool = False, immediate: bool = False) -> None:
         """Start a new transaction."""

@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from sqlglot import exp
+
 from unsql.domain.contracts import (
     ExecutionResult,
     Postcondition,
@@ -25,7 +27,7 @@ from unsql.domain.ids import StepID
 from unsql.domain.tickets import mint_execution_ticket
 from unsql.engines.base import EngineAdapter
 from unsql.sql.analyzer import analyze_statement
-from unsql.sql.parser import parse_statement
+from unsql.sql.parser import ParsedStatement, parse_statement
 
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _QUALIFIED_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$")
@@ -43,13 +45,27 @@ def _validate_identifier(name: str, *, allow_qualified: bool = False) -> str:
     return name
 
 
-def _quote_identifier(name: str) -> str:
+def _quote_identifier(name: str, engine: str) -> str:
     """Safely quote a SQL identifier, preserving schema qualification."""
     _validate_identifier(name, allow_qualified=True)
-    if "." in name:
-        parts = name.split(".", 1)
-        return f'"{parts[0]}"."{parts[1]}"'
-    return f'"{name}"'
+    if engine in {"mysql", "mariadb"}:
+        return ".".join(f"`{part}`" for part in name.split("."))
+    if engine == "mssql":
+        return ".".join(f"[{part}]" for part in name.split("."))
+    if engine in {"oracle", "db2"}:
+        return ".".join(f'"{part.upper()}"' for part in name.split("."))
+    return ".".join(f'"{part}"' for part in name.split("."))
+
+
+def _build_limit_one_query(select_expr: str, quoted_table: str, where_sql: str, engine: str) -> str:
+    """Build a deterministic single-row probe query adapted to the engine's limit dialect."""
+    eng = (engine or "").lower()
+    if eng in ("mssql", "access"):
+        return f"SELECT TOP 1 {select_expr} FROM {quoted_table}{where_sql};"
+    elif eng in ("oracle", "db2"):
+        return f"SELECT {select_expr} FROM {quoted_table}{where_sql} FETCH FIRST 1 ROWS ONLY;"
+    else:
+        return f"SELECT {select_expr} FROM {quoted_table}{where_sql} LIMIT 1;"
 
 
 @dataclass(frozen=True)
@@ -118,8 +134,13 @@ class DerivedResultTracker:
         return self._step_results.get(step_id)
 
 
-def _build_where_clause(conditions: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def _build_where_clause(conditions: Any, engine: str) -> tuple[str, dict[str, Any]]:
     """Build a deterministic parameterized WHERE clause and parameter dictionary."""
+    if not isinstance(conditions, dict):
+        raise ValidationError(
+            "Verification conditions must be an object keyed by column name",
+            error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+        )
     if not conditions:
         return "", {}
 
@@ -128,7 +149,7 @@ def _build_where_clause(conditions: dict[str, Any]) -> tuple[str, dict[str, Any]
 
     for idx, (col_name, val) in enumerate(sorted(conditions.items())):
         _validate_identifier(col_name)
-        quoted_col = f'"{col_name}"'
+        quoted_col = _quote_identifier(col_name, engine)
         if val is None:
             where_parts.append(f"{quoted_col} IS NULL")
         else:
@@ -136,6 +157,8 @@ def _build_where_clause(conditions: dict[str, Any]) -> tuple[str, dict[str, Any]
             where_parts.append(f"{quoted_col} = :{param_key}")
             bind_params[param_key] = val
 
+    if not where_parts:
+        return "", {}
     return " WHERE " + " AND ".join(where_parts), bind_params
 
 
@@ -144,6 +167,8 @@ def _execute_verification_read(
     sql: str,
     parameters: dict[str, Any],
     step_id: str | None = None,
+    *,
+    timeout_ms: int | None = None,
 ) -> ExecutionResult:
     """Execute a deterministic verification query under engine read-only enforcement."""
     dialect = adapter.context.engine
@@ -174,7 +199,26 @@ def _execute_verification_read(
         parameter_digest=analyzed.parameter_digest,
         step_id=sid,
         read_only=True,
+        timeout_ms=timeout_ms,
     )
+
+
+def count_unfiltered_postgres_write(
+    adapter: EngineAdapter, statement: ParsedStatement, step_id: str
+) -> int | None:
+    """Count visible target rows for simple unfiltered DML without running the write."""
+    mutation = statement.ast
+    if statement.dialect != "postgres" or not isinstance(mutation, (exp.Delete, exp.Update)):
+        return None
+    if not isinstance(mutation.this, exp.Table) or any(
+        mutation.args.get(key) for key in ("where", "with_", "from_", "using", "only", "limit")
+    ):
+        return None
+    target = mutation.this.copy()
+    target.set("alias", None)
+    query = exp.select("COUNT(*) AS row_count").from_(target).sql(dialect="postgres")
+    result = _execute_verification_read(adapter, query, {}, step_id, timeout_ms=2_000)
+    return int(result.rows[0]["row_count"]) if result.status == "ok" and result.rows else None
 
 
 def verify_postconditions(  # noqa: PLR0912, PLR0915
@@ -200,6 +244,7 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
 
     failures: list[PostconditionFailure] = []
     snapshot: SchemaSnapshot | None = None
+    engine = adapter.context.engine
 
     def get_snapshot() -> SchemaSnapshot:
         nonlocal snapshot
@@ -210,12 +255,21 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
     for pc in postconditions:
         ptype = pc.type
         params = pc.parameters
+        where_sql = ""
+        binds: dict[str, Any] = {}
+        if ptype in {"row_exists", "row_absent", "row_count_equals", "column_value_equals"}:
+            conditions = params.get("conditions", params.get("where", {}))
+            try:
+                where_sql, binds = _build_where_clause(conditions, engine)
+            except ValidationError as exc:
+                failures.append(PostconditionFailure(pc, str(exc)))
+                continue
 
         if ptype == "result_shape":
-            if execution_result is None:
+            if execution_result is None or execution_result.status != "ok":
                 failures.append(
                     PostconditionFailure(
-                        pc, "ExecutionResult required to verify result_shape postcondition"
+                        pc, "A successful execution result is required to verify its shape"
                     )
                 )
                 continue
@@ -234,6 +288,11 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 continue
 
             exact_rows = params.get("exact_rows")
+            if execution_result.truncated and (
+                exact_rows is not None or params.get("max_rows") is not None
+            ):
+                failures.append(PostconditionFailure(pc, "Result rows were truncated"))
+                continue
             if exact_rows is not None and len(execution_result.rows) != int(exact_rows):
                 failures.append(
                     PostconditionFailure(
@@ -264,14 +323,58 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 continue
 
         elif ptype in {"row_exists", "row_absent"}:
-            table_name = str(params.get("table", ""))
-            quoted_table = _quote_identifier(table_name)
-            conditions = params.get("conditions") or params.get("where") or {}
-            where_sql, binds = _build_where_clause(conditions)
+            table_name = str(
+                params.get("table")
+                or params.get("name")
+                or params.get("target")
+                or params.get("table_name")
+                or ""
+            ).strip()
+            if not table_name:
+                if (
+                    execution_result is not None
+                    and execution_result.status == "ok"
+                    and execution_result.columns
+                ):
+                    has_row = len(execution_result.rows) > 0
+                    if ptype == "row_exists" and not has_row:
+                        failures.append(PostconditionFailure(pc, "No rows returned by query"))
+                    elif ptype == "row_absent" and has_row:
+                        failures.append(
+                            PostconditionFailure(pc, "Rows unexpectedly returned by query")
+                        )
+                    continue
+                failures.append(
+                    PostconditionFailure(pc, f"Missing table parameter for postcondition '{ptype}'")
+                )
+                continue
+            snap = get_snapshot()
+            known_tables = {t.name.lower() for t in snap.tables} | {
+                v.name.lower() for v in snap.views
+            }
+            if table_name.lower() not in known_tables:
+                # If checking an object that is actually a trigger, routine, or package in schema
+                is_trg = any(tr.name.lower() == table_name.lower() for tr in snap.triggers)
+                is_rtn = any(r.name.lower() == table_name.lower() for r in snap.routines)
+                if is_trg or is_rtn:
+                    if ptype == "row_absent":
+                        failures.append(
+                            PostconditionFailure(
+                                pc, f"Object {table_name!r} unexpectedly exists in schema"
+                            )
+                        )
+                    continue
+
+            quoted_table = _quote_identifier(table_name, engine)
 
             # Safe deterministic SQL: quoted identifiers and parameterized values
-            query = f"SELECT 1 AS probe FROM {quoted_table}{where_sql} LIMIT 1;"  # noqa: S608
+            query = _build_limit_one_query(
+                "1 AS probe", quoted_table, where_sql, adapter.context.engine
+            )
             res = _execute_verification_read(adapter, query, binds, step_id=step_id)
+            if res.status != "ok":
+                failures.append(PostconditionFailure(pc, f"Could not verify rows in {table_name}"))
+                continue
             has_row = len(res.rows) > 0
 
             if ptype == "row_exists" and not has_row:
@@ -288,41 +391,81 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 )
 
         elif ptype == "row_count_equals":
-            table_name = str(params.get("table", ""))
-            quoted_table = _quote_identifier(table_name)
-            expected_count = int(params.get("expected", 0))
-            conditions = params.get("conditions") or params.get("where") or {}
-            where_sql, binds = _build_where_clause(conditions)
+            table_name = str(
+                params.get("table")
+                or params.get("name")
+                or params.get("target")
+                or params.get("table_name")
+                or ""
+            ).strip()
+            expected_count = params.get("expected", params.get("count", params.get("expected_count")))
+            if type(expected_count) is not int or expected_count < 0:
+                failures.append(
+                    PostconditionFailure(pc, "Expected row count must be a nonnegative integer")
+                )
+                continue
 
-            # Safe deterministic SQL: quoted identifiers and parameterized values
-            query = f"SELECT COUNT(*) AS row_cnt FROM {quoted_table}{where_sql};"  # noqa: S608
-            res = _execute_verification_read(adapter, query, binds, step_id=step_id)
-            actual_count = int(res.rows[0]["row_cnt"]) if res.rows else 0
+            if table_name:
+                quoted_table = _quote_identifier(table_name, engine)
+                query = f"SELECT COUNT(*) AS row_cnt FROM {quoted_table}{where_sql};"  # noqa: S608
+                res = _execute_verification_read(adapter, query, binds, step_id=step_id)
+                if res.status != "ok" or not res.rows or not res.columns:
+                    failures.append(PostconditionFailure(pc, f"Could not count rows in {table_name}"))
+                    continue
+                actual_count = int(res.rows[0][res.columns[0]])
+                target = table_name
+            elif (
+                not conditions
+                and execution_result is not None
+                and execution_result.status == "ok"
+                and execution_result.columns
+                and not execution_result.truncated
+            ):
+                actual_count = len(execution_result.rows)
+                target = "the result"
+            else:
+                failures.append(PostconditionFailure(pc, "A table or complete result is required"))
+                continue
 
             if actual_count != expected_count:
                 failures.append(
                     PostconditionFailure(
                         pc,
-                        f"Expected {expected_count} rows in {table_name}, observed {actual_count}",
+                        f"Expected {expected_count} rows in {target}, observed {actual_count}",
                     )
                 )
 
         elif ptype == "column_value_equals":
-            table_name = str(params.get("table", ""))
-            column_name = str(params.get("column", ""))
-            expected_val = params.get("expected")
-            quoted_table = _quote_identifier(table_name)
+            table_name = str(
+                params.get("table")
+                or params.get("name")
+                or params.get("target")
+                or params.get("table_name")
+                or ""
+            ).strip()
+            column_name = str(params.get("column") or params.get("col") or "").strip()
+            if not table_name or not column_name:
+                failures.append(
+                    PostconditionFailure(
+                        pc, f"Missing table or column parameter for postcondition '{ptype}'"
+                    )
+                )
+                continue
+            quoted_table = _quote_identifier(table_name, engine)
             _validate_identifier(column_name)
-            quoted_column = f'"{column_name}"'
-
-            conditions = params.get("conditions") or params.get("where") or {}
-            where_sql, binds = _build_where_clause(conditions)
+            if "expected" not in params:
+                failures.append(PostconditionFailure(pc, "Expected column value is required"))
+                continue
+            expected_val = params.get("expected")
+            quoted_column = _quote_identifier(column_name, engine)
 
             # Safe deterministic SQL: quoted identifiers and parameterized values
-            query = f"SELECT {quoted_column} AS col_val FROM {quoted_table}{where_sql} LIMIT 1;"  # noqa: S608
+            query = _build_limit_one_query(
+                f"{quoted_column} AS col_val", quoted_table, where_sql, adapter.context.engine
+            )
             res = _execute_verification_read(adapter, query, binds, step_id=step_id)
 
-            if not res.rows:
+            if res.status != "ok" or not res.rows or not res.columns:
                 failures.append(
                     PostconditionFailure(
                         pc,
@@ -333,7 +476,7 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                     )
                 )
             else:
-                actual_val = res.rows[0]["col_val"]
+                actual_val = res.rows[0][res.columns[0]]
                 if actual_val != expected_val:
                     failures.append(
                         PostconditionFailure(
@@ -346,7 +489,18 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                     )
 
         elif ptype == "table_exists":
-            table_name = str(params.get("table") or params.get("name", ""))
+            table_name = str(
+                params.get("table")
+                or params.get("name")
+                or params.get("target")
+                or params.get("table_name")
+                or ""
+            ).strip()
+            if not table_name:
+                failures.append(
+                    PostconditionFailure(pc, f"Missing table parameter for postcondition '{ptype}'")
+                )
+                continue
             _validate_identifier(table_name)
             snap = get_snapshot()
             exists = any(t.name.lower() == table_name.lower() for t in snap.tables)
@@ -356,7 +510,18 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 )
 
         elif ptype == "table_absent":
-            table_name = str(params.get("table") or params.get("name", ""))
+            table_name = str(
+                params.get("table")
+                or params.get("name")
+                or params.get("target")
+                or params.get("table_name")
+                or ""
+            ).strip()
+            if not table_name:
+                failures.append(
+                    PostconditionFailure(pc, f"Missing table parameter for postcondition '{ptype}'")
+                )
+                continue
             _validate_identifier(table_name)
             snap = get_snapshot()
             exists = any(t.name.lower() == table_name.lower() for t in snap.tables)
@@ -366,8 +531,21 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 )
 
         elif ptype == "column_exists":
-            table_name = str(params.get("table", ""))
-            column_name = str(params.get("column", ""))
+            table_name = str(
+                params.get("table")
+                or params.get("name")
+                or params.get("target")
+                or params.get("table_name")
+                or ""
+            ).strip()
+            column_name = str(params.get("column") or params.get("col") or "").strip()
+            if not table_name or not column_name:
+                failures.append(
+                    PostconditionFailure(
+                        pc, f"Missing table or column parameter for postcondition '{ptype}'"
+                    )
+                )
+                continue
             _validate_identifier(table_name)
             _validate_identifier(column_name)
             snap = get_snapshot()
@@ -407,6 +585,9 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
         elif ptype == "object_absent":
             obj_name = str(params.get("name") or params.get("object", ""))
             obj_kind = params.get("kind")
+            if obj_kind not in (None, "table", "view", "index", "trigger", "routine"):
+                failures.append(PostconditionFailure(pc, "Unknown object kind"))
+                continue
             _validate_identifier(obj_name)
             snap = get_snapshot()
             found = False

@@ -30,43 +30,43 @@ type Session interface {
 
 // FindCoreCommand locates the command and arguments to start the unsql ui-server.
 func FindCoreCommand() (string, []string, error) {
+	var exe string
+	var args []string
+
 	// 1. Explicit UNSQL_CORE environment override
 	if envCore := strings.TrimSpace(os.Getenv("UNSQL_CORE")); envCore != "" {
 		parts := strings.Fields(envCore)
 		if len(parts) > 0 {
-			return parts[0], parts[1:], nil
+			exe = parts[0]
+			args = parts[1:]
 		}
+	} else if p, err := exec.LookPath("unsql"); err == nil {
+		exe = p
+		args = []string{"ui-server"}
+	} else if info, err := os.Stat(filepath.Join(".venv", "Scripts", "unsql.exe")); err == nil && !info.IsDir() {
+		exe = filepath.Join(".venv", "Scripts", "unsql.exe")
+		args = []string{"ui-server"}
+	} else if info, err := os.Stat(filepath.Join(".venv", "bin", "unsql")); err == nil && !info.IsDir() {
+		exe = filepath.Join(".venv", "bin", "unsql")
+		args = []string{"ui-server"}
+	} else if p, err := exec.LookPath("uv"); err == nil {
+		exe = p
+		args = []string{"run", "unsql", "ui-server"}
+	} else if p, err := exec.LookPath("python"); err == nil {
+		exe = p
+		args = []string{"-m", "unsql.cli", "ui-server"}
+	} else if p, err := exec.LookPath("python3"); err == nil {
+		exe = p
+		args = []string{"-m", "unsql.cli", "ui-server"}
+	} else {
+		return "", nil, errors.New("failed to find unsql core executable (set UNSQL_CORE or ensure unsql/uv/python is on PATH)")
 	}
 
-	// 2. Look for unsql on PATH
-	if p, err := exec.LookPath("unsql"); err == nil {
-		return p, []string{"ui-server"}, nil
+	if db := strings.TrimSpace(os.Getenv("UNSQL_DB")); db != "" {
+		args = append(args, "--db", db)
 	}
 
-	// 3. Look for virtualenv unsql (.venv/Scripts/unsql.exe on Windows, .venv/bin/unsql on Unix)
-	venvExeWin := filepath.Join(".venv", "Scripts", "unsql.exe")
-	if info, err := os.Stat(venvExeWin); err == nil && !info.IsDir() {
-		return venvExeWin, []string{"ui-server"}, nil
-	}
-	venvExeUnix := filepath.Join(".venv", "bin", "unsql")
-	if info, err := os.Stat(venvExeUnix); err == nil && !info.IsDir() {
-		return venvExeUnix, []string{"ui-server"}, nil
-	}
-
-	// 4. Look for uv on PATH to run via uv run
-	if p, err := exec.LookPath("uv"); err == nil {
-		return p, []string{"run", "unsql", "ui-server"}, nil
-	}
-
-	// 5. Look for python on PATH
-	if p, err := exec.LookPath("python"); err == nil {
-		return p, []string{"-m", "unsql.cli", "ui-server"}, nil
-	}
-	if p, err := exec.LookPath("python3"); err == nil {
-		return p, []string{"-m", "unsql.cli", "ui-server"}, nil
-	}
-
-	return "", nil, errors.New("failed to find unsql core executable (set UNSQL_CORE or ensure unsql/uv/python is on PATH)")
+	return exe, args, nil
 }
 
 // ProcessSession manages a live subprocess running `unsql ui-server`.

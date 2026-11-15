@@ -84,7 +84,7 @@ SQLITE_CAPABILITIES = EngineCapabilities(
     write_observation=True,
     read_only_transactions=True,  # PRAGMA query_only=ON / URI mode=ro
     server_side_cursors=False,
-    supported_languages=["sql"],
+    supported_languages=["sql", "sqlite_trigger"],
 )
 
 POSTGRES_CAPABILITIES = EngineCapabilities(
@@ -142,7 +142,7 @@ MYSQL_CAPABILITIES = EngineCapabilities(
     write_observation=True,
     read_only_transactions=True,
     server_side_cursors=False,
-    supported_languages=["sql"],
+    supported_languages=["sql", "mysql"],
 )
 
 MARIADB_CAPABILITIES = EngineCapabilities(
@@ -160,7 +160,7 @@ MARIADB_CAPABILITIES = EngineCapabilities(
     write_observation=True,
     read_only_transactions=True,
     server_side_cursors=False,
-    supported_languages=["sql"],
+    supported_languages=["sql", "mariadb"],
 )
 
 ORACLE_CAPABILITIES = EngineCapabilities(

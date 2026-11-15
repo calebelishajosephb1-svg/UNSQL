@@ -58,6 +58,7 @@ scalar = [
     "current_time",
     "current_timestamp",
     "date_part",
+    "extract",
     "date_trunc",
     "age",
     "cast",
@@ -94,6 +95,7 @@ scalar = [
     "regexp_split_to_table",
     # Array functions
     "array",
+    "cardinality",
     "array_length",
     "array_lower",
     "array_upper",
@@ -110,6 +112,10 @@ scalar = [
     "array_positions",
     "unnest",
     "generate_series",
+    "lpad",
+    "rpad",
+    "position",
+    "starts_with",
 ]
 aggregate = [
     "avg",

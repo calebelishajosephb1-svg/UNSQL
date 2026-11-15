@@ -51,6 +51,7 @@ scalar = [
     "cast",
     # Date / Time
     "sysdate",
+    "sys_connect_by_path",
     "current_date",
     "systimestamp",
     "current_timestamp",

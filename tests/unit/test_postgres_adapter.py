@@ -320,3 +320,20 @@ def test_trigger_introspection(pg_adapter: PostgresEngineAdapter) -> None:
     assert trg["table"] == "test_pg_users"
     assert trg["timing"] in ("AFTER", "after")
     assert "INSERT" in trg["event"]
+
+
+def test_postgres_operator_intervention_disconnect_normalization() -> None:
+    """SQLSTATE 57P operator intervention codes normalize to ENGINE_CONNECT_FAILED."""
+    ctx = create_postgres_context()
+    adapter = PostgresEngineAdapter(ctx)
+
+    class DummyInterventionError(Exception):
+        def __init__(self, code: str) -> None:
+            self.sqlstate = code
+
+    for code in ("57P01", "57P02", "57P03", "57P04", "57P05"):
+        err = DummyInterventionError(code)
+        norm = adapter.normalize_error(err)
+        assert norm.error_code == ErrorCode.ENGINE_CONNECT_FAILED, f"Failed for {code}"
+        assert norm.native_code == code
+

@@ -183,3 +183,60 @@ func TestConnectionFormSecretRefEnforcement(t *testing.T) {
 		t.Fatalf("zero secret check failed: %v", err)
 	}
 }
+
+func TestExportDialogNavigationAndSubmission(t *testing.T) {
+	// 1. Initial creation with default values
+	dialog := NewExportDialogState("SELECT * FROM payees WHERE balance > 0", "payees.csv")
+	if dialog.ActiveField != 0 {
+		t.Fatalf("expected ActiveField=0 (Query), got %d", dialog.ActiveField)
+	}
+	rendered := dialog.Render(80)
+	if !strings.Contains(rendered, "EXPORT QUERY TO CSV") {
+		t.Fatalf("rendered output missing title header:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "payees.csv") {
+		t.Fatalf("rendered output missing default filename:\n%s", rendered)
+	}
+
+	// 2. Navigation between Query and Filename fields
+	_, _, _ = dialog.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if dialog.ActiveField != 1 {
+		t.Fatalf("expected ActiveField=1 after Tab, got %d", dialog.ActiveField)
+	}
+	_, _, _ = dialog.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if dialog.ActiveField != 0 {
+		t.Fatalf("expected ActiveField=0 after second Tab, got %d", dialog.ActiveField)
+	}
+
+	// 3. Empty query validation error
+	dialog.QueryInput.SetValue("")
+	req, closed, _ := dialog.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if closed || req != nil {
+		t.Fatal("dialog should not submit with empty query")
+	}
+	if dialog.ErrorMessage == "" || !strings.Contains(dialog.ErrorMessage, "Query is required") {
+		t.Fatalf("expected validation error for empty query, got: %s", dialog.ErrorMessage)
+	}
+
+	// 4. Successful submission
+	dialog.QueryInput.SetValue("SELECT id, name FROM users;")
+	dialog.FileInput.SetValue("users_export")
+	req, closed, _ = dialog.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !closed || req == nil {
+		t.Fatal("expected dialog to close and return valid ExportRequest on Enter")
+	}
+	if req.Query != "SELECT id, name FROM users;" {
+		t.Fatalf("unexpected query: %s", req.Query)
+	}
+	// Verify automatic .csv extension appending
+	if req.Filename != "users_export.csv" {
+		t.Fatalf("expected automatic .csv extension, got: %s", req.Filename)
+	}
+
+	// 5. Esc closes without submission
+	dialog2 := NewExportDialogState("", "")
+	req2, closed2, _ := dialog2.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !closed2 || req2 != nil {
+		t.Fatal("expected dialog to close without request on Esc")
+	}
+}

@@ -23,9 +23,10 @@ from unsql.domain.contracts import (
     RiskClass,
     SchemaSnapshot,
 )
+from unsql.domain.errors import ErrorCode, ValidationError
 from unsql.domain.ids import StepID
-from unsql.sql.outline_analyzer import OutlineAnalyzer
-from unsql.sql.parser import ParsedStatement
+from unsql.sql.outline_analyzer import OutlineAnalyzer, postgres_security_definer
+from unsql.sql.parser import ParsedStatement, parse_statement
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,9 @@ _SQLITE_READONLY_PRAGMAS = {
     "index_xinfo",
     "database_list",
 }
+SQLITE_PRAGMA_TABLES = frozenset(
+    f"pragma_{name}" for name in _SQLITE_READONLY_PRAGMAS if name != "database_list"
+)
 
 
 def compute_sha256(data: Any) -> str:
@@ -137,6 +141,10 @@ def _extract_table_name(tbl: exp.Table | None, dialect: str = "") -> str | None:
     quoted = False
     if hasattr(tbl.this, "args"):
         quoted = bool(tbl.this.args.get("quoted", False))
+    if isinstance(tbl.this, (exp.Anonymous, exp.Func)):
+        fn_name = tbl.this.name or str(getattr(tbl.this, "this", "") or "")
+        fn_name = fn_name.split("(")[0].strip("\"'`[] ")
+        return fn_name if fn_name else None
     if not name and tbl.this:
         raw_str = str(tbl.this)
         quoted = quoted or raw_str.startswith(('"', "'", "`", "["))
@@ -254,20 +262,51 @@ def _extract_resources(
     read: set[str] = set()
     targets: list[ResolvedTarget] = []
 
-    cte_names = {cte.alias_or_name.strip() for cte in ast.find_all(exp.CTE) if cte.alias_or_name}
+    ctes = {cte.alias_or_name.casefold(): cte for cte in ast.find_all(exp.CTE) if cte.alias_or_name}
 
-    if kind in ("insert", "update", "delete", "ddl"):
-        for tbl in ast.find_all(exp.Table):
-            t_name = _extract_table_name(tbl, dialect=dialect)
-            if t_name and t_name not in cte_names:
-                written.add(t_name)
-                targets.append(ResolvedTarget(name=t_name, kind="table"))
-                if kind != "ddl":
-                    break
+    def is_cte_reference(table: exp.Table) -> bool:
+        return not table.db and not table.catalog and table.name.casefold() in ctes
+
+    def add_written_table(table: exp.Table) -> None:
+        name = _extract_table_name(table, dialect=dialect)
+        if name and name not in written:
+            written.add(name)
+            targets.append(ResolvedTarget(name=name, kind="table"))
+
+    if isinstance(ast, exp.Create) and isinstance(ast.expression, exp.Query):
+        target = ast.this.this if isinstance(ast.this, exp.Schema) else ast.this
+        if isinstance(target, exp.Table):
+            add_written_table(target)
+    elif kind == "ddl":
+        for table in ast.find_all(exp.Table):
+            if not is_cte_reference(table):
+                add_written_table(table)
+
+    if isinstance(ast, exp.Select) and dialect in {"postgres", "tsql"}:
+        into = ast.args.get("into")
+        if isinstance(into, exp.Into) and isinstance(into.this, exp.Table):
+            add_written_table(into.this)
+
+    for mutation in ast.find_all(exp.Insert, exp.Update, exp.Delete, exp.Merge):
+        target = mutation.this
+        if isinstance(target, exp.Schema):
+            target = target.this
+        if not isinstance(target, exp.Table):
+            continue
+        if is_cte_reference(target):
+            for table in ctes[target.name.casefold()].find_all(exp.Table):
+                if not is_cte_reference(table):
+                    add_written_table(table)
+        else:
+            add_written_table(target)
+        for join in target.args.get("joins") or []:
+            for table in join.find_all(exp.Table):
+                if not is_cte_reference(table):
+                    add_written_table(table)
 
     for tbl in ast.find_all(exp.Table):
         t_name = _extract_table_name(tbl, dialect=dialect)
-        if t_name and t_name not in cte_names and t_name not in written:
+        if t_name and not is_cte_reference(tbl) and t_name not in written:
             read.add(t_name)
 
     return sorted(read), sorted(written), targets
@@ -308,8 +347,8 @@ def _extract_eq_columns(cond: Expr) -> dict[str, Expr]:
 
 def _validate_where_ast(ast: Expr) -> tuple[Expr | None, str | None]:
     """Validate WHERE AST structure per D-80."""
-    where_node = ast.find(exp.Where)
-    if where_node is None or where_node.this is None:
+    where_node = ast.args.get("where")
+    if not isinstance(where_node, exp.Where) or where_node.this is None:
         return None, "No WHERE clause present on mutating statement"
     cond = where_node.this
     if list(cond.find_all(exp.Or)):
@@ -352,7 +391,7 @@ def _check_d80_bounded_proof(
         if c.type in ("primary_key", "unique")
     ]
     for idx in tbl_meta.indexes:
-        if idx.unique:
+        if idx.unique and not idx.partial:
             candidate_keys.append(("unique_index", [col.lower() for col in idx.columns]))
 
     eq_set = set(eq_cols.keys())
@@ -383,6 +422,10 @@ _SKIP_FUNC_NODES = (
     exp.DiToDate,
     exp.TsOrDsAdd,
     exp.TsOrDsDiff,
+    exp.Array,
+    exp.Slice,
+    exp.Bracket,
+    exp.Interval,
 )
 
 _SQLGLOT_KEY_TO_SQLITE = {
@@ -417,10 +460,7 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
             return qualified_name
 
     if isinstance(func, (exp.Anonymous, getattr(exp, "AnonymousAggFunc", exp.Anonymous))):
-        name = str(func.this).strip().lower()
-        if "." in name:
-            name = name.split(".")[-1]
-        return name
+        return str(func.this).strip().lower()
 
     sn = (
         func.sql_name().lower()
@@ -438,7 +478,7 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
         if func.key.lower() in _SQLGLOT_KEY_TO_POSTGRES:
             return _SQLGLOT_KEY_TO_POSTGRES[func.key.lower()]
         try:
-            native_sql = func.sql(dialect="postgres").split("(")[0].strip().lower()
+            native_sql = func.sql(dialect="postgres").split("(")[0].split("[")[0].strip().lower()
             if native_sql and not any(ch in native_sql for ch in " ,;:"):
                 return native_sql
         except Exception as exc:
@@ -487,6 +527,8 @@ def _validate_functions(
         (findings, has_denied, has_user_defined)
     """
     allowed, denied = _load_function_lists(dialect)
+    if dialect == "sqlite":
+        allowed = allowed | SQLITE_PRAGMA_TABLES
     findings: list[str] = []
     has_denied = False
     has_user_defined = False
@@ -499,23 +541,40 @@ def _validate_functions(
     for func in ast.find_all(exp.Anonymous, exp.Func):
         if isinstance(func, _SKIP_FUNC_NODES):
             continue
+        # SQLGlot models the unquoted array quantifier as an anonymous function.
+        if (
+            dialect == "postgres"
+            and isinstance(func, exp.Anonymous)
+            and isinstance(func.this, str)
+            and func.this.casefold() in {"all", "any", "some"}
+            and isinstance(func.parent, (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE))
+            and func.parent.expression is func
+            and len(func.expressions) == 1
+        ):
+            continue
         func_name = _extract_function_name(func, dialect=dialect)
         if not func_name:
             continue
         low_name = func_name.lower()
-        if low_name in denied or any(low_name.startswith(f"{d}.") for d in denied):
+        qualifier, _, base_name = low_name.rpartition(".")
+        if base_name in denied or any(low_name.startswith(f"{d}.") for d in denied):
             findings.append(f"Explicitly denied function called: {func_name}")
             has_denied = True
-        elif allowed and low_name not in allowed:
-            if low_name in snapshot_routines:
-                if low_name in pinned_lower:
-                    findings.append(f"Pinned user-defined function called: {func_name} (D-124)")
-                else:
-                    findings.append(f"User-defined function called: {func_name} (D-124)")
-                    has_user_defined = True
+            continue
+        if dialect == "postgres" and qualifier == "pg_catalog" and base_name in allowed:
+            continue
+        is_known_routine = base_name in snapshot_routines or low_name in snapshot_routines
+        if dialect == "oracle" and qualifier in snapshot_routines:
+            is_known_routine = True
+        if is_known_routine:
+            if low_name in pinned_lower:
+                findings.append(f"Pinned user-defined function called: {func_name} (D-124)")
             else:
-                findings.append(f"Function not in allow-list: {func_name}")
-                has_denied = True
+                findings.append(f"User-defined function called: {func_name} (D-124)")
+                has_user_defined = True
+        elif allowed and (qualifier or base_name not in allowed):
+            findings.append(f"Function not in allow-list: {func_name}")
+            has_denied = True
 
     return findings, has_denied, has_user_defined
 
@@ -529,6 +588,9 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
     findings: list[str],
 ) -> tuple[RiskClass, dict[str, Any] | None]:
     upper_sql = raw_sql.upper()
+    if any(node is not ast for node in ast.find_all(exp.Insert, exp.Update, exp.Delete, exp.Merge)):
+        findings.append("Multiple mutation scopes detected (broad write)")
+        return "broad_write", None
     if "MERGE" in upper_sql or isinstance(ast, exp.Merge):
         findings.append("MERGE statement detected (broad write)")
         return "broad_write", None
@@ -591,11 +653,21 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
         return "bounded_write", {"type": "insert_values", "target": target_table}
 
     # update or delete
+    if isinstance(ast.this, exp.Table) and ast.this.args.get("joins"):
+        findings.append("Joined mutation target detected (broad write)")
+        return "broad_write", None
     if kind == "update" and bool(ast.args.get("from_")):
         findings.append("UPDATE ... FROM detected (broad write)")
         return "broad_write", None
     if kind == "delete" and bool(ast.args.get("using")):
         findings.append("DELETE ... USING detected (broad write)")
+        return "broad_write", None
+    if (
+        isinstance(ast.this, exp.Table)
+        and target_table
+        and ast.this.name.casefold() != target_table.casefold()
+    ):
+        findings.append("Mutation target resolved indirectly (broad write)")
         return "broad_write", None
 
     if not target_table or has_trg:
@@ -624,7 +696,7 @@ def _classify_ddl_risk(ast: Expr, raw_sql: str) -> RiskClass:
 
 def _classify_select_risk(ast: Expr, raw_sql: str, findings: list[str]) -> RiskClass:  # noqa: PLR0911
     upper = raw_sql.upper()
-    if upper.startswith("EXPLAIN") and "ANALYZE" in upper:
+    if upper.startswith("EXPLAIN") and re.search(r"\bANALY[ZS]E\b", upper):
         if any(term in upper for term in ("DROP", "TRUNCATE", "ALTER", "CREATE")):
             findings.append("EXPLAIN ANALYZE on DDL is prohibited (D-126)")
             return "unknown"
@@ -635,6 +707,8 @@ def _classify_select_risk(ast: Expr, raw_sql: str, findings: list[str]) -> RiskC
             findings.append("EXPLAIN ANALYZE on mutating statement executes real mutations (D-126)")
             return "broad_write"
         findings.append("EXPLAIN ANALYZE on SELECT runs in read-only transaction (D-126)")
+        return "read"
+    if upper.startswith("EXPLAIN"):
         return "read"
     if ast.find(exp.Lock) or re.search(
         r"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(?:KEY\s+)?SHARE\b", upper
@@ -667,6 +741,13 @@ def _determine_risk_class(
 ) -> tuple[RiskClass, dict[str, Any] | None]:
     """Determine the deterministic risk class per D-78, D-80, and D-121."""
     if ctx.has_denied_func or ctx.kind == "dynamic_or_unknown":
+        return "unknown", None
+    if (
+        ctx.has_user_defined
+        and isinstance(ctx.ast, exp.Create)
+        and ctx.ast.kind == "DOMAIN"
+    ):
+        findings.append("A domain constraint can run the referenced routine during a later write")
         return "unknown", None
     if ctx.kind == "transaction_control":
         findings.append("Transaction control statement proposed (INV-04)")
@@ -744,7 +825,7 @@ def _process_procedural_constructs(  # noqa: PLR0913, PLR0917
         observability = "unobserved"
         preview_safe = False
         if (
-            outline.kind in ("procedure", "function", "package", "package_body")
+            outline.kind in ("procedure", "function", "package")
             and outline.security_definer
         ):
             risk_class = "privileged"
@@ -812,7 +893,35 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
             step_id=step_id,
         )
 
-    kind = _classify_statement(ast, raw_sql)
+    if (
+        eff_dialect == "postgres"
+        and isinstance(ast, exp.Command)
+        and str(ast.this).upper() == "EXPLAIN"
+        and isinstance(ast.expression, exp.Literal)
+    ):
+        body = str(ast.expression.this)
+        inner_sql = re.sub(
+            r"^\s*(?:\([^()]*\)\s*|(?:(?:ANALY[ZS]E|VERBOSE)\s+)*)",
+            "",
+            body,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        ast = parse_statement(inner_sql, dialect=eff_dialect).ast
+        raw_sql = f"EXPLAIN {body}"
+        kind: StatementKind = "select"
+    else:
+        kind = _classify_statement(ast, raw_sql)
+    if kind in {"update", "delete"} and isinstance(where := ast.args.get("where"), exp.Where):
+        predicate = where.this.unnest()
+        if isinstance(predicate, exp.EQ) and (
+            isinstance(predicate.left.unnest(), exp.Null)
+            or isinstance(predicate.right.unnest(), exp.Null)
+        ):
+            raise ValidationError(
+                "A WHERE equality comparison with NULL matches no rows. Use IS NULL to match NULLs.",
+                error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+            )
     read_res, write_res, targets = _extract_resources(ast, kind, dialect=eff_dialect)
     target_table = write_res[0] if write_res else None
     func_findings, has_denied_func, has_user_defined = _validate_functions(
@@ -873,6 +982,14 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
         targets = outcome.targets
         read_res = outcome.read_res
         write_res = outcome.write_res
+
+    if eff_dialect == "postgres" and kind in {"ddl", "programmable_definition"}:
+        if postgres_security_definer(raw_sql):
+            findings.append("PostgreSQL SECURITY DEFINER is disabled by default (D-123)")
+            risk_class = "privileged"
+            confidence = "outline"
+            observability = "unobserved"
+            preview_safe = False
 
     # Non-transactional DDL operations (D-126)
     if "CONCURRENTLY" in raw_sql.upper() or raw_sql.strip().upper().startswith("VACUUM"):

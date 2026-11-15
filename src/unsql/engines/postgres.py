@@ -24,11 +24,12 @@ from typing import Any, Literal
 try:
     import psycopg
     from psycopg import errors
-    from psycopg.rows import dict_row
+    from psycopg.rows import dict_row, tuple_row
 except ImportError:
     psycopg = None  # type: ignore[assignment]
     errors = None  # type: ignore[assignment]
     dict_row = None  # type: ignore[assignment]
+    tuple_row = None  # type: ignore[assignment]
 
 from unsql.domain.contracts import (
     ConnectionCapabilities,
@@ -52,7 +53,7 @@ from unsql.domain.ids import ConnectionID
 from unsql.domain.tickets import ExecutionTicket
 from unsql.engines.base import EngineAdapter, EngineHealth
 from unsql.engines.capabilities import MANAGED_POSTGRES_CAPABILITIES, POSTGRES_CAPABILITIES
-from unsql.engines.execution import ExecutionLimits
+from unsql.engines.execution import ExecutionLimits, unique_column_names
 from unsql.engines.introspection import compute_sha256
 
 logger = logging.getLogger(__name__)
@@ -697,9 +698,9 @@ class PostgresEngineAdapter(EngineAdapter):
         sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
         if sqlstate:
             state = str(sqlstate).strip().upper()
-            if state == "42601":
+            if state in {"42601", "42803", "42804", "42P19", "42P20"}:
                 return ErrorCode.ANALYSIS_UNPARSEABLE
-            if state in ("42P01", "42703"):
+            if state in {"42P01", "42702", "42703", "42P10"}:
                 return ErrorCode.ANALYSIS_AMBIGUOUS_TARGET
             if state in ("23505", "23503", "23502", "23514"):
                 return ErrorCode.ENGINE_CONSTRAINT_VIOLATION
@@ -711,7 +712,7 @@ class PostgresEngineAdapter(EngineAdapter):
                 return ErrorCode.ENGINE_CANCELLED
             if state == "55P03":
                 return ErrorCode.ENGINE_LOCK_TIMEOUT
-            if state in ("57P01", "57P02", "57P03"):
+            if state and (state.startswith("57P") or state.startswith("08") or state == "53300"):
                 return ErrorCode.ENGINE_CONNECT_FAILED
 
         if isinstance(exc, errors.SyntaxError):
@@ -794,8 +795,11 @@ class PostgresEngineAdapter(EngineAdapter):
             else:
                 exec_params = None
 
+        own_read_transaction = read_only and not self._in_transaction
         try:
-            with self._conn.cursor() as cur:
+            if own_read_transaction:
+                self.begin(read_only=True)
+            with self._conn.cursor(row_factory=tuple_row) as cur:
                 if timeout_ms is not None:
                     if self._in_transaction:
                         cur.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)};")
@@ -810,15 +814,16 @@ class PostgresEngineAdapter(EngineAdapter):
                     truncated = False
 
                     if cur.description is not None:
-                        columns = [d.name for d in cur.description]
+                        columns = unique_column_names([d.name for d in cur.description])
                         max_rows = limits.max_rows if limits else None
                         if max_rows is not None:
-                            rows = cur.fetchmany(max_rows + 1)
-                            if len(rows) > max_rows:
-                                rows = rows[:max_rows]
+                            fetched = cur.fetchmany(max_rows + 1)
+                            if len(fetched) > max_rows:
+                                fetched = fetched[:max_rows]
                                 truncated = True
                         else:
-                            rows = cur.fetchall()
+                            fetched = cur.fetchall()
+                        rows = [dict(zip(columns, row, strict=True)) for row in fetched]
                 finally:
                     if timeout_ms is not None and not self._in_transaction:
                         with contextlib.suppress(Exception):
@@ -827,7 +832,7 @@ class PostgresEngineAdapter(EngineAdapter):
                 dur = (time.perf_counter() - start_time) * 1000.0
                 outcome: Literal[
                     "committed", "rolled_back", "non_transactional", "outcome_unknown"
-                ] = "committed" if not self._in_transaction else "non_transactional"
+                ] = "non_transactional" if read_only or self._in_transaction else "committed"
                 return ExecutionResult(
                     schema_version="1.0",
                     step_id=sid,
@@ -845,22 +850,17 @@ class PostgresEngineAdapter(EngineAdapter):
             dur = (time.perf_counter() - start_time) * 1000.0
             norm_err = self.normalize_error(exc)
 
+            if self._conn is not None and not self._in_transaction:
+                with contextlib.suppress(Exception):
+                    self._conn.rollback()
+
             # Check if this was a connection dropped mid-write (D-165, Packet 23.3)
-            is_conn_drop = (
-                isinstance(
-                    exc,
-                    (
-                        errors.OperationalError,
-                        errors.AdminShutdown,
-                        errors.CrashShutdown,
-                        errors.ConnectionException,
-                    ),
-                )
-                or getattr(exc, "sqlstate", None)
-                in ("57P01", "57P02", "57P03", "08000", "08003", "08006")
-                or "closed the connection" in str(exc).lower()
-                or "terminating connection" in str(exc).lower()
-                or "server closed the connection unexpectedly" in str(exc).lower()
+            state = getattr(exc, "sqlstate", None)
+            is_conn_drop = bool(
+                state and (state.startswith("08") or state.startswith("57P"))
+            ) or (
+                isinstance(exc, errors.OperationalError)
+                and state is None
             )
             is_write = (
                 not read_only
@@ -935,8 +935,11 @@ class PostgresEngineAdapter(EngineAdapter):
                 error_message=str(exc),
             )
         finally:
+            if own_read_transaction and self._in_transaction:
+                self.rollback()
             if (
                 timeout_ms is not None
+                and not own_read_transaction
                 and not self._in_transaction
                 and self._conn is not None
                 and not self._conn.closed
@@ -1013,7 +1016,8 @@ def _query_pg_tables(
         SELECT
             t.relname AS table_name,
             i.relname AS index_name,
-            ix.indisunique AS is_unique,
+            (ix.indisunique AND ix.indisvalid) AS is_unique,
+            (ix.indpred IS NOT NULL) AS is_partial,
             ARRAY(
                 SELECT pg_get_indexdef(ix.indexrelid, k + 1, true)
                 FROM generate_subscripts(ix.indkey, 1) as k
@@ -1037,7 +1041,7 @@ def _query_pg_tables(
             name=r["index_name"],
             columns=list(r["column_names"]),
             unique=r["is_unique"],
-            partial=False,
+            partial=r["is_partial"],
         )
         indexes_by_table.setdefault(tname, []).append(idx_obj)
 
@@ -1115,7 +1119,6 @@ def _query_pg_triggers(
                 CASE WHEN (t.tgtype::int & 8) = 8 THEN 'delete' ELSE NULL END,
                 CASE WHEN (t.tgtype::int & 16) = 16 THEN 'update' ELSE NULL END
             ] AS raw_events,
-            pg_get_expr(t.tgqual, t.tgrelid) AS when_clause,
             pg_get_triggerdef(t.oid, true) AS trigger_def
         FROM pg_trigger t
         JOIN pg_class c ON t.tgrelid = c.oid
@@ -1137,8 +1140,9 @@ def _query_pg_triggers(
             ]
             if not ev_list:
                 ev_list = ["insert"]
-            when_txt = tr["when_clause"]
             tr_def = tr["trigger_def"] or ""
+            when_match = re.search(r"\bWHEN\s*\((.*?)\)\s*(?:EXECUTE|FOR)\b", tr_def, re.IGNORECASE)
+            when_txt = when_match.group(1).strip() if when_match else None
             tr_hash = hashlib.sha256(tr_def.encode("utf-8")).hexdigest()
             tr_dict = {
                 "name": tr_name,

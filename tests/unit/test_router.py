@@ -58,6 +58,28 @@ def test_route_direct_sql_mutations(router: IntentRouter) -> None:
     assert router.route("DROP TABLE items").kind == RequestKind.MUTATION
 
 
+@pytest.mark.parametrize(
+    ("query", "is_sql"),
+    [
+        ("delete all employees", False),
+        ("delete the employees", False),
+        ("DELETE /* comment */ FROM employees", True),
+        ("WITH ids AS (SELECT id FROM old) DELETE FROM employees USING ids WHERE employees.id = ids.id", True),
+    ],
+)
+def test_route_postgres_delete_syntax(router: IntentRouter, query: str, is_sql: bool) -> None:
+    decision = router.route(query, dialect="postgres")
+    assert decision.kind == RequestKind.MUTATION
+    assert decision.is_sql == is_sql
+
+
+def test_route_postgres_refuses_drop_connected_database(router: IntentRouter) -> None:
+    decision = router.route("drop the database", dialect="postgres")
+    assert decision.kind == RequestKind.CLARIFICATION_NEEDED
+    assert decision.clarification_question == "PostgreSQL refuses to drop the database you are connected to."
+    assert router.route("DROP DATABASE test_db", dialect="postgres").is_sql
+
+
 def test_route_natural_language_reads(router: IntentRouter) -> None:
     """Natural language questions inquiring about data rows are routed to READ."""
     queries = [

@@ -57,7 +57,7 @@ def extract_json_from_text(text: str) -> str:
     if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
         candidate = clean[first_brace : last_brace + 1].strip()
         try:
-            json.loads(candidate)
+            json.loads(candidate, strict=False)
             return candidate
         except json.JSONDecodeError:
             pass
@@ -78,7 +78,8 @@ def validate_structured_output(raw_text: str, target_cls: type[T]) -> T:
         )
         raise ProviderFormatError(msg, details={"raw_text": raw_text})
 
-    json_str = extract_json_from_text(raw_text)
+    fenced = RE_MARKDOWN_JSON.fullmatch(stripped)
+    json_str = fenced.group(1).strip() if fenced else stripped
 
     try:
         parsed_data = json.loads(json_str)

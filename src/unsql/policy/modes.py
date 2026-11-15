@@ -106,7 +106,10 @@ def evaluate_mode_policy(  # noqa: PLR0913
     # 4. Check active TrustedSession grant (D-82, INV-07)
     if (
         trusted_session is not None
-        and ass.risk_class not in ("destructive_structural", "privileged")
+        and ass.risk_class not in (
+            "destructive_structural", "privileged",
+            "programmable_definition", "programmable_execution",
+        )
         and trusted_session.check_and_consume(
             analyzed.statement_fingerprint, ass.risk_class, now=now
         )

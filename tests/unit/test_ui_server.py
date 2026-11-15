@@ -21,9 +21,13 @@ import threading
 import time
 from typing import Any
 
+import pytest
+
 from unsql.cli import run_cli
 from unsql.domain.contracts import Actor, ConnectionCapabilities, ConnectionContext
+from unsql.domain.redaction import Redactor
 from unsql.engines.sqlite import SqliteEngineAdapter
+from unsql.events.bus import EventBus
 from unsql.policy.broker import ApprovalBroker, ApprovalRequest, InjectableApprovalBroker
 from unsql.policy.managed import load_managed_policy
 from unsql.runtime.gateway import ExecutionGateway
@@ -201,21 +205,19 @@ def test_ui_server_stdout_discipline() -> None:
 def test_ui_server_submit_query() -> None:
     app_service, adapter = _create_test_app_service(mode="plan")
     try:
-        f_hello = serialize_frame(
-            ClientHelloFrame(frame_id="f1", client_name="tui", client_version="0.1.0")
-        )
-        f_query = serialize_frame(
-            SubmitRequestFrame(frame_id="f2", request_id="r1", prompt="SELECT 42 AS val;")
-        )
-
-        in_buf = io.StringIO(f_hello + f_query)
         out_buf = io.StringIO()
         err_buf = io.StringIO()
 
-        server = UIServer(app_service, stdin=in_buf, stdout=out_buf, stderr=err_buf)
-        server.run()
-
-        time.sleep(0.1)
+        server = UIServer(app_service, stdout=out_buf, stderr=err_buf)
+        server.handle_client_frame(
+            ClientHelloFrame(frame_id="f1", client_name="tui", client_version="0.1.0")
+        )
+        server.handle_client_frame(
+            SubmitRequestFrame(frame_id="f2", request_id="r1", prompt="SELECT 42 AS val;")
+        )
+        assert server._worker_thread is not None
+        server._worker_thread.join(timeout=2)
+        assert not server._worker_thread.is_alive()
 
         frames = _parse_all_stdout_frames(out_buf.getvalue())
         # Should include: hello_ack, initial status, start status, events, finished status
@@ -225,6 +227,47 @@ def test_ui_server_submit_query() -> None:
         assert any(
             isinstance(f, StatusFrame) and "Turn finished" in (f.step_summary or "") for f in frames
         )
+        result = next(
+            f for f in frames if isinstance(f, EventFrame) and f.event_type == "query_result"
+        )
+        assert result.payload["columns"] == ["val"]
+        assert result.payload["rows"] == [[42]]
+    finally:
+        adapter.disconnect()
+
+
+def test_cli_rejects_automatic_approval_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-fixture PostgreSQL connection cannot be opened with an approval override."""
+
+    def unexpected_connection(_database: str | None) -> None:
+        pytest.fail("CLI tried to connect after receiving an unsupported approval flag")
+
+    monkeypatch.setattr("unsql.cli._create_default_adapter", unexpected_connection)
+    target = "postgresql://operator@example.invalid/ordinary"
+    for flag in ("--yes", "--auto-approve"):
+        code, _, _ = run_cli(["ui-server", "--db", target, "--mode", "build", flag])
+        assert code == 2
+
+
+def test_ui_status_redacts_resolved_secret() -> None:
+    """An exact registered secret stays out of the terminal transcript."""
+    app_service, adapter = _create_test_app_service()
+    try:
+        canary = "operator-canary-text-234"
+        app_service.orchestrator.event_bus = EventBus(Redactor(secrets=[canary]))
+        output = io.StringIO()
+        server = UIServer(app_service, stdout=output)
+        server.handle_client_frame(
+            ClientHelloFrame(frame_id="f1", client_name="tui", client_version="1.0")
+        )
+        server.handle_client_frame(
+            SubmitRequestFrame(frame_id="f2", request_id="r1", prompt=f"/help {canary}")
+        )
+        assert server._worker_thread is not None
+        server._worker_thread.join(timeout=2)
+        assert canary not in output.getvalue()
     finally:
         adapter.disconnect()
 

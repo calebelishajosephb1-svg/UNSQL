@@ -20,6 +20,7 @@ from unsql.sql.validator import (
     SchemaValidationResult,
     check_schema_drift,
     ensure_valid_for_execution,
+    is_system_catalog_object,
     validate_schema_references,
 )
 
@@ -34,6 +35,7 @@ __all__ = [
     "compute_action_fingerprint",
     "compute_parameter_digest",
     "ensure_valid_for_execution",
+    "is_system_catalog_object",
     "parse_statement",
     "split_statements",
     "validate_schema_references",

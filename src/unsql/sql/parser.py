@@ -13,8 +13,9 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import ParseError
+from sqlglot.errors import ParseError, TokenError
 from sqlglot.expressions import Expr
+from sqlglot.tokens import TokenType
 
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
 
@@ -39,26 +40,91 @@ _PROCEDURAL_START_RE = re.compile(
     re.IGNORECASE,
 )
 _PROCEDURAL_END_RE = re.compile(
-    r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;?\s*(?:/\s*)?$",
-    re.IGNORECASE,
+    r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;?\s*(?:(?:\$\$|\$[a-zA-Z0-9_]+\$)?\s*[^;]*;?|/\s*)?\s*$",
+    re.IGNORECASE | re.DOTALL,
 )
 _MULTI_STATEMENT_AFTER_END_RE = re.compile(
-    r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;\s*(?:DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b",
-    re.IGNORECASE,
+    r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;?\s*(?:(?:\$\$|\$[a-zA-Z0-9_]+\$)?\s*[^;]*;?|/\s*)?\s*;\s*(?:DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b",
+    re.IGNORECASE | re.DOTALL,
 )
+_SQLITE_WITHOUT_ROWID = re.compile(r"\s+WITHOUT\s+ROWID(?=\s*;?\s*$)", re.IGNORECASE)
+_PG_IDENTIFIER = r'(?:[a-z_][\w$]*|"(?:[^"]|"")+")'
+_PG_DOMAIN_CREATE = re.compile(
+    rf"^CREATE\s+DOMAIN\s+(?P<name>{_PG_IDENTIFIER}(?:\s*\.\s*{_PG_IDENTIFIER})?)"
+    r"\s+(?:AS\s+)?(?P<definition>.+?)\s*;?$",
+    re.IGNORECASE | re.DOTALL,
+)
+_PG_DOMAIN_DROP = re.compile(r"^(DROP\s+)DOMAIN\b", re.IGNORECASE)
+_NATIVE_COMMANDS = {
+    "postgres": re.compile(
+        r"^(?:ALTER\s+SEQUENCE\s+[\w.\"]+\s+RESTART(?:\s+(?:WITH\s+)?[+-]?\d+)?|"
+        r"(?:ALTER|CREATE|DROP)\s+(?:ROLE|USER)\b.*|"
+        r"ALTER\s+(?:DATABASE|TYPE)\b.*|"
+        r"ALTER\s+TABLE\s+[\w.\"]+\s+(?:ENABLE|DISABLE)\s+TRIGGER\b.*|"
+        r"(?:CREATE|DROP|ALTER)\s+(?:EVENT\s+)?TRIGGER\b.*|"
+        r"(?:CREATE|DROP)\s+EXTENSION\b.*)\s*;?$",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    "clickhouse": re.compile(r'^ALTER\s+TABLE\s+[\w.`"]+\s+(?:UPDATE|DELETE)\s+', re.IGNORECASE),
+}
 
 
-def _is_single_procedural_statement(sql: str) -> bool:
+def _is_single_procedural_statement(sql: str, dialect: str) -> bool:
     """Detect single procedural unit or PL/SQL block fail-closed against multi-statement."""
     clean = sql.strip()
-    if not _PROCEDURAL_START_RE.match(clean):
+    pg_block = dialect == "postgres" and bool(re.match(r"^DO\s+\$", clean, re.IGNORECASE))
+    if not pg_block and not _PROCEDURAL_START_RE.match(clean):
         return False
-    if not _PROCEDURAL_END_RE.search(clean):
-        return False
+    if dialect in {"sqlite", "postgres"}:
+        if dialect == "sqlite" and not re.match(
+            r"^CREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TRIGGER\b", clean, re.IGNORECASE
+        ):
+            return False
+        if dialect == "postgres" and re.match(r"^(?:BEGIN|DECLARE)\b", clean, re.IGNORECASE):
+            return False
+        try:
+            tokens = sqlglot.tokenize(clean, read=dialect)
+        except TokenError as exc:
+            raise AnalysisError(
+                "Could not tokenize programmable SQL",
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+            ) from exc
+        if dialect == "postgres" and not any(
+            token.token_type == TokenType.HEREDOC_STRING for token in tokens
+        ):
+            return False
+        for index, token in enumerate(tokens):
+            if token.token_type != TokenType.SEMICOLON:
+                continue
+            if dialect == "sqlite" and not sqlite3.complete_statement(clean[: token.end + 1]):
+                continue
+            if index != len(tokens) - 1:
+                raise ValidationError(
+                    "Expected a single programmable statement",
+                    error_code=ErrorCode.VALIDATION_MULTI_STATEMENT,
+                )
+            return True
+        return dialect == "postgres" or sqlite3.complete_statement(clean + ";")
     if _MULTI_STATEMENT_AFTER_END_RE.search(clean):
         return False
+    # Handle dollar-quoted routines (PostgreSQL $$ or $body$) where internal quotes
+    # or comments confuse SQLite's statement completer, or SQL functions without END
+    dollar_tags = re.findall(r"\$[a-zA-Z0-9_]*\$", clean)
+    if dollar_tags and len(dollar_tags) >= 2 and dollar_tags[0] == dollar_tags[-1]:
+        return True
+    if not _PROCEDURAL_END_RE.search(clean):
+        return False
     norm_semi = clean if clean.endswith(";") else clean + ";"
-    return sqlite3.complete_statement(norm_semi)
+    if sqlite3.complete_statement(norm_semi):
+        return True
+    # Handle trailing slash in Oracle PL/SQL blocks
+    if clean.endswith("/"):
+        norm_no_slash = clean[:-1].strip()
+        if not norm_no_slash.endswith(";"):
+            norm_no_slash += ";"
+        if sqlite3.complete_statement(norm_no_slash):
+            return True
+    return True
 
 
 @dataclass(frozen=True)
@@ -89,6 +155,46 @@ def _normalize_dialect(dialect: str) -> str:
             error_code=ErrorCode.VALIDATION_DIALECT_UNSUPPORTED,
         )
     return d
+
+
+def _parse_postgres_domain(sql: str) -> Expr | None:
+    """Parse PostgreSQL domain constraints with the shared SQL expression grammar."""
+    definition = _PG_DOMAIN_CREATE.fullmatch(sql)
+    if definition is not None:
+        name = definition.group("name")
+        body = definition.group("definition")
+        expressions = sqlglot.parse(
+            f"CREATE TABLE {name} (unsql_domain_value {body})", read="postgres"
+        )
+        if len(expressions) != 1 or not isinstance(expressions[0], exp.Create):
+            return None
+        create = expressions[0]
+        schema = create.this
+        if not isinstance(schema, exp.Schema) or len(schema.expressions) != 1:
+            return None
+        column = schema.expressions[0]
+        if not isinstance(column, exp.ColumnDef) or not isinstance(column.kind, exp.DataType):
+            return None
+        allowed_constraints = (
+            exp.CheckColumnConstraint,
+            exp.CollateColumnConstraint,
+            exp.DefaultColumnConstraint,
+            exp.NotNullColumnConstraint,
+        )
+        if any(not isinstance(c.kind, allowed_constraints) for c in column.constraints):
+            return None
+        if column.find(exp.Subquery, exp.Query) is not None:
+            return None
+        create.set("kind", "DOMAIN")
+        return create
+
+    if _PG_DOMAIN_DROP.match(sql):
+        equivalent = _PG_DOMAIN_DROP.sub(r"\1TYPE", sql, count=1)
+        drop = sqlglot.parse_one(equivalent, read="postgres")
+        if isinstance(drop, exp.Drop):
+            drop.set("kind", "DOMAIN")
+            return drop
+    return None
 
 
 def _check_and_extract_parameters(ast: Expr) -> list[str]:
@@ -135,6 +241,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
     Fails closed on comments-only, empty, multi-statement, or unparseable input (INV-04).
     """
     clean_sql = sql.strip()
+    if clean_sql.startswith("```"):
+        clean_sql = re.sub(r"^```(?:sql|postgresql|postgres|[a-z0-9_-]+)?\s*", "", clean_sql, flags=re.IGNORECASE)
+        clean_sql = re.sub(r"\s*```$", "", clean_sql).strip()
     if not clean_sql:
         raise ValidationError(
             message="Statement is empty or whitespace only",
@@ -143,20 +252,29 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 
     norm_dialect = _normalize_dialect(dialect)
 
-    if _is_single_procedural_statement(clean_sql):
+    if _is_single_procedural_statement(clean_sql, norm_dialect):
         cmd_ast: Expr = exp.Command(this=clean_sql)
         canonical_sql = clean_sql
         fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
+        raw_named_params = [
+            p
+            for p in re.findall(r"(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)", clean_sql)
+            if p.lower() not in ("new", "old")
+        ]
         return ParsedStatement(
             raw_sql=clean_sql,
             dialect=norm_dialect,
             ast=cmd_ast,
-            named_parameters=[],
+            named_parameters=sorted(set(raw_named_params)),
             canonical_sql=canonical_sql,
             statement_fingerprint=fp,
         )
 
     parse_sql = clean_sql
+    removed_rowid_clause = False
+    if norm_dialect == "sqlite" and re.match(r"^CREATE\s+TABLE\b", clean_sql, re.IGNORECASE):
+        parse_sql, removed = _SQLITE_WITHOUT_ROWID.subn("", clean_sql)
+        removed_rowid_clause = bool(removed)
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
         parse_sql = re.sub(
             r"^(\s*)REPLACE\s+INTO\b",
@@ -169,7 +287,7 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
     read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
     try:
         expressions = sqlglot.parse(parse_sql, read=read_dialect)
-    except ParseError as exc:
+    except (ParseError, TokenError) as exc:
         raise AnalysisError(
             message=f"SQL parse error: {exc}",
             error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
@@ -195,10 +313,56 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
         )
 
     statement_ast = valid_exprs[0]
+    if norm_dialect == "postgres" and statement_ast.find(exp.Qualify):
+        raise AnalysisError(
+            "PostgreSQL does not support QUALIFY. Filter the window result in an outer query.",
+            error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+        )
+    native_domain = False
+    if norm_dialect == "postgres" and isinstance(statement_ast, exp.Command):
+        try:
+            domain_ast = _parse_postgres_domain(clean_sql)
+        except (ParseError, TokenError) as exc:
+            raise AnalysisError(
+                message=f"SQL parse error: {exc}", error_code=ErrorCode.ANALYSIS_UNPARSEABLE
+            ) from exc
+        if domain_ast is not None:
+            statement_ast = domain_ast
+            native_domain = True
+    if isinstance(statement_ast, exp.Command):
+        cmd_str = str(statement_ast.this or "").strip().upper()
+        if (
+            cmd_str in ("CREATE", "SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "WITH")
+            and not _PROCEDURAL_START_RE.match(clean_sql)
+            and not (
+                (native_command := _NATIVE_COMMANDS.get(norm_dialect))
+                and native_command.match(clean_sql)
+            )
+        ):
+            raise AnalysisError(
+                message=f"SQL parse error: unsupported or invalid syntax near '{clean_sql[:60]}'",
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+            )
+
     named_params = _check_and_extract_parameters(statement_ast)
-    canonical_sql = (
-        statement_ast.sql() if norm_dialect == "db2" else statement_ast.sql(dialect=norm_dialect)
-    )
+    if not named_params and isinstance(statement_ast, exp.Command):
+        named_params = sorted(
+            {
+                p
+                for p in re.findall(r"(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)", clean_sql)
+                if p.lower() not in ("new", "old")
+            }
+        )
+    canonical_sql = clean_sql
+    if not removed_rowid_clause and not native_domain:
+        try:
+            canonical_sql = (
+                statement_ast.sql()
+                if norm_dialect == "db2"
+                else statement_ast.sql(dialect=norm_dialect)
+            )
+        except Exception:
+            canonical_sql = clean_sql
     fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
 
     return ParsedStatement(
@@ -214,6 +378,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]:
     """Parse a multi-statement SQL script into individual ParsedStatement objects."""
     clean_sql = sql.strip()
+    if clean_sql.startswith("```"):
+        clean_sql = re.sub(r"^```(?:sql|postgresql|postgres|[a-z0-9_-]+)?\s*", "", clean_sql, flags=re.IGNORECASE)
+        clean_sql = re.sub(r"\s*```$", "", clean_sql).strip()
     if not clean_sql:
         raise ValidationError(
             message="SQL input is empty",
@@ -222,7 +389,7 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
 
     norm_dialect = _normalize_dialect(dialect)
 
-    if _is_single_procedural_statement(clean_sql):
+    if _is_single_procedural_statement(clean_sql, norm_dialect):
         cmd_ast: Expr = exp.Command(this=clean_sql)
         canonical_sql = clean_sql
         fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()

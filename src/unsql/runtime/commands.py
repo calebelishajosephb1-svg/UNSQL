@@ -84,6 +84,8 @@ ALLOWED_COMMANDS: frozenset[str] = frozenset(
         "/undo",
         "/report",
         "/init",
+        "/export",
+        "/to_csv",
         ".help",
         ".tables",
         ".schema",
@@ -426,6 +428,16 @@ class CommandHandler:
             return CommandResult(success=True, output=self.paging.prev_page(), command_name=cmd)
         if cmd_lower in ("/help", ".help"):
             return CommandResult(success=True, output=self._get_help(), command_name=cmd)
+        if cmd_lower in ("/export", "/to_csv"):
+            return CommandResult(
+                success=True,
+                output=(
+                    "Usage: /export [output_file.csv] <SELECT query>\n"
+                    "Note: In the TUI, typing /export opens the interactive export query popup."
+                ),
+                command_name=cmd,
+                args=args,
+            )
         if cmd_lower == ".quit":
             return CommandResult(success=True, output="Session ended.", command_name=cmd)
         if cmd_lower == "/trust-function":

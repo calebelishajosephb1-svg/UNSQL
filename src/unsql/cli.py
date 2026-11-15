@@ -11,11 +11,13 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from unsql.audit.purge import purge_audit_session
 from unsql.config.loader import get_default_user_data_dir
@@ -25,8 +27,15 @@ from unsql.domain.contracts import (
     ConnectionCapabilities,
     ConnectionContext,
 )
-from unsql.domain.errors import PolicyError
+from unsql.domain.errors import ConfigurationError, ErrorCode, PolicyError, UnsqlError
+from unsql.domain.ids import ConnectionID, SessionID
+from unsql.domain.redaction import Redactor
+from unsql.engines.base import EngineAdapter
 from unsql.engines.sqlite import SqliteEngineAdapter
+from unsql.events.audit import AuditWriter
+from unsql.events.bus import EventBus
+from unsql.io.exporter import ExportFormat, export_query_results
+from unsql.io.paths import PathPolicy, default_export_dir
 from unsql.policy.broker import ApprovalBroker, HeadlessDenyApprovalBroker
 from unsql.policy.managed import load_managed_policy
 from unsql.runtime.gateway import ExecutionGateway
@@ -41,6 +50,30 @@ from unsql.workflow.sessions import (
 )
 
 __version__ = "0.1.0"
+
+
+def _safe_export_bridge(  # noqa: PLR0913
+    *,
+    gateway: Any,
+    sql: str,
+    output_path: str,
+    export_format: str,
+    actor: Any,
+    user_data_dir: Any = None,
+) -> Any:
+    exp_dir = Path(user_data_dir) / "exports" if user_data_dir else default_export_dir()
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    policy = PathPolicy(export_dir=exp_dir)
+    fmt = ExportFormat.JSON if export_format.lower() == "json" else ExportFormat.CSV
+    return export_query_results(
+        gateway=gateway,
+        sql=sql,
+        output_path=output_path,
+        export_format=fmt,
+        path_policy=policy,
+        actor=actor,
+        overwrite_approved=True,
+    )
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
@@ -193,10 +226,167 @@ def build_cli_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _create_default_adapter(db_path: str | None) -> SqliteEngineAdapter:
-    target_db = db_path or ":memory:"
+def _create_default_adapter(db_path: str | None) -> EngineAdapter:
+    target_db = (db_path or "").strip()
+    if not target_db:
+        target_db = ":memory:"
+
+    scheme, separator, _ = target_db.partition("://")
+    adapter: EngineAdapter
+
+    # Oracle detection
+    is_oracle = scheme == "oracle" or (
+        not separator
+        and "@" in target_db
+        and (
+            ":1521" in target_db
+            or "1521" in target_db
+            or "FREEPDB1" in target_db
+            or "XE" in target_db.upper()
+            or "ORCL" in target_db.upper()
+        )
+    )
+    if is_oracle:
+        from unsql.engines.oracle import OracleEngineAdapter, parse_oracle_dsn  # noqa: PLC0415
+
+        cfg = parse_oracle_dsn(target_db)
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine="oracle",
+            server_version="23.0.0",
+            database_name=target_db,
+            schema_name=cfg.get("user", "default").upper(),
+            role_name="default",
+            read_only=False,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=False,
+                savepoints=True,
+                cancellation=False,
+                preview_rollback_safe=False,
+                write_observation=False,
+            ),
+            secret_references={},
+        )
+        adapter = OracleEngineAdapter(ctx)
+        adapter.connect()
+        return adapter
+
+    # Postgres detection
+    if target_db.startswith(("postgresql://", "postgres://")):
+        from unsql.engines.postgres import PostgresEngineAdapter  # noqa: PLC0415
+
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine="postgres",
+            server_version="16.0",
+            database_name=target_db,
+            schema_name="public",
+            role_name="default",
+            read_only=False,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=True,
+                savepoints=True,
+                cancellation=True,
+                preview_rollback_safe=True,
+                write_observation=True,
+            ),
+            secret_references={},
+        )
+        adapter = PostgresEngineAdapter(ctx)
+        adapter.connect()
+        return adapter
+
+    # MySQL / MariaDB detection
+    if target_db.startswith(("mysql://", "mariadb://")):
+        from unsql.engines.mysql import MySQLEngineAdapter, parse_mysql_dsn  # noqa: PLC0415
+
+        mysql_cfg = parse_mysql_dsn(target_db)
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine=mysql_cfg.engine_type,
+            server_version="8.4.4" if mysql_cfg.engine_type == "mysql" else "11.4.5",
+            database_name=mysql_cfg.database,
+            schema_name=mysql_cfg.database,
+            role_name=mysql_cfg.user,
+            read_only=False,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=False,
+                savepoints=True,
+                cancellation=True,
+                preview_rollback_safe=False,
+                write_observation=True,
+            ),
+            secret_references={},
+        )
+        adapter = MySQLEngineAdapter(ctx, config=mysql_cfg)
+        adapter.connect()
+        return adapter
+
+    # MSSQL detection
+    if target_db.startswith(("mssql://", "odbc://")):
+        from unsql.engines.mssql import MSSQLEngineAdapter, parse_mssql_dsn  # noqa: PLC0415
+
+        mssql_cfg = parse_mssql_dsn(target_db)
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine="mssql",
+            server_version="2022",
+            database_name=mssql_cfg.database,
+            schema_name="dbo",
+            role_name=mssql_cfg.user,
+            read_only=False,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=True,
+                savepoints=True,
+                cancellation=True,
+                preview_rollback_safe=True,
+                write_observation=True,
+            ),
+            secret_references={},
+        )
+        adapter = MSSQLEngineAdapter(ctx, config=mssql_cfg)
+        adapter.connect()
+        return adapter
+
+    if scheme in {"db2", "ibm_db"} and separator:
+        from unsql.engines.db2 import Db2EngineAdapter, parse_db2_dsn  # noqa: PLC0415
+
+        db2_cfg = parse_db2_dsn(target_db)
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine="db2",
+            server_version="unknown",
+            database_name=db2_cfg.database,
+            schema_name=db2_cfg.schema_name,
+            role_name=db2_cfg.user,
+            read_only=False,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=True,
+                savepoints=True,
+                cancellation=True,
+                preview_rollback_safe=True,
+                write_observation=True,
+            ),
+            secret_references={},
+        )
+        adapter = Db2EngineAdapter(ctx, config=db2_cfg)
+        adapter.connect()
+        return adapter
+
+    if separator and len(scheme) > 1:
+        raise ConfigurationError(
+            "Unsupported database connection scheme.",
+            error_code=ErrorCode.CONFIG_INVALID,
+        )
+
+    # Default to SQLite
     ctx = ConnectionContext(
-        connection_id="con_01HZX000000000000000000001",
+        connection_id=ConnectionID.generate().value,
         engine="sqlite",
         server_version="3.45.0",
         database_name=target_db,
@@ -218,6 +408,43 @@ def _create_default_adapter(db_path: str | None) -> SqliteEngineAdapter:
     return adapter
 
 
+@contextmanager
+def _open_app_service(
+    database_path: str | None, mode: WorkflowMode, actor: Actor
+) -> Iterator[AppService]:
+    from unsql.providers.adapters import resolve_provider_for_model  # noqa: PLC0415
+
+    adapter = _create_default_adapter(database_path)
+    try:
+        session_id = SessionID.generate().value
+        managed = load_managed_policy()
+        model_name = os.getenv("UNSQL_MODEL", "").strip()
+        provider = resolve_provider_for_model(model_name) if model_name else None
+        redactor = provider.redactor if provider is not None else Redactor()
+        event_bus = EventBus(redactor)
+        with AuditWriter(session_id, get_default_user_data_dir() / "audit", redactor) as audit:
+            gateway = ExecutionGateway(
+                adapter,
+                approval_broker=ApprovalBroker(provider=HeadlessDenyApprovalBroker()),
+                managed_policy=managed,
+                audit_writer=audit,
+                event_bus=event_bus,
+                session_id=session_id,
+            )
+            orchestrator = SessionOrchestrator(
+                gateway=gateway, actor=actor, default_provider=provider, session_id=session_id
+            )
+            yield AppService(
+                gateway=gateway,
+                orchestrator=orchestrator,
+                mode_manager=WorkflowModeManager(initial_mode=mode, managed_policy=managed),
+                actor=actor,
+                exporter_fn=_safe_export_bridge,
+            )
+    finally:
+        adapter.disconnect()
+
+
 def _handle_run(  # noqa: PLR0911, PLR0912
     args: argparse.Namespace,
     stdout: io.TextIOBase,
@@ -233,29 +460,8 @@ def _handle_run(  # noqa: PLR0911, PLR0912
             return 1
 
     mode: WorkflowMode = args.mode
-    adapter = _create_default_adapter(args.database_path)
-
-    try:
-        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
-        managed = load_managed_policy()
-        gateway = ExecutionGateway(
-            adapter,
-            approval_broker=broker,
-            managed_policy=managed,
-        )
-        actor = Actor(kind="system", id="headless:unsql_run")
-        orchestrator = SessionOrchestrator(gateway=gateway, actor=actor)
-        mode_manager = WorkflowModeManager(
-            initial_mode=mode,
-            managed_policy=managed,
-        )
-        app_service = AppService(
-            gateway=gateway,
-            orchestrator=orchestrator,
-            mode_manager=mode_manager,
-            actor=actor,
-        )
-
+    actor = Actor(kind="system", id="headless:unsql_run")
+    with _open_app_service(args.database_path, mode, actor) as app_service:
         # Check if slash/dot command
         if prompt.startswith("/") or prompt.startswith("."):
             res = app_service.execute_command(prompt)
@@ -265,12 +471,13 @@ def _handle_run(  # noqa: PLR0911, PLR0912
             stderr.write(f"Command error: {res.output}\n")
             return 1
 
-        # Check if direct SQL
-        clean_upper = prompt.strip().upper()
-        sql_verbs = ("SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "EXPLAIN")
-        if clean_upper.startswith(sql_verbs):
+        # Check if direct SQL via intent router (INV-04, D-88)
+        decision = app_service.orchestrator.router.route(
+            prompt, dialect=app_service.gateway.context.engine
+        )
+        if decision.is_sql:
             try:
-                gw_resp = app_service.run_statement(prompt)
+                gw_resp = app_service.run_statement(decision.normalized_query)
                 if gw_resp.status == "ok":
                     if gw_resp.rows:
                         # Tabular format
@@ -289,6 +496,9 @@ def _handle_run(  # noqa: PLR0911, PLR0912
             except PolicyError as pol_err:
                 stderr.write(f"Policy denied: {pol_err.message}\n")
                 return 2
+            except UnsqlError as exc:
+                stderr.write(f"Execution failed: {exc.message}\n")
+                return 1
 
         # Natural language turn execution
         turn_res = app_service.execute_turn(prompt)
@@ -297,9 +507,6 @@ def _handle_run(  # noqa: PLR0911, PLR0912
             return 0
         stderr.write(f"Turn ended with outcome '{turn_res.outcome}': {turn_res.summary}\n")
         return 1
-
-    finally:
-        adapter.disconnect()
 
 
 def _handle_report(
@@ -366,27 +573,9 @@ def _handle_ui_server(
     stderr: io.TextIOBase | TextIO,
 ) -> int:
     """Handle 'unsql ui-server' subcommand (D-168, Packet 10.4)."""
-    adapter = _create_default_adapter(parsed.database_path)
-    try:
-        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
-        managed = load_managed_policy()
-        gateway = ExecutionGateway(
-            adapter,
-            approval_broker=broker,
-            managed_policy=managed,
-        )
-        actor = Actor(kind="operator", id="ui:operator")
-        orchestrator = SessionOrchestrator(gateway=gateway, actor=actor)
-        mode_manager = WorkflowModeManager(
-            initial_mode=parsed.mode,
-            managed_policy=managed,
-        )
-        app_service = AppService(
-            gateway=gateway,
-            orchestrator=orchestrator,
-            mode_manager=mode_manager,
-            actor=actor,
-        )
+    db_path = parsed.database_path or os.getenv("UNSQL_DB")
+    actor = Actor(kind="operator", id="ui:operator")
+    with _open_app_service(db_path, parsed.mode, actor) as app_service:
         return run_ui_server(
             app_service,
             stdin=stdin,
@@ -394,8 +583,6 @@ def _handle_ui_server(
             stderr=stderr,
             session_id=parsed.session_id,
         )
-    finally:
-        adapter.disconnect()
 
 
 def _handle_ui(
@@ -429,32 +616,11 @@ def _handle_mcp_server(
         _err.write("MCP server extra is not installed. Install with: pip install 'unsql[mcp]'\n")
         return 1
 
-    adapter = _create_default_adapter(parsed.database_path)
-    try:
-        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
-        managed = load_managed_policy()
-        gateway = ExecutionGateway(
-            adapter,
-            approval_broker=broker,
-            managed_policy=managed,
-        )
-        client_name = getattr(parsed, "client_name", "default")
-        actor = Actor(kind="mcp", id=f"mcp:{client_name}")
-        orchestrator = SessionOrchestrator(gateway=gateway, actor=actor)
-        mode_manager = WorkflowModeManager(
-            initial_mode=parsed.mode,
-            managed_policy=managed,
-        )
-        app_service = AppService(
-            gateway=gateway,
-            orchestrator=orchestrator,
-            mode_manager=mode_manager,
-            actor=actor,
-        )
+    client_name = getattr(parsed, "client_name", "default")
+    actor = Actor(kind="mcp", id=f"mcp:{client_name}")
+    with _open_app_service(parsed.database_path, parsed.mode, actor) as app_service:
         run_mcp_server(app_service, client_name=client_name)
         return 0
-    finally:
-        adapter.disconnect()
 
 
 def _handle_doctor(

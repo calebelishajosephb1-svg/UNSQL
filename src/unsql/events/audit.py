@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from unsql.domain.contracts import Actor, AuditEvent
@@ -121,6 +122,7 @@ class AuditWriter:
         self.head_path = self.base_dir / f"{session_id}.head"
         self.redactor = redactor
 
+        self._lock = Lock()
         self._current_seq = 0
         self._prev_hash: str | None = None
 
@@ -136,11 +138,12 @@ class AuditWriter:
 
     def close(self) -> None:
         """Flush, fsync, and close the audit file."""
-        if not self._file.closed:
-            self._file.flush()
-            os.fsync(self._fd)
-            self._file.close()
-            os.close(self._fd)
+        with self._lock:
+            if not self._file.closed:
+                self._file.flush()
+                os.fsync(self._fd)
+                self._file.close()
+                os.close(self._fd)
 
     def __enter__(self) -> AuditWriter:
         return self
@@ -170,53 +173,54 @@ class AuditWriter:
         timestamp: str | None = None,
     ) -> AuditEvent:
         """Append a new audited event with cryptographic chaining and fsync policy."""
-        clean_payload = self.redactor.redact(payload) if self.redactor else payload
+        with self._lock:
+            clean_payload = self.redactor.redact(payload) if self.redactor else payload
 
-        event_id = generate_id("evt_")
-        if timestamp is None:
-            timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            event_id = generate_id("evt_")
+            if timestamp is None:
+                timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        seq = self._current_seq
-        prev_hash = self._prev_hash
+            seq = self._current_seq
+            prev_hash = self._prev_hash
 
-        event_dict: dict[str, Any] = {
-            "schema_version": "1.0",
-            "event_id": event_id,
-            "correlation_id": correlation_id,
-            "session_id": self.session_id,
-            "turn_id": turn_id,
-            "plan_id": plan_id,
-            "step_id": step_id,
-            "timestamp": timestamp,
-            "actor": actor.model_dump(),
-            "event_type": event_type,
-            "payload": clean_payload,
-            "seq": seq,
-            "prev_hash": prev_hash,
-        }
+            event_dict: dict[str, Any] = {
+                "schema_version": "1.0",
+                "event_id": event_id,
+                "correlation_id": correlation_id,
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+                "plan_id": plan_id,
+                "step_id": step_id,
+                "timestamp": timestamp,
+                "actor": actor.model_dump(),
+                "event_type": event_type,
+                "payload": clean_payload,
+                "seq": seq,
+                "prev_hash": prev_hash,
+            }
 
-        event_hash = compute_event_hash(event_dict)
-        event_dict["event_hash"] = event_hash
+            event_hash = compute_event_hash(event_dict)
+            event_dict["event_hash"] = event_hash
 
-        # Construct validated AuditEvent contract
-        audit_event = AuditEvent.model_validate(event_dict)
+            # Construct validated AuditEvent contract
+            audit_event = AuditEvent.model_validate(event_dict)
 
-        # Write canonical JSON line
-        line = canonical_json_bytes(event_dict).decode("utf-8") + "\n"
-        self._file.write(line)
+            # Write canonical JSON line
+            line = canonical_json_bytes(event_dict).decode("utf-8") + "\n"
+            self._file.write(line)
 
-        # Fsync vs flush policy (D-30, D-66)
-        if event_type in FSYNC_EVENT_TYPES:
-            self._file.flush()
-            os.fsync(self._fd)
-            self._write_head_atomic(seq, event_hash)
-        else:
-            self._file.flush()
+            # Fsync vs flush policy (D-30, D-66)
+            if event_type in FSYNC_EVENT_TYPES:
+                self._file.flush()
+                os.fsync(self._fd)
+                self._write_head_atomic(seq, event_hash)
+            else:
+                self._file.flush()
 
-        self._prev_hash = event_hash
-        self._current_seq += 1
+            self._prev_hash = event_hash
+            self._current_seq += 1
 
-        return audit_event
+            return audit_event
 
     def as_subscriber(self) -> Any:
         """Return a subscriber callable suitable for EventBus registration."""

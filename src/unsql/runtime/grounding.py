@@ -73,6 +73,13 @@ def _format_schema_for_context(snapshot: SchemaSnapshot) -> str:
         col_names = ", ".join(c.name for c in view.columns)
         lines.append(f"VIEW {view.name} ({col_names})")
 
+    for routine in snapshot.routines:
+        lines.append(f"{routine.kind.upper()} {routine.name} LANGUAGE {routine.language}")
+
+    for trigger in snapshot.triggers:
+        events = " OR ".join(event.upper() for event in trigger.events)
+        lines.append(f"TRIGGER {trigger.name} {trigger.timing.upper()} {events} ON {trigger.table_name}")
+
     return "\n\n".join(lines)
 
 

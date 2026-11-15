@@ -5,10 +5,12 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Generator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from unsql.cli import _safe_export_bridge
 from unsql.domain.contracts import (
     ConnectionCapabilities,
     ConnectionContext,
@@ -31,6 +33,7 @@ from unsql.runtime.commands import (
 )
 from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.orchestrator import SessionOrchestrator
+from unsql.workflow.app_service import AppService
 
 
 def make_context(db_path: str) -> ConnectionContext:
@@ -481,3 +484,36 @@ class TestOrchestratorCommands:
         assert res_unknown.outcome == "Failed"
         assert "Unknown command '/magic_ai_action'" in res_unknown.summary
         assert "never forwarded to ai models" in res_unknown.summary.lower()
+
+    def test_orchestrator_export_commands_allowed(
+        self, sqlite_adapter: SqliteEngineAdapter
+    ) -> None:
+        gw = ExecutionGateway(sqlite_adapter)
+        orchestrator = SessionOrchestrator(gw)
+
+        res_export_bare = orchestrator.execute_turn("/export")
+        assert res_export_bare.outcome == "Success"
+        assert "Usage: /export" in res_export_bare.summary
+        assert "interactive export query popup" in res_export_bare.summary
+
+        res_to_csv_bare = orchestrator.execute_turn("/to_csv")
+        assert res_to_csv_bare.outcome == "Success"
+        assert "Usage: /export" in res_to_csv_bare.summary
+
+    def test_app_service_export_command_execution(
+        self, sqlite_adapter: SqliteEngineAdapter, tmp_path: Path
+    ) -> None:
+        gw = ExecutionGateway(sqlite_adapter)
+        app_service = AppService(
+            gateway=gw,
+            user_data_dir=tmp_path,
+            exporter_fn=_safe_export_bridge,
+        )
+
+        res = app_service.execute_command(
+            "/export test_accounts.csv SELECT * FROM accounts ORDER BY id;"
+        )
+        assert res.success is True
+        assert "Exported" in res.output
+        assert "test_accounts.csv" in res.output
+        assert (tmp_path / "exports" / "test_accounts.csv").exists()

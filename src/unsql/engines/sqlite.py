@@ -22,7 +22,12 @@ from unsql.domain.errors import EngineError, ErrorCode
 from unsql.domain.tickets import ExecutionTicket
 from unsql.engines.base import EngineAdapter, EngineHealth
 from unsql.engines.capabilities import SQLITE_CAPABILITIES
-from unsql.engines.execution import ExecutionLimits, format_execution_rows
+from unsql.engines.execution import (
+    DEFAULT_LIMITS,
+    ExecutionLimits,
+    format_execution_rows,
+    unique_column_names,
+)
 from unsql.engines.introspection import introspect_sqlite
 
 _IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
@@ -394,27 +399,46 @@ class SqliteEngineAdapter(EngineAdapter):
         else:
             normalized_params = params if params is not None else ()
 
+        restore_query_only = False
+        timed_out = False
+        deadline = start_time + timeout_ms / 1000 if timeout_ms is not None else None
+
+        def check_deadline() -> int:
+            nonlocal timed_out
+            timed_out = deadline is not None and time.perf_counter() >= deadline
+            return int(timed_out)
+
+        if deadline is not None:
+            self._conn.set_progress_handler(check_deadline, 1000)
         try:
-            cursor = self._conn.cursor()
-            cursor.execute(sql, normalized_params)
+            with contextlib.closing(self._conn.cursor()) as cursor:
+                if read_only:
+                    cursor.execute("PRAGMA query_only")
+                    if not cursor.fetchone()[0]:
+                        cursor.execute("PRAGMA query_only = ON")
+                        restore_query_only = True
 
-            columns: list[str] = [d[0] for d in cursor.description] if cursor.description else []
-            rows_data: list[dict[str, Any]] = []
-            truncated = False
+                cursor.execute(sql, normalized_params)
+                columns = unique_column_names([d[0] for d in cursor.description or ()])
+                rows_data: list[dict[str, Any]] = []
+                truncated = False
 
-            if cursor.description:
-                raw_rows = cursor.fetchall()
-                rows_data, truncated, _withheld = format_execution_rows(
-                    columns, raw_rows, limits=limits
-                )
-                rows_affected = 0
-            else:
+                if cursor.description:
+                    max_rows = (limits or DEFAULT_LIMITS).max_rows if read_only else None
+                    raw_rows = (
+                        cursor.fetchmany(max_rows + 1) if max_rows is not None else cursor.fetchall()
+                    )
+                    rows_data, truncated, _withheld = format_execution_rows(
+                        columns, raw_rows, limits=limits
+                    )
                 rows_affected = max(cursor.rowcount, 0)
-
-            cursor.close()
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
 
-            tx_outcome = "committed" if not self._in_transaction else "outcome_unknown"
+            tx_outcome = (
+                "non_transactional"
+                if read_only
+                else "outcome_unknown" if self._in_transaction else "committed"
+            )
 
             return ExecutionResult(
                 step_id=sid,
@@ -430,7 +454,11 @@ class SqliteEngineAdapter(EngineAdapter):
             )
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-            norm_err = self.normalize_error(exc)
+            norm_err = (
+                EngineError("SQLite statement timed out", error_code=ErrorCode.ENGINE_TIMEOUT)
+                if timed_out
+                else self.normalize_error(exc)
+            )
             if raise_on_error:
                 raise norm_err from exc
 
@@ -444,11 +472,20 @@ class SqliteEngineAdapter(EngineAdapter):
                 truncated=False,
                 execution_time_ms=round(elapsed_ms, 2),
                 transaction_outcome=tx_outcome,  # type: ignore[arg-type]
-                cancellation_state="not_cancelled",
+                cancellation_state=(
+                    "driver_confirmed"
+                    if norm_err.error_code == ErrorCode.ENGINE_CANCELLED
+                    else "not_cancelled"
+                ),
                 verification_result=VerificationResult(passed=False, details=norm_err.message),
                 error_code=norm_err.error_code.value,
                 error_message=norm_err.message,
             )
+        finally:
+            if deadline is not None:
+                self._conn.set_progress_handler(None, 0)
+            if restore_query_only:
+                self._conn.execute("PRAGMA query_only = OFF").close()
 
     def normalize_error(self, exc: Exception) -> EngineError:
         """Map native SQLite exceptions to structured EngineError codes (D-13)."""
@@ -474,10 +511,17 @@ class SqliteEngineAdapter(EngineAdapter):
             low = msg.lower()
             if "database is locked" in low or "busy" in low:
                 return ErrorCode.ENGINE_LOCK_TIMEOUT
-            syntax_terms = ("syntax error", "incomplete input", "unrecognized token")
+            syntax_terms = (
+                "syntax error",
+                "incomplete input",
+                "unrecognized token",
+                "multiple recursive references",
+                "circular reference",
+                "recursive aggregate queries not supported",
+            )
             if any(term in low for term in syntax_terms):
                 return ErrorCode.ANALYSIS_UNPARSEABLE
-            if "no such table" in low or "no such column" in low:
+            if "no such table" in low or "no such column" in low or "ambiguous column name" in low:
                 return ErrorCode.ANALYSIS_AMBIGUOUS_TARGET
             if "already exists" in low:
                 return ErrorCode.INTERNAL_STATE_VIOLATION

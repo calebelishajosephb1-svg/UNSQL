@@ -347,6 +347,7 @@ def test_propose_statement_wraps_existing_source_as_untrusted(
         dialect="postgres",
         existing_source=existing_code,
         engine_version="16.0",
+        user_request="Replace the audit function and keep the original actor in each row.",
     )
 
     # Verify that the generated request user message contained the wrapped untrusted data
@@ -359,6 +360,90 @@ def test_propose_statement_wraps_existing_source_as_untrusted(
     assert "LANGUAGE: plpgsql" in user_msg_content
     assert "SECURITY ATTRIBUTE: invoker" in user_msg_content
     assert "DECLARED WRITE SET: ['accounts']" in user_msg_content
+    assert "keep the original actor in each row." in user_msg_content
+
+
+def test_postgres_planner_marks_read_of_planned_routine_for_approval(
+    sqlite_grounding: GroundingSnapshot,
+) -> None:
+    """Calling a routine created by the plan is subject to programmable policy."""
+    provider = ScriptedProvider()
+    provider.queue_response(
+        json.dumps(
+            {
+                "steps": [
+                    {
+                        "purpose": "Define a table-valued SQL function.",
+                        "category": "programmable_definition",
+                        "targets": [{"name": "lookup_items", "kind": "routine"}],
+                        "language": "sql",
+                        "declared_write_set": [],
+                    },
+                    {
+                        "purpose": "Show the rows returned by the function.",
+                        "category": "read",
+                        "targets": [{"name": "lookup_items", "kind": "routine"}],
+                    },
+                ]
+            }
+        )
+    )
+    grounding = sqlite_grounding.model_copy(
+        update={
+            "capabilities": sqlite_grounding.capabilities.model_copy(
+                update={"engine_type": "postgres", "supported_languages": ["sql", "plpgsql"]}
+            )
+        }
+    )
+    plan = SingleStepPlanner().propose_plan(
+        "Create a SQL function and show its returned rows.",
+        grounding,
+        provider,
+        route=RequestKind.PROGRAMMABLE,
+    )
+    assert plan.steps[1].category == "programmable_execution"
+    assert plan.steps[1].declared_write_set == []
+
+
+def test_postgres_generated_write_must_include_planned_scope_table(
+    sqlite_grounding: GroundingSnapshot,
+) -> None:
+    """A write proposal may not omit a table that determines its planned scope."""
+    provider = ScriptedProvider()
+    provider.queue_response(json.dumps({"sql": "UPDATE accounts SET balance = 5"}))
+    provider.queue_response(
+        json.dumps(
+            {
+                "sql": "UPDATE accounts SET balance = 5 WHERE EXISTS (SELECT 1 FROM eligible_accounts)"
+            }
+        )
+    )
+    step = PlanStep(
+        step_id=_VALID_STEP_ID,
+        category="broad_write",
+        purpose="Set the balance for eligible accounts",
+        targets=[
+            PlanTarget(name="accounts", kind="table"),
+            PlanTarget(name="eligible_accounts", kind="table"),
+        ],
+        preconditions=[],
+        postconditions=[],
+        dependencies=[],
+        consumes_prior_results=False,
+    )
+    accounts = sqlite_grounding.raw_schema.tables[0]
+    grounding = sqlite_grounding.model_copy(
+        update={
+            "raw_schema": sqlite_grounding.raw_schema.model_copy(
+                update={
+                    "tables": [accounts, accounts.model_copy(update={"name": "eligible_accounts"})]
+                }
+            )
+        }
+    )
+    proposed, _ = SingleStepPlanner().propose_statement(step, grounding, provider, "postgres")
+    assert len(provider.requests) == 2
+    assert "eligible_accounts" in proposed.sql
 
 
 # --- Hypothesis Property Tests ---

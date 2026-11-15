@@ -8,7 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from sqlglot import exp
+from sqlglot.errors import OptimizeError
 from sqlglot.expressions import Expr
+from sqlglot.optimizer.scope import Scope, find_all_in_scope, traverse_scope
 
 from unsql.domain.contracts import (
     AnalyzedStatement,
@@ -17,7 +19,25 @@ from unsql.domain.contracts import (
     ViewMetadata,
 )
 from unsql.domain.errors import AnalysisError, ErrorCode
+from unsql.sql.analyzer import SQLITE_PRAGMA_TABLES
 from unsql.sql.parser import ParsedStatement, parse_statement
+
+STANDARD_PSEUDOCOLUMNS = {
+    "rownum",
+    "rowid",
+    "level",
+    "connect_by_isleaf",
+    "connect_by_iscycle",
+    "sys_connect_by_path",
+    "ctid",
+    "xmin",
+    "xmax",
+    "oid",
+    "tableoid",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+}
 
 
 @dataclass(frozen=True)
@@ -70,6 +90,55 @@ def _extract_resources(statement: AnalyzedStatement | ParsedStatement | str) -> 
     return sorted(tables)
 
 
+def is_system_catalog_object(name: str) -> bool:
+    """Check if the given object name is a standard system view, catalog table, or virtual table across dialects."""
+    if not name:
+        return False
+    low = name.lower().strip().strip("\"'[]`")
+    parts = low.split(".")
+    base = parts[-1].strip("\"'[]`")
+
+    catalog_names = {
+        "dual",
+        "dummy",
+        "sysdummy1",
+        "sqlite_master",
+        "sqlite_schema",
+        "sqlite_temp_master",
+        "sqlite_sequence",
+        "session_privs",
+        "session_roles",
+        "product_component_version",
+    }
+    if low in catalog_names or base in catalog_names or low in SQLITE_PRAGMA_TABLES:
+        return True
+
+    catalog_prefixes = (
+        "information_schema.",
+        "pg_catalog.",
+        "sys.",
+        "system.",
+        "syscat.",
+        "sysibm.",
+        "sysibmadm.",
+        "sysstat.",
+        "mysql.",
+        "performance_schema.",
+        "snowflake.",
+        "account_usage.",
+    )
+    if low.startswith(catalog_prefixes):
+        return True
+
+    if low.startswith("pg_") or base.startswith("pg_"):
+        return True
+    if low.startswith("sqlite_") or base.startswith("sqlite_"):
+        return True
+    return low.startswith(("user_", "all_", "dba_", "v$", "gv$")) or base.startswith(
+        ("user_", "all_", "dba_", "v$", "gv$")
+    )
+
+
 def _find_table_or_view(
     name: str,
     snapshot: SchemaSnapshot,
@@ -84,7 +153,7 @@ def _find_table_or_view(
     return None
 
 
-def _validate_columns(
+def _validate_ddl_columns(
     ast: Expr,
     referenced_tables: list[str],
     snapshot: SchemaSnapshot,
@@ -118,6 +187,16 @@ def _validate_columns(
         if tbl_node.alias and tbl_node.name
     }
 
+    # Extract all output column names exported by CTE definitions in the query
+    cte_output_cols: set[str] = set()
+    for cte_node in ast.find_all(exp.CTE):
+        if getattr(cte_node, "alias_column_names", None):
+            for col in cte_node.alias_column_names:
+                cte_output_cols.add(str(col).strip("\"'`[]").lower())
+        if isinstance(cte_node.this, exp.Select):
+            for col in getattr(cte_node.this, "named_selects", []):
+                cte_output_cols.add(str(col).strip("\"'`[]").lower())
+
     # Inspect all Column AST nodes
     for col_node in ast.find_all(exp.Column):
         col_name = col_node.name.strip("\"'`[]").lower()
@@ -136,7 +215,12 @@ def _validate_columns(
             resolved_qualifier in cte_names or resolved_qualifier in ("new", "old")
         ):
             continue
-        if col_name in ("*", "") or col_name in select_aliases or col_name in created_cols:
+        if (
+            col_name in ("*", "")
+            or col_name in select_aliases
+            or col_name in created_cols
+            or col_name in STANDARD_PSEUDOCOLUMNS
+        ):
             continue
 
         if tbl_qualifier:
@@ -147,6 +231,39 @@ def _validate_columns(
                 findings.append(msg)
         else:
             # Unqualified column
+            # 1. If any referenced table is a system catalog (e.g. user_tables, dual, pg_tables),
+            # columns may reside on that un-introspected system catalog.
+            if any(is_system_catalog_object(t) for t in referenced_tables):
+                continue
+
+            # 2. Local SELECT / Subquery scope resolution
+            enclosing_select = col_node.find_ancestor(exp.Select)
+            if enclosing_select is not None:
+                # If joined via USING (col_name), the column is unambiguous by SQL standard
+                using_cols = {
+                    str(u).strip("\"'`[]").lower()
+                    for j in enclosing_select.find_all(exp.Join)
+                    for u in (j.args.get("using") or [])
+                }
+                if col_name in using_cols:
+                    continue
+
+                from_tables = {
+                    t.name.strip("\"'`[]").lower()
+                    for t in enclosing_select.find_all(exp.Table)
+                    if t.name and t.find_ancestor(exp.Select) == enclosing_select
+                }
+                # If selecting from a CTE that exports this column, it is resolved by CTE
+                if any(t in cte_names for t in from_tables) and col_name in cte_output_cols:
+                    continue
+
+                # Tables present in this direct scope that exist in known_objects
+                resolved_direct_tables = {table_aliases.get(t, t) for t in from_tables}
+                scoped_matching = [tbl for tbl in resolved_direct_tables if tbl in known_objects and col_name in known_objects[tbl]]
+                if len(scoped_matching) == 1:
+                    # Disambiguated by local scope!
+                    continue
+
             matching_tables = [tbl for tbl, cols in known_objects.items() if col_name in cols]
             if len(matching_tables) == 0 and known_objects:
                 msg = f"Column '{col_name}' not found in any referenced table"
@@ -158,6 +275,134 @@ def _validate_columns(
                 findings.append(msg)
 
     return missing_cols, ambiguous_cols, findings
+
+
+def _relation_columns(
+    source: exp.Table | Scope, snapshot: SchemaSnapshot
+) -> set[str] | None:
+    if isinstance(source, Scope):
+        names = source.outer_columns or getattr(source.expression, "named_selects", [])
+        parent = source.expression.parent
+        if (
+            not source.outer_columns
+            and isinstance(parent, exp.SetOperation)
+            and isinstance(parent.parent, exp.CTE)
+            and parent.this is source.expression
+        ):
+            names = parent.parent.alias_column_names or names
+        if not names or "*" in names:
+            return None
+        return {name.casefold() for name in names}
+    if not isinstance(source.this, exp.Identifier):
+        return None
+    relation = _find_table_or_view(source.name, snapshot)
+    return {column.name.casefold() for column in relation.columns} if relation else None
+
+
+def _resolve_scoped_column(
+    column: exp.Column,
+    scope: Scope,
+    source_maps: dict[int, dict[str, set[str] | None]],
+) -> tuple[str | None, bool]:
+    name = column.name.casefold()
+    qualifier = column.table.casefold()
+    current: Scope | None = scope
+    while current is not None:
+        visible = source_maps.get(id(current), {})
+        if qualifier in visible:
+            columns = visible[qualifier]
+            if columns is not None and name not in columns:
+                return f"Column '{name}' does not exist on '{qualifier}'", False
+            return None, False
+        if not qualifier:
+            matches = [alias for alias, columns in visible.items() if columns and name in columns]
+            if len(matches) > 1:
+                return f"Ambiguous column '{name}' matches multiple tables: {matches}", True
+            if matches or any(columns is None for columns in visible.values()):
+                return None, False
+        current = current.parent if current.can_be_correlated else None
+
+    if qualifier:
+        return f"Unknown table alias '{qualifier}' in column '{column.sql()}'", False
+    if source_maps[id(scope)]:
+        return f"Column '{name}' not found in any referenced table", False
+    return None, False
+
+
+def _scoped_column_checks(
+    ast: exp.Query | exp.DML, snapshot: SchemaSnapshot
+) -> tuple[list[str], list[str], list[str]]:
+    """Resolve columns against the relations visible at their point of use."""
+    scopes = traverse_scope(ast)
+    if isinstance(ast, exp.DML):
+        dml_scope = next(
+            (scope.parent for scope in scopes if scope.parent and scope.parent.expression is ast),
+            None,
+        )
+        scopes.append(dml_scope or Scope(ast))
+
+    sources_by_scope: dict[int, dict[str, set[str] | None]] = {}
+    missing: list[str] = []
+    ambiguous: list[str] = []
+    for scope in reversed(scopes):
+        expression = scope.expression
+        if isinstance(expression, exp.DML):
+            sources = {
+                table.alias_or_name.casefold(): _relation_columns(
+                    scope.cte_sources.get(table.name, table), snapshot
+                )
+                for table in find_all_in_scope(expression, exp.Table)
+                if table.alias_or_name
+            }
+        else:
+            try:
+                sources = {
+                    alias.casefold(): _relation_columns(source, snapshot)
+                    for alias, (_, source) in scope.selected_sources.items()
+                }
+            except OptimizeError as exc:
+                ambiguous.append(str(exc))
+                continue
+        sources_by_scope[id(scope)] = sources
+
+        if not isinstance(expression, (exp.Select, exp.DML)):
+            continue
+        aliases = {
+            alias.alias.casefold()
+            for alias in expression.expressions
+            if isinstance(alias, exp.Alias)
+        }
+        using = {
+            column.name.casefold()
+            for join in find_all_in_scope(expression, exp.Join)
+            for column in join.args.get("using") or []
+        }
+        for column in find_all_in_scope(expression, exp.Column):
+            name = column.name.casefold()
+            qualifier = column.table.casefold()
+            if column.is_star or name in STANDARD_PSEUDOCOLUMNS:
+                continue
+            if (
+                qualifier in {"new", "old", "inserted", "deleted", "excluded"}
+                and qualifier not in sources
+            ):
+                continue
+            if not qualifier and (
+                name in using
+                or (
+                    name in aliases
+                    and column.find_ancestor(exp.Order, exp.Group, exp.Having, exp.Qualify) is not None
+                )
+            ):
+                continue
+
+            finding, is_ambiguous = _resolve_scoped_column(column, scope, sources_by_scope)
+            if finding:
+                (ambiguous if is_ambiguous else missing).append(finding)
+
+    missing = list(dict.fromkeys(missing))
+    ambiguous = list(dict.fromkeys(ambiguous))
+    return missing, ambiguous, missing + ambiguous
 
 
 def validate_schema_references(
@@ -182,6 +427,12 @@ def validate_schema_references(
 
     missing_tables: list[str] = []
     findings: list[str] = []
+    into = ast.args.get("into") if isinstance(ast, exp.Select) else None
+    new_table = (
+        into.this.name.casefold()
+        if isinstance(into, exp.Into) and isinstance(into.this, exp.Table)
+        else None
+    )
 
     # Check existence of each referenced table/view
     for res_name in resources:
@@ -189,13 +440,27 @@ def validate_schema_references(
             continue
         if (
             isinstance(statement, AnalyzedStatement)
-            and statement.risk_class in {"programmable_definition", "structural"}
+            and res_name.casefold() == new_table
+            and res_name in statement.write_resources
+        ):
+            continue
+        if (
+            isinstance(statement, AnalyzedStatement)
+            and (
+                statement.risk_class in {"programmable_definition", "structural", "privileged"}
+                or getattr(statement, "parsed_kind", None) in {"programmable_definition", "ddl"}
+            )
             and any(t.name.lower() == res_name.lower() for t in statement.resolved_targets)
         ):
             continue
-        if any(r.name.lower() == res_name.lower() for r in snapshot.routines):
+        fn_base = res_name.split("(")[0].strip()
+        if any(r.name.lower() in (res_name.lower(), fn_base.lower()) for r in snapshot.routines):
             continue
-        if any(tr.name.lower() == res_name.lower() for tr in snapshot.triggers):
+        if any(tr.name.lower() in (res_name.lower(), fn_base.lower()) for tr in snapshot.triggers):
+            continue
+        if fn_base.lower() in {"json_each", "json_tree", "generate_series", "unnest", "string_split", "values"}:
+            continue
+        if is_system_catalog_object(res_name):
             continue
         obj = _find_table_or_view(res_name, snapshot)
         if obj is None:
@@ -205,8 +470,11 @@ def validate_schema_references(
 
     missing_cols: list[str] = []
     ambiguous_cols: list[str] = []
-    if ast is not None:
-        missing_cols, ambiguous_cols, col_findings = _validate_columns(
+    if isinstance(ast, (exp.Query, exp.DML)):
+        missing_cols, ambiguous_cols, col_findings = _scoped_column_checks(ast, snapshot)
+        findings.extend(col_findings)
+    elif ast is not None:
+        missing_cols, ambiguous_cols, col_findings = _validate_ddl_columns(
             ast, resources, snapshot, cte_names
         )
         findings.extend(col_findings)
@@ -305,7 +573,7 @@ def ensure_valid_for_execution(
     """
     # 1. Check schema drift if proposal fingerprint is given
     if proposed_schema_fingerprint is not None:
-        targets = statement.write_resources or statement.read_resources
+        targets = sorted(set(statement.write_resources) | set(statement.read_resources))
         drift = check_schema_drift(
             proposed_schema_fingerprint=proposed_schema_fingerprint,
             current_snapshot=current_snapshot,

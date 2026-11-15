@@ -224,6 +224,47 @@ func TestSlashCommandsForwardedWithZeroClientLogic(t *testing.T) {
 	}
 }
 
+// TestExportCommandOpensDialogAndForwardsQuery verifies that bare /export opens
+// the query popup dialog while inline /export forwards as a CommandFrame.
+func TestExportCommandOpensDialogAndForwardsQuery(t *testing.T) {
+	// 1. Bare /export or export opens ActiveExportDialog
+	for _, bareCmd := range []string{"/export", "export", "/to_csv", "to_csv"} {
+		mockSess := session.NewMockSession()
+		m := New(mockSess)
+		m.State = StateConnected
+		m.Input.SetValue(bareCmd)
+
+		newM, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = newM.(Model)
+		if m.ActiveExportDialog == nil {
+			t.Fatalf("expected ActiveExportDialog opened for %q", bareCmd)
+		}
+	}
+
+	// 2. Inline /export <filename> <query> forwards CommandFrame directly
+	mockSess := session.NewMockSession()
+	m := New(mockSess)
+	m.State = StateConnected
+	cmdStr := "/export payees.csv SELECT * FROM payees;"
+	m.Input.SetValue(cmdStr)
+
+	newM, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	_ = newM
+	if cmd == nil {
+		t.Fatalf("expected cmd for inline export %q", cmdStr)
+	}
+	_ = cmd()
+
+	sent := mockSess.SentFrames()
+	if len(sent) != 1 {
+		t.Fatalf("expected 1 sent frame for inline export, got %d", len(sent))
+	}
+	cmdFrame, ok := sent[0].(*protocol.CommandFrame)
+	if !ok || cmdFrame.CommandLine != cmdStr {
+		t.Fatalf("expected CommandFrame for %q, got %+v", cmdStr, sent[0])
+	}
+}
+
 // TestExitCommandQuitsOnlyClient verifies that 'exit' or '/exit' quits the client
 // cleanly without dispatching frames to the core (Packet 10.13(g)).
 func TestExitCommandQuitsOnlyClient(t *testing.T) {

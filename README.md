@@ -252,6 +252,8 @@ go build -trimpath -o ..\..\dist\unsql-tui.exe .
 
 Run the client with `dist\unsql-tui.exe`; it starts the Python core itself (`unsql ui-server`). Windows binaries are unsigned because code-signing certificates cost money (D-167), so Windows may show a SmartScreen warning. Build from source or check the published SHA-256 checksum instead.
 
+Select a model in the TUI, or set `UNSQL_MODEL` in the launching shell for headless natural-language requests. SQL and local commands work without a model.
+
 ### Agent skills for the terminal client (owner-installed, optional)
 
 The owner may place reviewed third-party skills for the Charm stack (Bubble Tea, Bubbles, Lip Gloss, and TUI testing) in `.agent/skills/<name>/SKILL.md`. They are reference text only: they never override this README, `PROMPT.md` or `docs/DECISIONS.md`, and an implementer never installs, updates or fetches a skill. Packet 10.2 pins the Charm major version, and a skill written for a different major version is used for concepts only. The folder is committed so it survives a reset, and its files are Class B in the hygiene rules.

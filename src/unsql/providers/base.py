@@ -13,12 +13,15 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 
+from unsql.domain.redaction import Redactor
 from unsql.providers.contracts import (
+    FinishReason,
     GenerationRequest,
     ProviderCapabilities,
     ProviderResponse,
     StreamEvent,
 )
+from unsql.providers.errors import ProviderFormatError
 
 
 class ProviderAdapter(ABC):
@@ -37,6 +40,22 @@ class ProviderAdapter(ABC):
     def stream(self, request: GenerationRequest) -> Iterator[StreamEvent]:
         """Execute a streaming completion request yielding incremental deltas."""
         ...
+
+    def generate_complete(self, request: GenerationRequest) -> ProviderResponse:
+        """Require a completed text response before parsing a proposal."""
+        redactor = getattr(self, "redactor", None) or Redactor()
+        messages = [
+            message.model_copy(update={"content": redactor.scrub_string(message.content)})
+            for message in request.messages
+        ]
+        response = self.generate(request.model_copy(update={"messages": messages}))
+        if response.finish_reason != FinishReason.STOP:
+            raise ProviderFormatError(
+                f"Model response did not complete normally ({response.finish_reason.value})."
+            )
+        if redactor.scrub_string(response.content) != response.content:
+            raise ProviderFormatError("Model response contained a credential and was rejected.")
+        return response
 
     def estimate_tokens(self, text: str) -> int:
         """Estimate token count from character length (D-87).

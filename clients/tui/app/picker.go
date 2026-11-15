@@ -375,3 +375,144 @@ func ValidateZeroSecretFields(cfg *ConnectionConfig) error {
 	}
 	return nil
 }
+
+// ExportRequest holds the query and output filename confirmed in the export dialog.
+type ExportRequest struct {
+	Query    string
+	Filename string
+}
+
+// ExportDialogState manages the interactive pop-up dialog asking which query to export to CSV (Packet 9.7, D-99).
+type ExportDialogState struct {
+	QueryInput   textinput.Model
+	FileInput    textinput.Model
+	ActiveField  int // 0: Query, 1: Filename
+	ErrorMessage string
+}
+
+// NewExportDialogState creates an initialized export query dialog.
+func NewExportDialogState(defaultQuery, defaultFilename string) *ExportDialogState {
+	if defaultFilename == "" {
+		defaultFilename = "export.csv"
+	}
+
+	qInput := textinput.New()
+	qInput.Placeholder = "SELECT query to export (e.g. SELECT * FROM users)..."
+	qInput.CharLimit = 1000
+	qInput.SetWidth(60)
+	if defaultQuery != "" {
+		qInput.SetValue(defaultQuery)
+	}
+	qInput.Focus()
+
+	fInput := textinput.New()
+	fInput.Placeholder = "export.csv (relative filename inside exports/)"
+	fInput.CharLimit = 100
+	fInput.SetWidth(30)
+	fInput.SetValue(defaultFilename)
+
+	return &ExportDialogState{
+		QueryInput:  qInput,
+		FileInput:   fInput,
+		ActiveField: 0,
+	}
+}
+
+// Update handles navigation and text entry across export dialog fields.
+func (e *ExportDialogState) Update(msg tea.Msg) (req *ExportRequest, closed bool, cmd tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "esc":
+			return nil, true, nil
+
+		case "tab", "down":
+			e.ActiveField = (e.ActiveField + 1) % 2
+			e.focusActive()
+			return nil, false, nil
+
+		case "shift+tab", "up":
+			e.ActiveField = (e.ActiveField + 1) % 2
+			e.focusActive()
+			return nil, false, nil
+
+		case "enter":
+			query := strings.TrimSpace(e.QueryInput.Value())
+			if query == "" {
+				e.ErrorMessage = "Query is required to export (must be a SELECT statement)"
+				return nil, false, nil
+			}
+
+			filename := strings.TrimSpace(e.FileInput.Value())
+			if filename == "" {
+				filename = "export.csv"
+			}
+			if !strings.HasSuffix(strings.ToLower(filename), ".csv") && !strings.HasSuffix(strings.ToLower(filename), ".json") {
+				filename += ".csv"
+			}
+
+			return &ExportRequest{
+				Query:    query,
+				Filename: filename,
+			}, true, nil
+		}
+	}
+
+	var tiCmd tea.Cmd
+	switch e.ActiveField {
+	case 0:
+		e.QueryInput, tiCmd = e.QueryInput.Update(msg)
+	case 1:
+		e.FileInput, tiCmd = e.FileInput.Update(msg)
+	}
+
+	return nil, false, tiCmd
+}
+
+func (e *ExportDialogState) focusActive() {
+	e.QueryInput.Blur()
+	e.FileInput.Blur()
+	switch e.ActiveField {
+	case 0:
+		e.QueryInput.Focus()
+	case 1:
+		e.FileInput.Focus()
+	}
+}
+
+// Render formats the export query popup dialog with restrained styling.
+func (e *ExportDialogState) Render(width int) string {
+	if width <= 0 {
+		width = 80
+	}
+	border := strings.Repeat("-", width-4)
+	var b strings.Builder
+
+	b.WriteString("+" + border + "+\n")
+	b.WriteString("| EXPORT QUERY TO CSV (Packet 9.7, D-99) \n")
+	b.WriteString("+" + border + "+\n")
+
+	cursorQ, cursorF := "  ", "  "
+	switch e.ActiveField {
+	case 0:
+		cursorQ = "> "
+	case 1:
+		cursorF = "> "
+	}
+
+	b.WriteString(fmt.Sprintf("%sQuery:    %s\n", cursorQ, e.QueryInput.View()))
+	b.WriteString(fmt.Sprintf("%sFilename: %s\n", cursorF, e.FileInput.View()))
+
+	if e.ErrorMessage != "" {
+		b.WriteString(fmt.Sprintf("\n  [!] %s\n", e.ErrorMessage))
+	}
+
+	b.WriteString("\n  Note: Safe export neutralizes formula cells, redacts sensitive columns,\n")
+	b.WriteString("  and saves exclusively under user exports directory.\n")
+	b.WriteString("+" + border + "+\n")
+	b.WriteString("  (tab/up/down: switch field | enter: export | esc: cancel)\n")
+	b.WriteString("+" + border + "+\n")
+
+	return b.String()
+}
+

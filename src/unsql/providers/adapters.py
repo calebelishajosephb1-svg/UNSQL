@@ -10,7 +10,10 @@ Enforces:
 from __future__ import annotations
 
 import json
+import os
+import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -30,6 +33,7 @@ from unsql.providers.contracts import (
 from unsql.providers.errors import (
     ProviderAuthError,
     ProviderBillingError,
+    ProviderFormatError,
     ProviderRateLimitError,
     ProviderTimeoutError,
     ProviderUnavailableError,
@@ -47,6 +51,19 @@ HTTP_BAD_GATEWAY = 502
 HTTP_SERVICE_UNAVAILABLE = 503
 HTTP_GATEWAY_TIMEOUT = 504
 HTTP_OVERLOADED = 529
+
+_OPENAI_FINISH_REASONS = {
+    "stop": FinishReason.STOP,
+    "length": FinishReason.LENGTH,
+    "tool_calls": FinishReason.TOOL_CALLS,
+    "function_call": FinishReason.TOOL_CALLS,
+}
+_ANTHROPIC_FINISH_REASONS = {
+    "end_turn": FinishReason.STOP,
+    "stop_sequence": FinishReason.STOP,
+    "max_tokens": FinishReason.LENGTH,
+    "tool_use": FinishReason.TOOL_CALLS,
+}
 
 
 def _map_http_error(
@@ -180,13 +197,16 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             payload["stream"] = True
 
         if request.response_schema is not None:
-            payload["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "unsql_structured_response",
-                    "schema": request.response_schema,
-                },
-            }
+            if self.provider_name == "nvidia" or "nemotron" in self.model_name.lower():
+                payload["response_format"] = {"type": "json_object"}
+            else:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "unsql_structured_response",
+                        "schema": request.response_schema,
+                    },
+                }
         elif request.tools:
             payload["tools"] = request.tools
 
@@ -197,19 +217,44 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         url = f"{self.base_url}/chat/completions"
         payload = self._build_payload(request)
 
-        try:
-            with self._build_client(request.timeout_seconds) as client:
-                response = client.post(url, json=payload)
-        except httpx.TimeoutException as exc:
-            scrubbed = self.redactor.scrub_string(str(exc))
-            raise ProviderTimeoutError(
-                message=f"Request to {self.provider_name} timed out: {scrubbed}"
-            ) from exc
-        except httpx.NetworkError as exc:
-            scrubbed = self.redactor.scrub_string(str(exc))
-            raise ProviderUnavailableError(
-                message=f"Network error connecting to {self.provider_name}: {scrubbed}"
-            ) from exc
+        timeout = request.timeout_seconds
+        max_attempts = 4
+        response = None
+        for attempt in range(max_attempts):
+            try:
+                with self._build_client(timeout) as client:
+                    response = client.post(url, json=payload)
+                if response.status_code in (429, 502, 503, 504) and attempt < max_attempts - 1:
+                    if isinstance(
+                        _map_http_error(
+                            response.status_code, response.text, response.headers, self.redactor
+                        ),
+                        ProviderBillingError,
+                    ):
+                        break
+                    retry_wait = 3.0 * (attempt + 1)
+                    time.sleep(retry_wait)
+                    continue
+                break
+            except httpx.TimeoutException as exc:
+                if attempt < max_attempts - 1:
+                    time.sleep(1.0)
+                    continue
+                scrubbed = self.redactor.scrub_string(str(exc))
+                raise ProviderTimeoutError(
+                    message=f"Request to {self.provider_name} timed out: {scrubbed}"
+                ) from exc
+            except httpx.NetworkError as exc:
+                if attempt < max_attempts - 1:
+                    time.sleep(2.0)
+                    continue
+                scrubbed = self.redactor.scrub_string(str(exc))
+                raise ProviderUnavailableError(
+                    message=f"Network error connecting to {self.provider_name}: {scrubbed}"
+                ) from exc
+
+        if response is None:
+            raise ProviderUnavailableError(f"No response received from {self.provider_name}")
 
         if response.status_code != HTTP_OK:
             raise _map_http_error(
@@ -233,12 +278,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         msg = choice.get("message", {})
         raw_content = msg.get("content") or ""
 
-        raw_finish = choice.get("finish_reason")
-        finish_reason = FinishReason.STOP
-        if raw_finish == "length":
-            finish_reason = FinishReason.LENGTH
-        elif raw_finish in ("tool_calls", "function_call"):
-            finish_reason = FinishReason.TOOL_CALLS
+        finish_reason = _OPENAI_FINISH_REASONS.get(choice.get("finish_reason"), FinishReason.ERROR)
 
         usage_data = data.get("usage")
         if usage_data:
@@ -315,17 +355,14 @@ class OpenAICompatibleAdapter(ProviderAdapter):
 
                     finish_str = choice.get("finish_reason")
                     if finish_str:
-                        finish_reason = (
-                            FinishReason.LENGTH
-                            if finish_str == "length"
-                            else FinishReason.TOOL_CALLS
-                            if finish_str in ("tool_calls", "function_call")
-                            else FinishReason.STOP
-                        )
                         yield StreamEvent(
                             event_type=StreamEventType.FINISH,
-                            finish_reason=finish_reason,
+                            finish_reason=_OPENAI_FINISH_REASONS.get(
+                                finish_str, FinishReason.ERROR
+                            ),
                         )
+                        return
+                raise ProviderFormatError("Provider stream ended before a completion reason.")
         except httpx.TimeoutException as exc:
             scrubbed = self.redactor.scrub_string(str(exc))
             raise ProviderTimeoutError(
@@ -448,14 +485,7 @@ class AnthropicAdapter(ProviderAdapter):
         ]
         text_content = "".join(text_parts)
 
-        raw_stop = data.get("stop_reason")
-        finish_reason = (
-            FinishReason.LENGTH
-            if raw_stop == "max_tokens"
-            else FinishReason.TOOL_CALLS
-            if raw_stop == "tool_use"
-            else FinishReason.STOP
-        )
+        finish_reason = _ANTHROPIC_FINISH_REASONS.get(data.get("stop_reason"), FinishReason.ERROR)
 
         usage_data = data.get("usage", {})
         prompt_tokens = int(usage_data.get("input_tokens", 0))
@@ -482,6 +512,7 @@ class AnthropicAdapter(ProviderAdapter):
         payload = self._build_payload(request_copy)
 
         client = self._build_client(request.timeout_seconds)
+        finish_reason: FinishReason | None = None
         try:
             with client, client.stream("POST", url, json=payload) as response:
                 if response.status_code != HTTP_OK:
@@ -517,19 +548,17 @@ class AnthropicAdapter(ProviderAdapter):
                     elif event_type_str == "message_delta":
                         delta = event_data.get("delta", {})
                         stop_reason_str = delta.get("stop_reason")
-                        finish_reason = (
-                            FinishReason.LENGTH
-                            if stop_reason_str == "max_tokens"
-                            else FinishReason.TOOL_CALLS
-                            if stop_reason_str == "tool_use"
-                            else FinishReason.STOP
-                        )
+                        if stop_reason_str:
+                            finish_reason = _ANTHROPIC_FINISH_REASONS.get(
+                                stop_reason_str, FinishReason.ERROR
+                            )
+                    elif event_type_str == "message_stop" and finish_reason is not None:
                         yield StreamEvent(
                             event_type=StreamEventType.FINISH,
                             finish_reason=finish_reason,
                         )
-                    elif event_type_str == "message_stop":
-                        pass
+                        return
+                raise ProviderFormatError("Provider stream ended before a completion reason.")
         except httpx.TimeoutException as exc:
             scrubbed = self.redactor.scrub_string(str(exc))
             raise ProviderTimeoutError(
@@ -540,3 +569,89 @@ class AnthropicAdapter(ProviderAdapter):
             raise ProviderUnavailableError(
                 message=f"Network error in stream from Anthropic: {scrubbed}"
             ) from exc
+
+
+def _load_env_keys() -> None:
+    """Best-effort loader for local .env files without external dependencies."""
+    search_dirs: list[Path] = [
+        Path.cwd(),
+        Path(__file__).resolve().parent,
+        Path(__file__).resolve().parents[1],
+        Path(__file__).resolve().parents[2],
+        Path(__file__).resolve().parents[3],
+        Path(__file__).resolve().parents[4],
+        Path.home() / ".unsql",
+    ]
+    curr = Path.cwd()
+    for _ in range(4):
+        search_dirs.append(curr)
+        curr = curr.parent
+
+    seen_paths: set[Path] = set()
+    for d in search_dirs:
+        for env_name in (".env", ".env.test", "tests/docker/.env"):
+            env_path = d / env_name
+            try:
+                resolved = env_path.resolve()
+            except OSError:
+                continue
+            if resolved in seen_paths or not env_path.is_file():
+                continue
+            seen_paths.add(resolved)
+            try:
+                for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip("\"'")
+                    if not k or not v:
+                        continue
+                    if not os.environ.get(k):
+                        os.environ[k] = v
+                    if k.startswith("UNSQL_TEST_"):
+                        std_k = k.replace("UNSQL_TEST_", "")
+                        if not os.environ.get(std_k):
+                            os.environ[std_k] = v
+                    elif k.endswith("_KEY") or k.endswith("_DSN"):
+                        test_k = f"UNSQL_TEST_{k}"
+                        if not os.environ.get(test_k):
+                            os.environ[test_k] = v
+            except OSError:
+                pass
+
+
+def resolve_provider_for_model(model_name: str) -> OpenAICompatibleAdapter | None:
+    """Resolve an OpenAICompatibleAdapter for a given model identifier using environment keys."""
+    _load_env_keys()
+    model_lower = model_name.lower().strip()
+
+    nvidia_key = os.getenv("NVIDIA_API_KEY") or os.getenv("UNSQL_TEST_NVIDIA_API_KEY") or ""
+    openrouter_key = (
+        os.getenv("OPENROUTER_API_KEY") or os.getenv("UNSQL_TEST_OPENROUTER_API_KEY") or ""
+    )
+    openai_key = os.getenv("OPENAI_API_KEY") or ""
+
+    if ":free" in model_lower or model_lower.startswith(("dots-studio/", "recursive/", "cohere/")):
+        prov, key, url = "openrouter", openrouter_key, "https://openrouter.ai/api/v1"
+    elif model_lower.startswith(("nvidia/", "stepfun-ai/", "poolside/")):
+        prov, key, url = "nvidia", nvidia_key, "https://integrate.api.nvidia.com/v1"
+    elif nvidia_key:
+        prov, key, url = "nvidia", nvidia_key, "https://integrate.api.nvidia.com/v1"
+    elif openrouter_key:
+        prov, key, url = "openrouter", openrouter_key, "https://openrouter.ai/api/v1"
+    elif openai_key:
+        prov, key, url = "openai", openai_key, "https://api.openai.com/v1"
+    else:
+        return None
+
+    if not key:
+        return None
+
+    return OpenAICompatibleAdapter(
+        provider_name=prov,
+        model_name=model_name,
+        api_key=key,
+        base_url=url,
+    )

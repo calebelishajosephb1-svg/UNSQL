@@ -271,11 +271,11 @@ func TestUnicodeWidthAlignment(t *testing.T) {
 		t.Fatalf("expected at least 5 lines of table output, got %d", len(lines))
 	}
 
-	// Verify table borders exist
-	if !strings.HasPrefix(lines[0], "+") {
-		t.Errorf("expected table top border, got: %s", lines[0])
+	// Verify table headers and borders exist
+	if !strings.Contains(lines[0], "ユーザー名") {
+		t.Errorf("expected Japanese header in line 0, got: %s", lines[0])
 	}
-	if !strings.Contains(lines[1], "ユーザー名") {
-		t.Errorf("expected Japanese header in line 1, got: %s", lines[1])
+	if !strings.Contains(lines[1], "─") {
+		t.Errorf("expected table hairline divider in line 1, got: %s", lines[1])
 	}
 }

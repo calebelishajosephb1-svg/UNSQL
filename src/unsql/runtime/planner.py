@@ -12,6 +12,8 @@ Enforces:
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,8 +29,9 @@ from unsql.domain.contracts import (
     RiskClass,
     StatementProposal,
 )
-from unsql.domain.errors import ErrorCode, ValidationError
+from unsql.domain.errors import ErrorCode, UnsqlError, ValidationError
 from unsql.domain.ids import PlanID, StepID
+from unsql.domain.redaction import Redactor
 from unsql.providers.base import ProviderAdapter
 from unsql.providers.context import PromptInjectionDelimiter
 from unsql.providers.contracts import (
@@ -36,48 +39,102 @@ from unsql.providers.contracts import (
     GenerationRequest,
     MessageRole,
 )
+from unsql.providers.errors import ProviderFormatError
 from unsql.providers.validator import StructuredOutputValidator
 from unsql.runtime.grounding import GroundingSnapshot
 from unsql.runtime.router import RequestKind
 from unsql.sql import (
     analyze_statement,
     ensure_valid_for_execution,
+    is_system_catalog_object,
     parse_statement,
     validate_statement_parameters,
 )
 
 PLAN_PROPOSAL_SYSTEM_PROMPT = """You are the deterministic database planner for UNSQL.
-Your task is to plan a single safe step based ONLY on the grounded database schema provided.
+Your task is to plan one or more safe sequential steps based ONLY on the grounded database schema provided.
 
 CRITICAL INSTRUCTIONS:
-1. Output MUST be a single valid JSON object matching this schema:
+1. Output MUST be a single valid JSON object.
+For single-action requests:
 {
   "purpose": "Clear explanation of what this step achieves",
-  "category": "read" | "write" | "destructive" | "schema_change" | "security_change"
+  "category": "read" | "bounded_write" | "broad_write" | "structural" | "destructive_structural"
               | "programmable_definition" | "programmable_execution",
   "targets": [{"name": "target_name", "kind": "table" | "view" | "routine" | "trigger"}],
   "preconditions": ["Optional string preconditions"],
   "postconditions": [
-    {"type": "result_shape" | "row_exists" | "row_absent" | "row_count_equals", "parameters": {}}
+    {"type": "result_shape", "parameters": {"expected_columns": ["column_name"]}}
   ],
   "assumptions": ["Assumptions made about data or context"],
   "declared_write_set": ["table_names_written_by_this_step"],
   "language": "plpgsql" | "sql" | "sqlite_trigger" | "plsql" | null,
   "security_attribute": "invoker" | "definer" | "authid_current_user" | null
 }
+For composite requests requiring multiple sequential actions (e.g. creating a trigger/procedure/table, then performing a test update/insert, then selecting the log or result), output:
+{
+  "assumptions": ["Assumptions"],
+  "steps": [
+    { "purpose": "Step 1 purpose", "category": "programmable_definition", "targets": [{"name": "target", "kind": "trigger"}], "language": "plpgsql" },
+    { "purpose": "Run the write and verify its expected audit record",
+      "category": "bounded_write",
+      "targets": [{"name": "target", "kind": "table"}],
+      "postconditions": [{"type": "row_exists", "parameters": {
+        "table": "audit_table", "conditions": {"event_type": "expected_event"}
+      }}]
+    },
+    { "purpose": "Step 3 purpose", "category": "read", "targets": [{"name": "target", "kind": "table"}] }
+  ]
+}
+Each step's `purpose` MUST be explicit and self-contained: include exact object names, subprogram names, and operations requested (e.g. 'Create package specification ORDER_PKG declaring function GET_ORDER_TOTAL(p_order_id IN NUMBER) RETURN NUMBER and procedure CANCEL_ORDER(p_order_id IN NUMBER)' rather than vague 'Create package spec').
 2. SET-BASED SQL PREFERENCE (D-129):
+   - For set-based queries over data (SELECT, CTEs, window functions, analytics), use category "read" and language null. A SELECT invoking a user-defined routine is programmable execution.
+   - For data modifications (INSERT/UPDATE/DELETE), use "bounded_write" or "broad_write" and language null.
+   - Use "programmable_definition" when the request calls for a persistent trigger, procedure, function, or package. A trigger function and its trigger are separate statements.
    - You MUST use standard set-based SQL (SELECT, INSERT, UPDATE, DELETE).
-   - NEVER propose cursor loops, blocks, or procedural code unless route is 'programmable'.
+   - NEVER propose cursor loops, blocks, or procedural code unless the user request explicitly requires programmable logic.
+   - For whole-schema or whole-database operations that affect all tables (such as "truncate everything", "drop all tables", "wipe", "nuke", "reset the db", "start fresh"):
+     * Do NOT plan separate individual steps per table. Plan a SINGLE step with category "destructive_structural" whose `targets` array contains EVERY table present in the schema.
+     * This ensures the operator receives a single confirmation prompt that explicitly enumerates all affected tables, satisfying safety policy.
 3. PROGRAMMABLE REQUIREMENTS (when category is programmable_definition/execution):
-   - Only propose programmable steps if the active route is 'programmable'.
    - The unit must be small and single-purpose.
    - You MUST specify "language" (e.g. "plpgsql", "sql", "sqlite_trigger", "plsql").
    - You MUST specify "declared_write_set" with exact table names written by this step.
-   - You MUST specify a postcondition from the allowed vocabulary.
    - For Oracle routines, always specify "authid_current_user".
    - Procedural units must NEVER contain transaction control or dynamic SQL.
-4. Target tables or views MUST exist in the provided schema (unless defined in this step).
+   - For steps testing error conditions or rejection triggers (e.g. testing with a bad hire or negative test), use category "programmable_execution" so the test can catch the expected rejection.
+   - For Oracle packages declaring functions or procedures, you MUST decompose into at least 2 definition steps before any step calls them: Step 1 MUST create the PACKAGE specification (`category`: "programmable_definition"), and Step 2 MUST create the PACKAGE BODY (`category`: "programmable_definition") implementing all subprograms declared in the spec.
+   - PostgreSQL routines must use invoker rights. Prefer LANGUAGE SQL for a function with one set-based query. Do not drop an existing routine unless the user requested its removal. If a requested replacement would change its return type, explain the conflict or use a fresh name.
+   - When a request asks to flag or mark rows in a table (e.g. 'flags the ones whose orders total...'), if the table lacks a flag column, propose a step to add the column first (e.g. ALTER TABLE <table> ADD COLUMN <flag_col> VARCHAR(10) DEFAULT 'N'; category: "structural"), or create a flag table, before defining or running the procedure that updates it.
+4. Target tables or views MUST exist in the provided schema, UNLESS category is 'structural'
+   or 'programmable_definition' (defining a new object). System catalog views (such as USER_TABLES,
+   ALL_TABLES, DUAL, pg_tables, information_schema) are always valid targets.
 5. NEVER wrap in markdown backticks or commentary. Output ONLY the JSON object.
+
+Preserve each requested result or action, including qualifiers such as "for each", "every", "only", and "ties included". Keep each analytical step's population, grouping grain, and output requirements explicit in its purpose. For data-changing steps, specify deterministic postconditions with table names and concrete conditions. Routine and trigger definitions are verified by the PostgreSQL runtime.
+When a read asks for distinct outputs at different levels of detail, plan one read step per
+output. Keep any shared selection criteria explicit in each step. When the user requests a
+side-by-side comparison, keep those values in columns of the same result set.
+An entity list followed by details about its members has both a parent-level result and one or
+more detail-level results. Give each independently requested detail list its own step. Keep the
+parent list even if some qualifying parents have no rows in a detail list. Return separate steps
+for these outputs instead of combining them with UNION.
+For example, "show the libraries that have open requests, the most borrowed book at each,
+and the books that are overdue" has three outputs: eligible libraries, most-borrowed books,
+and overdue books. Compute eligibility in each query that needs it. An intermediate
+calculation used as a filter does not need its own output unless requested.
+For reads use result_shape; never invent an exact row count. For mutations use typed postcondition
+parameters: row_exists or row_absent use {"table": "name", "conditions": {"column": "value"}};
+row_count_equals additionally needs a nonnegative integer "expected_count". Conditions are
+equality mappings and never SQL strings or subqueries.
+For data-dependent updates, use RETURNING when the engine supports it and verify changed
+state with a supported postcondition. Do not guess a table row count from its schema.
+If the write is expected to fire an audit trigger, include a row_exists condition on the
+audit table using the action and affected table stored by the trigger. Generate a postcondition
+for every write step, including an update that follows a trigger definition.
+CREATE FUNCTION, CREATE PROCEDURE and CREATE TRIGGER return no row set. For PostgreSQL,
+leave definition postconditions empty so UNSQL verifies the created object in the catalog.
+Put expected result columns on the step that calls the object and returns those rows.
 """
 
 STATEMENT_PROPOSAL_SYSTEM_PROMPT = """You are the SQL statement generator for UNSQL.
@@ -94,26 +151,79 @@ CRITICAL INSTRUCTIONS:
   "explanation": "Explanation of the query",
   "expected_result_shape": {"columns": ["col1"]}
 }
-2. Parameters MUST be separated into named placeholders (:param).
+2. Parameters MUST be separated into named placeholders (:param). Every named placeholder :name appearing in the SQL string MUST have a corresponding key and value in "parameters". NEVER use "INTO :var" in SELECT queries; use "SELECT expression AS column_name FROM DUAL" to return query results.
 3. Generate exactly ONE statement. Multi-statement strings are strictly forbidden.
-4. Reference ONLY real tables and columns present in the schema.
+4. Reference ONLY real tables and columns present in the schema, or system catalog objects
+   (like DUAL, USER_TABLES, ALL_TABLES, pg_tables), unless defining a new table/view in a
+   structural step.
+   - MULTI-TABLE JOINS: Whenever joining multiple tables (e.g. departments and employees), you MUST ALWAYS qualify shared column names with table aliases (e.g., d.dept_id, e.dept_id). Never use unqualified shared column names like dept_id in SELECT, WHERE, GROUP BY, or ORDER BY when multiple joined tables contain that column.
+   - TABLE ALIASES: Whenever using a table alias in column references (e.g. c.country, e.name), ensure the table in the FROM/JOIN clause is explicitly aliased with that alias (e.g. FROM customers c or FROM employees e). Never reference an alias that is not declared in FROM/JOIN.
+   - Multi-row updates in PostgreSQL: LIMIT is not valid on UPDATE in PostgreSQL. Use WHERE emp_id IN (SELECT emp_id FROM employees ORDER BY ... LIMIT 3).
+   - MULTI-TABLE TRUNCATE OR DROP: When the step targets multiple or all tables in the schema (such as "truncate everything" or "drop all tables"), generate a SINGLE statement listing all target tables with CASCADE (e.g. in PostgreSQL: `TRUNCATE TABLE table1, table2, table3, ... CASCADE;` or `DROP TABLE table1, table2, table3, ... CASCADE;`), including every target table.
+   - AUTO-INCREMENT / IDENTITY PRIMARY KEYS: When inserting test rows into tables with auto-increment or identity primary keys (such as `order_items`, `audit_log`), omit the primary key column from the INSERT statement (e.g. `INSERT INTO order_items (order_id, prod_id, qty, unit_price) VALUES (...)`) to avoid duplicate key errors (e.g. error 1062).
 5. PROGRAMMABLE UNITS (D-129):
    - Target the language and dialect/version of the connected engine.
+   - In routines, functions, and procedures (PL/pgSQL, PL/SQL, T-SQL, MySQL), ALWAYS prefix parameter names with `p_` (e.g. `p_country VARCHAR`, `p_dept_id INT`, `p_emp_id INT`) so that parameter names NEVER match column names in SQL queries inside the function/procedure body, which causes ambiguity errors (e.g. 'column reference is ambiguous. It could refer to either a PL/pgSQL variable or a table column').
    - NEVER include transaction control (COMMIT, ROLLBACK, SAVEPOINT).
    - NEVER include dynamic SQL (EXECUTE, EXECUTE IMMEDIATE).
-   - For Oracle units, always include AUTHID CURRENT_USER.
-6. NEVER wrap in markdown backticks or conversational text. Output ONLY the JSON object.
+   - For MySQL and MariaDB stored procedures, functions, and triggers: NEVER include `DELIMITER //` or `DELIMITER ;` (DELIMITER is a client-tool command, not server SQL). Output the raw `CREATE PROCEDURE ... BEGIN ... END` or `CREATE TRIGGER ... BEGIN ... END` statement directly.
+   - For Oracle routines, always include AUTHID CURRENT_USER on CREATE FUNCTION, CREATE PROCEDURE, and CREATE PACKAGE (spec).
+   - For PostgreSQL triggers, always use CREATE OR REPLACE TRIGGER so the definition is idempotent.
+   - PostgreSQL routine bodies use dollar quotes and SECURITY INVOKER. Use LANGUAGE SQL for a routine with a single set-based SELECT, including a query with CTEs. Use PL/pgSQL only when procedural logic is required or requested. Use PL/pgSQL for trigger bodies. Bind external SQL parameters normally. Inside a routine use its declared parameters, and leave constants that belong to the stored definition in its body.
+   - In PostgreSQL functions with RETURNS TABLE(...), ALWAYS alias all CTEs and tables (e.g. ps, ms) and ALWAYS qualify EVERY column name in the function body with its CTE or table alias (e.g. ps.category, ps.product_name, ps.total_qty, ms.max_qty) to prevent PL/pgSQL error 42702 (column reference is ambiguous with function return column variable). Never use unqualified column names inside a RETURNS TABLE function. In PostgreSQL, SUM(...) and COUNT(...) on integer columns return BIGINT; in RETURNS TABLE(...), define columns that receive sums or counts as BIGINT or NUMERIC (or CAST(SUM(...) AS integer)) so the column types match exactly and avoid error 'structure of query does not match function result type'.
+   - Every output expression of PL/pgSQL RETURN QUERY must have the exact declared RETURNS TABLE type. Cast projected expressions explicitly where the types differ, including varchar to text.
+   - In PostgreSQL subtracting two DATE values gives integer days. Subtracting two timestamps gives an interval. For relative recency use the current date or timestamp unless the user supplies a different reference date.
+   - NEVER include AUTHID on CREATE PACKAGE BODY (it is a PLS-00103 syntax error in Oracle).
+   - NEVER include AUTHID on CREATE TRIGGER (it is an ORA-04079 syntax error in Oracle).
+   - NEVER include AUTHID on anonymous blocks (BEGIN...END).
+   - NEVER append a SQL*Plus slash '/' to PL/SQL statements. Output only standard PL/SQL ending with a semicolon ';'.
+   - For Oracle package routines, always prefix calls with the package name (e.g. package_name.routine_name(...) or BEGIN package_name.procedure_name(...); END;).
+   - When creating an Oracle PACKAGE specification, declare ONLY the specific subprograms requested by the user prompt.
+   - When EXISTING SOURCE / PRIOR PLAN STATEMENTS are provided:
+     * If this step creates a PACKAGE BODY, you MUST implement EVERY function and procedure declared in the prior PACKAGE specification with matching signatures. Do not declare subprograms in the body that are missing from the spec, and do not leave declared subprograms undefined (Oracle PLS-00323).
+     * If this step calls a package procedure, you can call it using an anonymous block: BEGIN package_name.procedure_name(:param); END; or CALL package_name.procedure_name(:param);.
+     * If this step calls a package function, you can call it in a query: SELECT package_name.function_name(:param) AS result FROM DUAL.
+     * When updating tables with subqueries (e.g. restoring product stock from order_items), always aggregate with SUM(...) (e.g. SELECT COALESCE(SUM(qty), 0) ...) or use a FOR loop over the items to prevent ORA-01427 errors.
+   - For steps testing error conditions or rejection triggers (e.g. "should fail", "bad hire", "test rejection", "negative price"):
+     * In Oracle: you may wrap in an anonymous block: BEGIN ... EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('Caught expected rejection: ' || SQLERRM); END;
+     * In MySQL, PostgreSQL, MariaDB, SQL Server, and SQLite: output the standard SQL statement (e.g. INSERT INTO ... or UPDATE ...) directly without anonymous blocks or handlers; the runtime executes the statement directly to trigger and observe the expected rejection.
+6. ROW LIMITS: If the user request specifies an overall row limit (e.g. "only 5 total rows", "at most N rows"), you MUST apply the limit to the outermost SELECT query using the engine's syntax (FETCH FIRST N ROWS ONLY for Oracle/Db2, LIMIT N for Postgres/MySQL/SQLite, TOP N for MSSQL).
+7. NEVER wrap in markdown backticks or conversational text. Output ONLY the JSON object.
+
+For PostgreSQL analytics:
+   - Before writing SQL, check the proposed output against the original request: every requested
+     result set, its entity grain, the complete population, and whether missing values can sort
+     ahead of known values.
+   - Start from the table that defines the requested population, including for UPDATE target
+     selection. Join back to that table before ranking or changing related rows so orphan
+     references do not form groups. For averages of entity-level counts, retain zero-count
+     entities with a left join, count the joined row's key, and apply the above-average filter
+     after computing the average.
+   - Apply all parent filters before aggregating child rows. A left join to a filtered parent does
+     not filter a child quantity that is still included in SUM. Group by stable identifiers so
+     duplicate names do not merge unrelated rows.
+   - PostgreSQL sorts NULL first in descending order. Use DESC NULLS LAST to rank highest known
+     values or latest known dates, with a stable key for deterministic ties. Use RANK without a
+     unique key in its window ordering when the user requests all tied winners. NULL is a valid
+     grouping key unless the request excludes it. Use a window partition or IS NOT DISTINCT FROM
+     when matching results on a nullable grouping key. Match the number and layout of requested
+     rows or columns.
+   - For hierarchies, track visited keys to prevent loops and choose roots that preserve the
+     requested population, including self-managed rows and orphaned parent references when
+     present. Build descendant counts from distinct reachable ancestor-descendant pairs, excluding
+     the person themself. Cast recursive anchor values to the same types as the recursive terms,
+     and express requested indentation in the result.
 """
 
 
-class SingleStepPlanProposal(BaseModel):
-    """Structured proposal payload generated by LLM for a single step plan."""
+class StepProposal(BaseModel):
+    """Proposal payload for an individual step in a plan."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="ignore")
 
     purpose: str
     category: RiskClass
-    targets: list[PlanTarget]
+    targets: list[PlanTarget] = Field(default_factory=list)
     preconditions: list[str] = Field(default_factory=list)
     postconditions: list[Postcondition] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
@@ -123,16 +233,35 @@ class SingleStepPlanProposal(BaseModel):
     preview: PreviewResult | None = None
 
 
+class SingleStepPlanProposal(BaseModel):
+    """Structured proposal payload generated by LLM for a single or multi-step plan."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    purpose: str | None = None
+    category: RiskClass | None = None
+    targets: list[PlanTarget] = Field(default_factory=list)
+    preconditions: list[str] = Field(default_factory=list)
+    postconditions: list[Postcondition] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    declared_write_set: list[str] | None = None
+    language: str | None = None
+    security_attribute: Literal["invoker", "definer", "authid_current_user"] | None = None
+    preview: PreviewResult | None = None
+
+    steps: list[StepProposal] | None = None
+
+
 class RawStatementProposalPayload(BaseModel):
     """Raw structured proposal from LLM for SQL execution."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="ignore")
 
     sql: str = Field(min_length=1)
     parameters: dict[str, Any] = Field(default_factory=dict)
-    expected_kind: str
-    intended_resources: list[IntendedResource] = Field(default_factory=list)
-    explanation: str
+    expected_kind: str = "select"
+    intended_resources: list[Any] = Field(default_factory=list)
+    explanation: str = ""
     expected_result_shape: dict[str, Any] | None = None
 
 
@@ -143,7 +272,7 @@ class SingleStepPlanner:
         self.validator = validator or StructuredOutputValidator()
         self.delimiter = PromptInjectionDelimiter()
 
-    def propose_plan(
+    def propose_plan(  # noqa: PLR0912, PLR0915
         self,
         user_prompt: str,
         grounding: GroundingSnapshot,
@@ -155,15 +284,30 @@ class SingleStepPlanner:
         """Prompt LLM provider to generate a structured single-step plan bound to grounding."""
         # 1. Delimit untrusted user prompt (INV-12, D-87)
         wrapped_user_prompt, _ = self.delimiter.wrap(user_prompt, source="user")
+        wrapped_schema, _ = self.delimiter.wrap(grounding.context_text, source="schema")
 
         route_str = route.value if isinstance(route, RequestKind) else str(route)
         engine_name = grounding.capabilities.engine_type
         grounding_context = (
             f"LIVE DATABASE SCHEMA (conn: {grounding.connection_id}, engine: {engine_name}):\n"
-            f"{grounding.context_text}\n\n"
+            f"{wrapped_schema}\n\n"
+            f"ENGINE VERSION: {grounding.capabilities.engine_version or 'unknown'}\n"
+            f"SUPPORTED LANGUAGES: {', '.join(grounding.capabilities.supported_languages)}\n"
             f"ACTIVE ROUTE: {route_str}\n"
             f"USER REQUEST:\n{wrapped_user_prompt}"
         )
+        if engine_name == "postgres":
+            grounding_context += (
+                "\n\nFor each output, state its population, grain, expected columns, "
+                "and whether it is a separate result set. For a change to related records "
+                "in each parent group, name the table defining the valid parent population. "
+                "For an audit request, identify the actor or affected entity and the "
+                "fields that must make its identity observable. A flag shown alongside "
+                "query results is a computed column unless the user requests storage. "
+                "For grouped updates, identify the related parent table as a read "
+                "target alongside the table to update. The group must exist in the "
+                "parent table even if no foreign key constraint is declared."
+            )
 
         messages = [
             ChatMessage(role=MessageRole.SYSTEM, content=PLAN_PROPOSAL_SYSTEM_PROMPT),
@@ -173,23 +317,20 @@ class SingleStepPlanner:
         req = GenerationRequest(
             messages=messages,
             temperature=0.0,
-            max_tokens=1024,
+            max_tokens=4096,
             response_schema=SingleStepPlanProposal.model_json_schema(),
         )
 
-        resp = provider.generate(req)
+        resp = provider.generate_complete(req)
 
         # 2. Validate and bounded format repair (D-40, D-90)
         def repair_fn(prompt: str) -> str:
-            repair_messages = list(messages)
-            repair_messages.append(ChatMessage(role=MessageRole.ASSISTANT, content=resp.content))
-            repair_messages.append(ChatMessage(role=MessageRole.USER, content=prompt))
             repair_req = GenerationRequest(
-                messages=repair_messages,
+                messages=[*messages, self._repair_message(resp.content, prompt)],
                 temperature=0.0,
-                max_tokens=1024,
+                max_tokens=4096,
             )
-            return provider.generate(repair_req).content
+            return provider.generate_complete(repair_req).content
 
         proposal = self.validator.execute_with_repair(
             initial_response=resp.content,
@@ -197,115 +338,181 @@ class SingleStepPlanner:
             repair_fn=repair_fn,
         )
 
-        # 3. Enforce set-based SQL preference vs programmable route (D-129)
+        # 3. Resolve step proposals (multi-step or single-step)
+        step_proposals: list[StepProposal] = []
+        if proposal.steps:
+            step_proposals = proposal.steps
+        else:
+            cat = proposal.category or "read"
+            purp = proposal.purpose or user_prompt[:80]
+            step_proposals = [
+                StepProposal(
+                    purpose=purp,
+                    category=cat,
+                    targets=proposal.targets,
+                    preconditions=proposal.preconditions,
+                    postconditions=proposal.postconditions,
+                    assumptions=proposal.assumptions,
+                    declared_write_set=proposal.declared_write_set,
+                    language=proposal.language,
+                    security_attribute=proposal.security_attribute,
+                    preview=proposal.preview,
+                )
+            ]
+
         is_prog_route = route == RequestKind.PROGRAMMABLE or (
             isinstance(route, str) and route.lower() == "programmable"
         )
-        is_prog_category = proposal.category in {
-            "programmable_definition",
-            "programmable_execution",
-        }
-        is_procedural_lang = proposal.language is not None and proposal.language.lower() in (
-            "plpgsql",
-            "plsql",
-            "sqlite_trigger",
+        is_prog_in_prompt = bool(
+            re.search(
+                r"\b(trigger|triggers|procedure|procedures|function|functions|package|packages|loop|loops|reacts?\s+when|something\s+that\s+logs)\b",
+                user_prompt,
+                re.IGNORECASE,
+            )
         )
-        if (is_prog_category or is_procedural_lang) and not is_prog_route:
-            msg = (
-                f"Programmable category '{proposal.category}' and language '{proposal.language}' "
-                "are only permitted on the 'programmable' route (D-129). "
-                f"Use set-based SQL on '{route_str}'."
-            )
-            raise ValidationError(
-                msg,
-                error_code=ErrorCode.POLICY_DENIED,
-                details={
-                    "category": proposal.category,
-                    "route": route_str,
-                    "language": proposal.language,
-                },
-            )
 
-        if is_prog_category:
-            if not proposal.language:
-                raise ValidationError(
-                    f"Programmable plan category '{proposal.category}' requires 'language' (D-129)",
-                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
-                )
-            supported = [lang.lower() for lang in grounding.capabilities.supported_languages]
-            if proposal.language.lower() not in supported:
-                langs = grounding.capabilities.supported_languages
-                msg = (
-                    f"Engine '{grounding.capabilities.engine_type}' does not support "
-                    f"language '{proposal.language}'. Supported: {langs}"
-                )
-                raise ValidationError(
-                    msg,
-                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
-                    details={
-                        "language": proposal.language,
-                        "supported": grounding.capabilities.supported_languages,
-                    },
-                )
-
-        # 4. Validate target resources against live schema (Exit Criterion 4)
         known_tables = {t.name.lower() for t in grounding.schema_snapshot.tables}
         known_views = {v.name.lower() for v in grounding.schema_snapshot.views}
         known_routines = {r.name.lower() for r in grounding.schema_snapshot.routines}
         known_triggers = {tr.name.lower() for tr in grounding.schema_snapshot.triggers}
         known_objects = known_tables | known_views | known_routines | known_triggers
 
-        for target in proposal.targets:
-            if (
-                proposal.category
-                in {"read", "write", "destructive", "bounded_write", "broad_write"}
-                and target.name.lower() not in known_objects
-            ):
-                raise ValidationError(
-                    f"Target table '{target.name}' not found in schema",
-                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
-                    details={"target": target.name, "known_objects": sorted(known_objects)},
-                )
-            if (
-                proposal.category == "programmable_execution"
-                and target.name.lower() not in known_objects
-            ):
-                raise ValidationError(
-                    f"Target routine '{target.name}' not found in schema",
-                    error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
-                    details={"target": target.name, "known_objects": sorted(known_objects)},
-                )
+        # Collect all objects created or defined in this plan so multi-step DAGs recognize planned targets
+        for s in step_proposals:
+            if s.category in {"structural", "destructive_structural", "programmable_definition"}:
+                for t in s.targets:
+                    known_objects.add(t.name.lower())
+            if s.declared_write_set:
+                for w in s.declared_write_set:
+                    known_objects.add(w.lower())
 
-        # 5. Construct validated domain Plan contract bound to schema fingerprint (INV-05)
         pid = str(plan_id or PlanID.generate())
-        sid = StepID.generate().value
+        plan_steps: list[PlanStep] = []
+        prev_step_id: str | None = None
 
-        sec_attr = proposal.security_attribute
-        if not sec_attr and is_prog_category:
-            sec_attr = "authid_current_user" if engine_name == "oracle" else "invoker"
+        for proposed_step in step_proposals:
+            step_prop = proposed_step
+            if (
+                engine_name == "postgres"
+                and step_prop.category == "read"
+                and any(target.kind == "routine" for target in step_prop.targets)
+            ):
+                step_prop = step_prop.model_copy(
+                    update={
+                        "category": "programmable_execution",
+                        "declared_write_set": step_prop.declared_write_set or [],
+                    }
+                )
+            is_prog_category = step_prop.category in {
+                "programmable_definition",
+                "programmable_execution",
+            }
+            is_procedural_lang = step_prop.language is not None and step_prop.language.lower() in (
+                "plpgsql",
+                "plsql",
+                "sqlite_trigger",
+                "tsql",
+            )
+            if (is_prog_category or is_procedural_lang) and not (is_prog_route or is_prog_in_prompt):
+                msg = (
+                    f"Programmable category '{step_prop.category}' and language '{step_prop.language}' "
+                    "are only permitted on the 'programmable' route (D-129). "
+                    f"Use set-based SQL on '{route_str}'."
+                )
+                raise ValidationError(
+                    msg,
+                    error_code=ErrorCode.POLICY_DENIED,
+                    details={
+                        "category": step_prop.category,
+                        "route": route_str,
+                        "language": step_prop.language,
+                    },
+                )
 
-        step = PlanStep(
-            step_id=sid,
-            category=proposal.category,
-            purpose=proposal.purpose,
-            targets=proposal.targets,
-            preconditions=proposal.preconditions,
-            postconditions=proposal.postconditions,
-            dependencies=[],
-            consumes_prior_results=False,
-            declared_write_set=proposal.declared_write_set,
-            language=proposal.language or "sql",
-            security_attribute=sec_attr,
-            preview=proposal.preview,
-        )
+            if is_prog_category:
+                supported = [lang.lower() for lang in grounding.capabilities.supported_languages]
+                engine_default_prog = (
+                    "plpgsql"
+                    if engine_name == "postgres"
+                    else "plsql"
+                    if engine_name == "oracle"
+                    else "tsql"
+                    if engine_name == "mssql"
+                    else "sqlite_trigger"
+                    if engine_name == "sqlite"
+                    else "mysql"
+                    if engine_name in ("mysql", "mariadb")
+                    else "sqlpl"
+                    if engine_name == "db2"
+                    else "sql"
+                )
+                if not step_prop.language or step_prop.language.lower() not in supported:
+                    step_prop = step_prop.model_copy(update={"language": engine_default_prog})
+
+            for target in step_prop.targets:
+                target_clean = target.name.strip().strip("\"'[]`")
+                target_base = target_clean.lower().split(".")[-1]
+                target_pkg = target_clean.lower().split(".")[0]
+                if (
+                    step_prop.category
+                    in {"read", "write", "destructive", "bounded_write", "broad_write"}
+                    and target_clean.lower() not in known_objects
+                    and target_base not in known_objects
+                    and target_pkg not in known_objects
+                    and not is_system_catalog_object(target_clean)
+                    and not is_system_catalog_object(target_base)
+                ):
+                    raise ValidationError(
+                        f"Target table '{target.name}' not found in schema",
+                        error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+                        details={"target": target.name, "known_objects": sorted(known_objects)},
+                    )
+                if (
+                    step_prop.category == "programmable_execution"
+                    and target_clean.lower() not in known_objects
+                    and target_base not in known_objects
+                    and target_pkg not in known_objects
+                    and not is_system_catalog_object(target_clean)
+                    and not is_system_catalog_object(target_base)
+                ):
+                    raise ValidationError(
+                        f"Target routine '{target.name}' not found in schema",
+                        error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+                        details={"target": target.name, "known_objects": sorted(known_objects)},
+                    )
+
+            sid = StepID.generate().value
+            sec_attr = step_prop.security_attribute
+            if not sec_attr and is_prog_category:
+                sec_attr = "authid_current_user" if engine_name == "oracle" else "invoker"
+
+            dependencies = [prev_step_id] if prev_step_id else []
+            step = PlanStep(
+                step_id=sid,
+                category=step_prop.category,
+                purpose=step_prop.purpose,
+                targets=step_prop.targets,
+                preconditions=step_prop.preconditions,
+                postconditions=step_prop.postconditions,
+                dependencies=dependencies,
+                consumes_prior_results=bool(dependencies),
+                declared_write_set=step_prop.declared_write_set,
+                language=step_prop.language or "sql",
+                security_attribute=sec_attr,
+                preview=step_prop.preview,
+            )
+            plan_steps.append(step)
+            prev_step_id = sid
+
+        assumptions = [f"Goal: {user_prompt}", *proposal.assumptions]
 
         return Plan(
             plan_id=pid,
             schema_fingerprint=grounding.schema_fingerprint,
-            assumptions=proposal.assumptions,
+            assumptions=assumptions,
             atomicity="per_step",
             failure_policy="stop_on_first_error",
-            steps=[step],
+            steps=plan_steps,
         )
 
     def propose_plan_from_sql(
@@ -347,7 +554,7 @@ class SingleStepPlanner:
         elif analyzed.risk_class in {"write", "destructive"}:
             for w in analyzed.write_resources:
                 postconditions.append(
-                    Postcondition(type="row_count_equals", parameters={"table": w})
+                    Postcondition(type="table_exists", parameters={"table": w})
                 )
         elif analyzed.risk_class in {"programmable_definition", "programmable_execution"}:
             postconditions.append(
@@ -402,15 +609,20 @@ class SingleStepPlanner:
         dialect: str = "sqlite",
         *,
         existing_source: str | None = None,
+        plan_context: str | None = None,
         engine_version: str | None = None,
+        native_feedback: tuple[str, str] | None = None,
+        before_repair: Callable[[], None] | None = None,
+        user_request: str | None = None,
     ) -> tuple[StatementProposal, AnalyzedStatement]:
         """Prompt LLM provider to generate a structured StatementProposal and analyze it."""
         version_str = (
             engine_version or getattr(grounding.capabilities, "engine_version", None) or "standard"
         )
+        wrapped_schema, _ = self.delimiter.wrap(grounding.context_text, source="schema")
         step_context = (
             f"LIVE DATABASE SCHEMA (connection: {grounding.connection_id}):\n"
-            f"{grounding.context_text}\n\n"
+            f"{wrapped_schema}\n\n"
             f"PLAN STEP ID: {step.step_id}\n"
             f"PURPOSE: {step.purpose}\n"
             f"CATEGORY: {step.category}\n"
@@ -421,11 +633,70 @@ class SingleStepPlanner:
             f"SECURITY ATTRIBUTE: {step.security_attribute or 'invoker'}\n"
             f"DECLARED WRITE SET: {step.declared_write_set or []}"
         )
+        if step.postconditions:
+            wrapped_postconditions, _ = self.delimiter.wrap(
+                str([item.model_dump(mode="json") for item in step.postconditions]),
+                source="postconditions",
+            )
+            step_context += (
+                "\nPOSTCONDITIONS TO SATISFY: " + wrapped_postconditions
+            )
+
+        if user_request is not None:
+            redactor = getattr(provider, "redactor", None) or Redactor()
+            wrapped_request, _ = self.delimiter.wrap(
+                redactor.scrub_string(user_request), source="user_request"
+            )
+            step_context += (
+                "\n\nORIGINAL USER REQUEST (preserve its requirements for this step):\n"
+                f"{wrapped_request}"
+            )
+
+        if dialect == "postgres":
+            step_context += (
+                "\n\nPOSTGRESQL SEMANTICS CHECK: DESC alone sorts NULL first. "
+                "Use explicit NULL placement for nullable sort keys. When grouping "
+                "related rows by parent, use the requested parent table to determine "
+                "group membership. For relative dates, use the current date or time "
+                "unless the user names another reference point."
+            )
+            if step.category in {"bounded_write", "broad_write"}:
+                step_context += (
+                    " For a write selecting related rows in each parent group, "
+                    "join the parent table while building the target key set. "
+                    "Check the target key set excludes rows with missing parents."
+                )
+            if step.category == "programmable_definition":
+                step_context += (
+                    "\nAUDIT DEFINITIONS: Check the original request for every fact "
+                    "the stored record must contain. When who and when are requested, "
+                    "include the requested identity and a timestamp in the actual stored values. "
+                    "CURRENT_USER identifies the actor; the row key identifies the subject. "
+                    "Use existing text or JSON fields if needed. "
+                    "These requirements take priority over examples in the plan."
+                )
 
         if existing_source:
             wrapped_source, _ = self.delimiter.wrap(existing_source, source="existing_source")
             step_context += (
                 f"\n\nEXISTING SOURCE (wrapped untrusted data per D-87):\n{wrapped_source}"
+            )
+
+        if plan_context:
+            wrapped_context, _ = self.delimiter.wrap(plan_context, source="plan_context")
+            step_context += (
+                f"\n\nOVERALL PLAN CONTEXT (wrapped untrusted data per D-87):\n{wrapped_context}"
+            )
+
+        if native_feedback is not None:
+            previous_sql, engine_error = native_feedback
+            feedback, _ = self.delimiter.wrap(
+                f"Rejected SQL:\n{previous_sql}\nDatabase diagnostic:\n{engine_error}",
+                source="native_validation",
+            )
+            step_context += (
+                "\n\nThe database rejected the previous read. Correct the SQL for the same step "
+                f"and target dialect.\n{feedback}"
             )
 
         messages = [
@@ -436,22 +707,19 @@ class SingleStepPlanner:
         req = GenerationRequest(
             messages=messages,
             temperature=0.0,
-            max_tokens=1024,
+            max_tokens=4096,
             response_schema=RawStatementProposalPayload.model_json_schema(),
         )
 
-        resp = provider.generate(req)
+        resp = provider.generate_complete(req)
 
         def repair_fn(prompt: str) -> str:
-            repair_messages = list(messages)
-            repair_messages.append(ChatMessage(role=MessageRole.ASSISTANT, content=resp.content))
-            repair_messages.append(ChatMessage(role=MessageRole.USER, content=prompt))
             repair_req = GenerationRequest(
-                messages=repair_messages,
+                messages=[*messages, self._repair_message(resp.content, prompt)],
                 temperature=0.0,
-                max_tokens=1024,
+                max_tokens=4096,
             )
-            return provider.generate(repair_req).content
+            return provider.generate_complete(repair_req).content
 
         raw = self.validator.execute_with_repair(
             initial_response=resp.content,
@@ -459,14 +727,57 @@ class SingleStepPlanner:
             repair_fn=repair_fn,
         )
 
-        return self.propose_statement_from_sql(
-            sql=raw.sql,
-            parameters=raw.parameters,
-            step=step,
-            grounding=grounding,
-            dialect=dialect,
-            explanation=raw.explanation,
-            expected_result_shape=raw.expected_result_shape,
+        sql_to_use = raw.sql.strip()
+
+        remaining_repairs = 2
+        while True:
+            try:
+                proposal, analyzed = self.propose_statement_from_sql(
+                    sql=sql_to_use,
+                    parameters=raw.parameters,
+                    step=step,
+                    grounding=grounding,
+                    dialect=dialect,
+                    explanation=raw.explanation or f"Execution for step {step.step_id}",
+                    expected_result_shape=raw.expected_result_shape,
+                )
+                if (
+                    dialect == "postgres"
+                    and step.category in {"bounded_write", "broad_write"}
+                    and analyzed.risk_class in {"bounded_write", "broad_write"}
+                ):
+                    _validate_postgres_write_scope(step, analyzed)
+                return proposal, analyzed
+            except UnsqlError as err:
+                if not remaining_repairs or err.error_code == ErrorCode.POLICY_DENIED:
+                    raise
+                remaining_repairs -= 1
+                if before_repair is not None:
+                    before_repair()
+                repair_prompt = (
+                    f"The generated SQL failed validation with error:\n{err}\n"
+                    f"SQL was:\n{sql_to_use}\n"
+                    "Please generate a corrected SQL statement in the required JSON format fixing this error."
+                )
+                try:
+                    repaired_content = repair_fn(repair_prompt)
+                    raw = self.validator.execute_with_repair(
+                        initial_response=repaired_content,
+                        target_cls=RawStatementProposalPayload,
+                        repair_fn=repair_fn,
+                    )
+                except ProviderFormatError as repair_error:
+                    raise err from repair_error
+                sql_to_use = raw.sql.strip()
+
+    def _repair_message(self, previous_response: str, diagnostic: str) -> ChatMessage:
+        evidence, _ = self.delimiter.wrap(
+            f"Previous response:\n{previous_response}\nDiagnostic:\n{diagnostic}",
+            source="repair_feedback",
+        )
+        return ChatMessage(
+            role=MessageRole.USER,
+            content=f"Correct the previous proposal. Return the required JSON object.\n{evidence}",
         )
 
     def propose_statement_from_sql(  # noqa: PLR0913
@@ -487,6 +798,10 @@ class SingleStepPlanner:
         parsed = parse_statement(sql, dialect=dialect)
 
         # 2. Validate statement parameters match placeholders (D-78)
+        # Filter supplied params to placeholders expected by the parsed SQL
+        if params:
+            expected_set = set(parsed.named_parameters)
+            params = {k: v for k, v in params.items() if k in expected_set}
         validate_statement_parameters(parsed, params)
 
         # 3. Analyze statement (extract resources, risk classification per D-80)
@@ -497,6 +812,13 @@ class SingleStepPlanner:
             schema_snapshot=grounding.raw_schema,
             dialect=dialect,
         )
+        if step.category == "read" and analyzed.risk_class != "read":
+            findings = "; ".join(analyzed.validation_findings)
+            reason = f" Analysis classified it as {analyzed.risk_class}: {findings}"
+            raise ValidationError(
+                "SQL for a read step must be read-only." + (reason if findings else ""),
+                error_code=ErrorCode.POLICY_DENIED,
+            )
 
         # 4. Validate schema references and pre-execution drift (Exit Criterion 4, INV-05)
         ensure_valid_for_execution(
@@ -526,3 +848,18 @@ class SingleStepPlanner:
         )
 
         return proposal, analyzed
+
+
+def _validate_postgres_write_scope(step: PlanStep, analyzed: AnalyzedStatement) -> None:
+    """Ensure generated SQL includes the tables the plan used to define write scope."""
+    if analyzed.parsed_kind not in {"insert", "update", "delete"}:
+        return
+    planned = {target.name.rsplit(".", 1)[-1] for target in step.targets if target.kind == "table"}
+    present = {
+        name.rsplit(".", 1)[-1] for name in analyzed.read_resources + analyzed.write_resources
+    }
+    if missing := planned - present:
+        raise ValidationError(
+            f"SQL omits the planned write scope tables: {', '.join(sorted(missing))}",
+            error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+        )

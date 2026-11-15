@@ -15,9 +15,10 @@ import re
 from unsql.domain.contracts import Plan
 from unsql.runtime.dag import PlanDAG, PlanValidationError
 from unsql.runtime.grounding import GroundingSnapshot
+from unsql.sql import is_system_catalog_object
 
-_IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
-MAX_IDENTIFIER_LENGTH: int = 64
+_IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?$")
+MAX_IDENTIFIER_LENGTH: int = 128
 
 
 class PlanValidator:
@@ -58,6 +59,7 @@ class PlanValidator:
         available_objects.update(r.name for r in grounding.schema_snapshot.routines)
         available_objects.update(tr.name for tr in grounding.schema_snapshot.triggers)
         available_objects.add("schema")
+        available_objects_lower: set[str] = {x.lower() for x in available_objects}
 
         for step in dag.topological_order():
             for target in step.targets:
@@ -70,9 +72,22 @@ class PlanValidator:
                     raise PlanValidationError(msg)
 
                 # If this step creates the target, make it visible to subsequent dependent steps
+                clean_target = target.name.strip().strip("\"'[]`").lower()
+                target_base = clean_target.split(".")[-1]
+                target_pkg = clean_target.split(".")[0]
                 if step.category in {"structural", "programmable_definition"}:
                     available_objects.add(target.name)
-                elif target.name not in available_objects:
+                    available_objects_lower.add(target.name.lower())
+                    available_objects_lower.add(clean_target)
+                    available_objects_lower.add(target_base)
+                elif (
+                    clean_target not in available_objects_lower
+                    and target_base not in available_objects_lower
+                    and target_pkg not in available_objects_lower
+                    and not is_system_catalog_object(clean_target)
+                    and not is_system_catalog_object(target_base)
+                    and not is_system_catalog_object(target_pkg)
+                ):
                     msg = (
                         f"Plan target '{target.name}' of step '{step.step_id}' "
                         f"not found in grounded schema"

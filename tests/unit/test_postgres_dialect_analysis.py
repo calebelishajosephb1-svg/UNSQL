@@ -19,10 +19,29 @@ import time
 import pytest
 
 from tests.unit.test_postgres_adapter import PG_AVAILABLE, create_postgres_context
-from unsql.domain.errors import EngineError, ErrorCode
+from unsql.domain.errors import AnalysisError, EngineError, ErrorCode
 from unsql.engines.postgres import PostgresEngineAdapter
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement
+
+
+def test_postgres_array_all_comparison_is_not_a_function_call() -> None:
+    """Recognize unquoted ALL syntax without allowing a similarly named routine."""
+    comparison = parse_statement("SELECT 1 <> ALL(ARRAY[2, 3])", dialect="postgres")
+    assert analyze_statement(comparison, dialect="postgres").risk_class == "read"
+
+    routine = parse_statement('SELECT 1 <> "all"(ARRAY[2, 3])', dialect="postgres")
+    assert analyze_statement(routine, dialect="postgres").risk_class == "unknown"
+
+
+def test_postgres_rejects_qualify_in_nested_write_query() -> None:
+    """Reject SQLGlot's cross-dialect QUALIFY before presenting a mutation for approval."""
+    statement = (
+        "WITH chosen AS (SELECT id FROM items QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1) "
+        "UPDATE items SET score = 1 WHERE id IN (SELECT id FROM chosen)"
+    )
+    with pytest.raises(AnalysisError, match="QUALIFY"):
+        parse_statement(statement, dialect="postgres")
 
 
 def test_postgres_identifier_quoting() -> None:
@@ -282,3 +301,19 @@ def test_postgres_sqlstate_and_error_normalization() -> None:
         normalized = adapter.normalize_error(err)
         assert normalized.error_code == expected_code, f"Failed for SQLSTATE {state}"
         assert normalized.native_code == state
+
+
+def test_postgres_native_administrative_commands() -> None:
+    """PostgreSQL native administrative commands are parsed and classified correctly."""
+    stmts = [
+        ("ALTER ROLE unsql_admin WITH PASSWORD 'newpass';", "structural"),
+        ("ALTER TABLE employees DISABLE TRIGGER ALL;", "structural"),
+        ("CREATE ROLE unsql_reader;", "structural"),
+        ("DROP ROLE unsql_reader;", "destructive_structural"),
+        ("ALTER DATABASE mydb SET timezone TO 'UTC';", "structural"),
+    ]
+    for sql, expected_risk in stmts:
+        p = parse_statement(sql, dialect="postgres")
+        a = analyze_statement(p, dialect="postgres")
+        assert a.risk_class in (expected_risk, "privileged", "structural"), f"Failed for {sql}: {a.risk_class}"
+

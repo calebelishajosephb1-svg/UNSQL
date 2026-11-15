@@ -20,7 +20,9 @@ from unsql.domain.contracts import (
     StatementProposal,
     TurnResult,
 )
+from unsql.domain.errors import ErrorCode, UnsqlError
 from unsql.domain.ids import TurnID
+from unsql.domain.redaction import Redactor
 from unsql.engines.guidance import generate_connection_guidance
 from unsql.events.bus import Event, EventBus
 from unsql.policy.modes import ExecutionMode
@@ -33,12 +35,17 @@ from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
 from unsql.runtime.plan_validator import PlanValidator
 from unsql.runtime.planner import SingleStepPlanner
+from unsql.runtime.repair import RepairBudgetExceededError, RepairBudgetTracker
 from unsql.runtime.router import IntentRouter, RequestKind
 from unsql.runtime.state_machine import (
     StepState,
     StepStateMachine,
     TurnState,
     TurnStateMachine,
+)
+
+_REPAIRABLE_READ_ERRORS = frozenset(
+    {ErrorCode.ANALYSIS_UNPARSEABLE, ErrorCode.ANALYSIS_AMBIGUOUS_TARGET}
 )
 
 
@@ -108,6 +115,25 @@ class SessionOrchestrator:
         tid = turn_id or TurnID.generate().value
         start_time = time.perf_counter()
         turn_sm = TurnStateMachine(turn_id=tid, initial_state=TurnState.RECEIVED)
+        redactor = Redactor()
+
+        def planning_failure(error: UnsqlError) -> TurnResult:
+            summary = redactor.scrub_string(error.message)
+            turn_sm.transition_to(TurnState.TURN_FAILED, reason=summary)
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Failed", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Failed",
+                step_results=[],
+                duration_ms=round((time.perf_counter() - start_time) * 1000.0, 2),
+            )
 
         if cancellation_token is not None and cancellation_token.is_cancelled:
             dur = (time.perf_counter() - start_time) * 1000.0
@@ -128,14 +154,14 @@ class SessionOrchestrator:
                 duration_ms=round(dur, 2),
             )
 
+        # 1. Routing (RECEIVED -> ROUTED)
+        dialect = self.gateway.context.engine
+        decision = self.router.route(user_prompt, dialect=dialect)
         self._emit_event(
             "turn.received",
-            {"turn_id": tid, "user_prompt": user_prompt},
+            {"turn_id": tid, "user_prompt": redactor.scrub_string(decision.normalized_query)},
             turn_id=tid,
         )
-
-        # 1. Routing (RECEIVED -> ROUTED)
-        decision = self.router.route(user_prompt)
         turn_sm.transition_to(TurnState.ROUTED, reason=f"Routed as {decision.kind}")
         self._emit_event(
             "turn.routed",
@@ -168,7 +194,7 @@ class SessionOrchestrator:
             cmd = decision.command_name or ""
             try:
                 cmd_result = self.command_handler.handle(
-                    user_prompt,
+                    decision.normalized_query,
                     adapter=self.gateway.adapter,
                     grounding=None,
                 )
@@ -259,7 +285,10 @@ class SessionOrchestrator:
                     temperature=0.2,
                     max_tokens=1000,
                 )
-                resp = active_provider.generate(req)
+                try:
+                    resp = active_provider.generate_complete(req)
+                except UnsqlError as exc:
+                    return planning_failure(exc)
                 summary = resp.content.strip()
             else:
                 summary = f"Educational explanation for: {user_prompt}"
@@ -281,7 +310,10 @@ class SessionOrchestrator:
             )
 
         # 2. Live Grounding (ROUTED -> GROUNDED)
-        grounding = self.grounding_manager.capture(self.gateway._adapter)
+        try:
+            grounding = self.grounding_manager.capture(self.gateway.adapter)
+        except UnsqlError as exc:
+            return planning_failure(exc)
         self.gateway.set_baseline_snapshot(grounding.raw_schema)
         turn_sm.transition_to(
             TurnState.GROUNDED,
@@ -295,14 +327,15 @@ class SessionOrchestrator:
 
         # 3. Plan Proposal & Execution (GROUNDED -> PLANNED -> PLAN_VALIDATED -> STEPS)
         active_provider = provider or self.default_provider
-        dialect = self.gateway._adapter.context.engine
-
         if decision.is_sql:
-            plan = self.planner.propose_plan_from_sql(
-                decision.normalized_query,
-                grounding,
-                dialect=dialect,
-            )
+            try:
+                plan = self.planner.propose_plan_from_sql(
+                    decision.normalized_query,
+                    grounding,
+                    dialect=dialect,
+                )
+            except UnsqlError as exc:
+                return planning_failure(exc)
             step_sql_map = {plan.steps[0].step_id: decision.normalized_query}
             return self.execute_plan(
                 plan,
@@ -334,14 +367,37 @@ class SessionOrchestrator:
             )
 
         if active_provider is None:
-            msg = "An active AIProvider is required for natural language planning."
-            raise ValueError(msg)
-        plan = self.planner.propose_plan(
-            user_prompt,
-            grounding,
-            active_provider,
-            route=decision.kind,
-        )
+            dur = (time.perf_counter() - start_time) * 1000.0
+            turn_sm.transition_to(TurnState.TURN_FAILED, reason="Missing active provider")
+            summary = (
+                "An active AIProvider is required for natural language planning. "
+                "Please configure an API key (e.g. set NVIDIA_API_KEY or "
+                "OPENROUTER_API_KEY in your environment) "
+                "or use /model to select an available provider."
+            )
+            self._emit_event(
+                "turn.completed",
+                {"turn_id": tid, "outcome": "Failed", "summary": summary},
+                turn_id=tid,
+            )
+            return TurnResult(
+                turn_id=tid,
+                session_id=self.session_id,
+                summary=summary,
+                plan_id=None,
+                outcome="Failed",
+                step_results=[],
+                duration_ms=round(dur, 2),
+            )
+        try:
+            plan = self.planner.propose_plan(
+                user_prompt,
+                grounding,
+                active_provider,
+                route=decision.kind,
+            )
+        except UnsqlError as exc:
+            return planning_failure(exc)
         return self.execute_plan(
             plan,
             grounding=grounding,
@@ -349,6 +405,7 @@ class SessionOrchestrator:
             mode=mode,
             turn_id=tid,
             cancellation_token=cancellation_token,
+            user_request=decision.normalized_query,
         )
 
     def execute_plan(  # noqa: PLR0912, PLR0913, PLR0915
@@ -362,6 +419,7 @@ class SessionOrchestrator:
         mode: ExecutionMode | None = None,
         turn_id: str | None = None,
         cancellation_token: CancellationToken | None = None,
+        user_request: str | None = None,
     ) -> TurnResult:
         """Execute a validated multi-step plan advancing through ready-step topological order."""
         tid = turn_id or TurnID.generate().value
@@ -467,6 +525,8 @@ class SessionOrchestrator:
         failed_ids: set[str] = set()
         step_results: list[dict[str, Any]] = []
         step_results_map: dict[str, Any] = {}
+        prior_step_sqls: dict[str, str] = {}
+        repair_budget = RepairBudgetTracker()
         dialect = self.gateway._adapter.context.engine
         active_provider = provider or self.default_provider
 
@@ -491,6 +551,15 @@ class SessionOrchestrator:
                 )
 
                 # Proposal & Parameter Resolution
+                generated = False
+                existing_src: str | None = None
+                plan_context_str: str | None = None
+
+                def record_repair(step_id: str = step.step_id) -> None:
+                    if cancellation_token is not None and cancellation_token.is_cancelled:
+                        raise RepairBudgetExceededError("Turn cancelled before statement repair")
+                    repair_budget.record_repair_attempt(step_id)
+
                 try:
                     if step_proposals and step.step_id in step_proposals:
                         proposal = step_proposals[step.step_id]
@@ -506,6 +575,7 @@ class SessionOrchestrator:
                             grounding=active_grounding,
                             dialect=dialect,
                         )
+                        prior_step_sqls[step.step_id] = proposal.sql
                     elif step_sql_map and step.step_id in step_sql_map:
                         raw_sql = step_sql_map[step.step_id]
                         proposal, analyzed = self.planner.propose_statement_from_sql(
@@ -515,16 +585,29 @@ class SessionOrchestrator:
                             grounding=active_grounding,
                             dialect=dialect,
                         )
+                        prior_step_sqls[step.step_id] = proposal.sql
                     else:
                         if active_provider is None:
                             msg = f"An active AIProvider is required for step {step.step_id}."
                             raise ValueError(msg)
+                        generated = True
+                        if prior_step_sqls:
+                            existing_src = "\n\n".join(
+                                f"-- Prior Step Statement ({psid}):\n{psql}"
+                                for psid, psql in prior_step_sqls.items()
+                            )
+                        plan_context_str = "\n".join(plan.assumptions) if plan.assumptions else None
                         proposal, analyzed = self.planner.propose_statement(
                             step=step,
                             grounding=active_grounding,
                             provider=active_provider,
                             dialect=dialect,
+                            existing_source=existing_src,
+                            plan_context=plan_context_str,
+                            before_repair=record_repair,
+                            user_request=user_request,
                         )
+                    prior_step_sqls[step.step_id] = proposal.sql
                 except Exception as exc:
                     err_str = str(exc)
                     step_sm.transition_to(StepState.STEP_FAILED, reason=err_str)
@@ -533,7 +616,9 @@ class SessionOrchestrator:
                         "step_id": step.step_id,
                         "status": "error",
                         "error": err_str,
+                        "sql": None,
                     }
+
                     step_results.append(res_err)
                     step_results_map[step.step_id] = res_err
                     self._emit_event(
@@ -576,15 +661,54 @@ class SessionOrchestrator:
                 )
 
                 try:
-                    gw_resp = self.gateway.execute(
-                        proposal.sql,
-                        parameters=proposal.parameters,
-                        step_id=step.step_id,
-                        turn_id=tid,
-                        actor=self.actor,
-                        mode=mode,
-                        postconditions=step.postconditions,
-                    )
+                    while True:
+                        gw_resp = self.gateway.execute(
+                            proposal.sql,
+                            parameters=proposal.parameters,
+                            step_id=step.step_id,
+                            turn_id=tid,
+                            actor=self.actor,
+                            plan_id=plan.plan_id,
+                            purpose=step.purpose,
+                            mode=mode,
+                            postconditions=step.postconditions,
+                            declared_write_set=step.declared_write_set,
+                            require_verification=generated,
+                        )
+                        if (
+                            not generated
+                            or active_provider is None
+                            or step.category != "read"
+                            or gw_resp.analyzed.risk_class != "read"
+                            or gw_resp.status != "error"
+                            or gw_resp.error_code not in _REPAIRABLE_READ_ERRORS
+                        ):
+                            break
+                        try:
+                            record_repair()
+                        except RepairBudgetExceededError:
+                            break
+                        proposal, analyzed = self.planner.propose_statement(
+                            step,
+                            active_grounding,
+                            active_provider,
+                            dialect,
+                            existing_source=existing_src,
+                            plan_context=plan_context_str,
+                            native_feedback=(proposal.sql, gw_resp.error_message or "Invalid SQL"),
+                            before_repair=record_repair,
+                            user_request=user_request,
+                        )
+                        prior_step_sqls[step.step_id] = proposal.sql
+                        self._emit_event(
+                            "step.sql_repaired",
+                            {"sql": proposal.sql, "previous_error_code": gw_resp.error_code},
+                            turn_id=tid,
+                            plan_id=plan.plan_id,
+                            step_id=step.step_id,
+                        )
+                        if cancellation_token is not None and cancellation_token.is_cancelled:
+                            break
                 except Exception as exc:
                     err_str = str(exc)
                     failed_ids.add(step.step_id)
@@ -597,6 +721,8 @@ class SessionOrchestrator:
                         "step_id": step.step_id,
                         "status": "error",
                         "error": err_str,
+                        "sql": proposal.sql,
+                        "explanation": proposal.explanation,
                     }
                     step_results.append(res_err)
                     step_results_map[step.step_id] = res_err
@@ -625,9 +751,13 @@ class SessionOrchestrator:
                     res_entry = {
                         "step_id": step.step_id,
                         "status": "ok",
+                        "sql": proposal.sql,
+                        "explanation": proposal.explanation,
                         "rows_affected": gw_resp.rows_affected,
                         "rows": gw_resp.rows,
                         "columns": gw_resp.columns,
+                        "truncated": gw_resp.result.truncated,
+                        "transaction_outcome": gw_resp.result.transaction_outcome,
                     }
                     step_results.append(res_entry)
                     step_results_map[step.step_id] = res_entry
@@ -653,12 +783,19 @@ class SessionOrchestrator:
                         sql=proposal.sql,
                         error_code=gw_resp.error_code,
                     )
-                    step_sm.transition_to(StepState.STEP_FAILED, reason=err_msg)
+                    step_sm.transition_to(
+                        StepState.OUTCOME_UNKNOWN
+                        if gw_resp.status == "outcome_unknown"
+                        else StepState.STEP_FAILED,
+                        reason=err_msg,
+                    )
                     res_fail = {
                         "step_id": step.step_id,
-                        "status": "error",
+                        "status": gw_resp.status,
+                        "sql": proposal.sql,
                         "error": err_msg,
                         "error_code": gw_resp.error_code,
+                        "transaction_outcome": gw_resp.result.transaction_outcome,
                     }
                     step_results.append(res_fail)
                     step_results_map[step.step_id] = res_fail
@@ -669,9 +806,14 @@ class SessionOrchestrator:
                         plan_id=plan.plan_id,
                         step_id=step.step_id,
                     )
-                    if plan.failure_policy == "stop_on_first_error":
+                    if (
+                        gw_resp.status == "outcome_unknown"
+                        or plan.failure_policy == "stop_on_first_error"
+                    ):
                         break
 
+            if any(result["status"] == "outcome_unknown" for result in step_results):
+                break
             if plan.failure_policy == "stop_on_first_error" and failed_ids:
                 break
 
@@ -722,7 +864,9 @@ class SessionOrchestrator:
         else:
             turn_sm.transition_to(TurnState.TURN_FAILED, reason="Plan execution failed")
             outcome = "Failed"
-            summary = f"Plan {plan.plan_id} execution failed."
+            first_err = next((r.get("error") for r in step_results if r.get("error")), "")
+            err_suffix = f": {first_err}" if first_err else "."
+            summary = f"Plan {plan.plan_id} execution failed{err_suffix}"
 
         self._emit_event(
             "turn.completed",

@@ -35,6 +35,7 @@ class ApprovalRequest:
     created_at: float
     expires_at: float
     expected_confirmation_token: str | None = None
+    target_row_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -279,14 +280,17 @@ class ApprovalBroker:
         *,
         parameters: dict[str, Any] | None = None,
         purpose: str = "",
+        target_row_count: int | None = None,
         now: float | None = None,
     ) -> ApprovalRequest:
         """Create a new time-limited ApprovalRequest."""
         current_time = now if now is not None else time.time()
 
         # D-82: Expiry is 120s for destructive/privileged, 300s for normal
-        is_destructive_or_priv = analyzed.risk_class in ("destructive_structural", "privileged")
-        duration = 120.0 if is_destructive_or_priv else 300.0
+        duration = 120.0 if analyzed.risk_class in (
+            "destructive_structural", "privileged",
+            "programmable_definition", "programmable_execution",
+        ) else 300.0
         expires_at = current_time + duration
 
         targets = analyzed.write_resources or analyzed.read_resources or []
@@ -323,6 +327,7 @@ class ApprovalBroker:
             created_at=current_time,
             expires_at=expires_at,
             expected_confirmation_token=expected_token,
+            target_row_count=target_row_count,
         )
 
     def request_approval(

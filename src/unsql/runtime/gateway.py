@@ -15,6 +15,7 @@ Enforces:
 
 from __future__ import annotations
 
+import contextlib
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -31,6 +32,7 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import (
     AnalysisError,
+    EngineError,
     ErrorCode,
     PolicyError,
     ValidationError,
@@ -38,7 +40,7 @@ from unsql.domain.errors import (
 from unsql.domain.ids import StepID, TurnID
 from unsql.domain.tickets import ExecutionTicket, mint_execution_ticket
 from unsql.engines.base import EngineAdapter
-from unsql.engines.execution import ExecutionLimits
+from unsql.engines.execution import DEFAULT_LIMITS, ExecutionLimits
 from unsql.events.audit import AuditWriter
 from unsql.events.bus import Event, EventBus
 from unsql.policy.broker import (
@@ -56,7 +58,7 @@ from unsql.policy.managed import (
     load_managed_policy,
 )
 from unsql.policy.modes import ExecutionMode, evaluate_mode_policy
-from unsql.runtime.verifier import verify_postconditions
+from unsql.runtime.verifier import count_unfiltered_postgres_write, verify_postconditions
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement
 from unsql.sql.validator import ensure_valid_for_execution
@@ -211,6 +213,7 @@ class ExecutionGateway:
         limits: ExecutionLimits | None = None,
         approval_response: ApprovalResponse | None = None,
         postconditions: list[Postcondition] | None = None,
+        declared_write_set: list[str] | None = None,
         require_verification: bool = False,
         transactional: bool = False,
         now: float | None = None,
@@ -244,7 +247,13 @@ class ExecutionGateway:
             raise
 
         # 3. Analyze Statement: Extract resources, functions, and bounded write proofs
-        analyzed = analyze_statement(parsed, parameters=parameters, schema_snapshot=snapshot)
+        analyzed = analyze_statement(
+            parsed,
+            parameters=parameters,
+            step_id=sid,
+            schema_snapshot=snapshot,
+            dialect=self._adapter.context.engine,
+        )
 
         # 4. Validate Schema References and Pre-execution Drift (Packet 3.3, INV-05)
         try:
@@ -273,7 +282,19 @@ class ExecutionGateway:
             raise
 
         # 5. Risk Assessment (Packet 3.4)
-        _risk_assessment = classify_statement_risk(analyzed)
+        _risk_assessment = classify_statement_risk(analyzed, schema_snapshot=snapshot)
+        postgres = self._adapter.context.engine == "postgres"
+        definition_targets = [
+            target for target in analyzed.resolved_targets
+            if target.kind in {"function", "procedure", "trigger"}
+        ] if postgres and analyzed.risk_class == "programmable_definition" else []
+        readonly_program_query = (
+            postgres
+            and analyzed.parsed_kind == "select"
+            and analyzed.risk_class == "programmable_execution"
+            and not analyzed.write_resources
+            and declared_write_set == []
+        )
 
         # 6. Policy Evaluation & Mode Application (Packets 3.5 & 3.6, INV-06, D-140)
         # Enforce managed policy min_mode floor and fail-closed state
@@ -290,6 +311,7 @@ class ExecutionGateway:
             database=self._adapter.context.database_name,
             schema=self._adapter.context.schema_name or "public",
             environment_tag=getattr(self._adapter.context, "environment", "development"),
+            read_only_connection=self._adapter.context.read_only,
         )
         all_rules = list(self.managed_policy.rules) + (self.policy_rules or [])
         rule_decision = evaluate_policy(
@@ -309,6 +331,12 @@ class ExecutionGateway:
                 trusted_session=self.trusted_session,
                 now=current_time,
             )
+            if (
+                decision.effect == "allow"
+                and rule_decision.effect == "ask"
+                and any(rule.id == rule_decision.winning_rule_id for rule in all_rules)
+            ):
+                decision = rule_decision
 
         self._record_audit(
             "policy.decision",
@@ -338,6 +366,10 @@ class ExecutionGateway:
         approved = False
 
         if decision.effect == "ask":
+            target_row_count = None
+            if analyzed.risk_class == "broad_write" and not transactional:
+                with contextlib.suppress(AnalysisError, EngineError, ValidationError):
+                    target_row_count = count_unfiltered_postgres_write(self._adapter, parsed, sid)
             req = self.approval_broker.create_request(
                 analyzed,
                 decision,
@@ -346,13 +378,14 @@ class ExecutionGateway:
                 raw_sql=raw_sql,
                 parameters=parameters,
                 purpose=purpose,
+                target_row_count=target_row_count,
                 now=current_time,
             )
 
             if approval_response is not None:
-                rec = self.approval_broker.submit_response(req, approval_response, now=current_time)
+                rec = self.approval_broker.submit_response(req, approval_response, now=now)
             else:
-                rec = self.approval_broker.request_approval(req, now=current_time)
+                rec = self.approval_broker.request_approval(req, now=now)
 
             self._record_audit(
                 "approval.resolved",
@@ -378,6 +411,23 @@ class ExecutionGateway:
                     details={"approval_id": rec.approval_id},
                 )
 
+            fresh_snapshot = self._adapter.introspect()
+            if fresh_snapshot.schema_fingerprint != req.schema_fingerprint:
+                raise AnalysisError(
+                    "The database schema changed while approval was pending. Request fresh approval.",
+                    error_code=ErrorCode.ANALYSIS_SCHEMA_DRIFT,
+                )
+            if not self.approval_broker.verify_approval(
+                rec.approval_id,
+                action_fingerprint=analyzed.action_fingerprint,
+                connection_id=self.connection_id,
+                schema_fingerprint=fresh_snapshot.schema_fingerprint,
+                now=now,
+            ):
+                raise PolicyError(
+                    "The approval expired or its bindings changed before dispatch.",
+                    error_code=ErrorCode.POLICY_APPROVAL_EXPIRED,
+                )
             approval_id = rec.approval_id
             approved = True
         else:
@@ -387,6 +437,41 @@ class ExecutionGateway:
                 else "no-approval-required"
             )
             approved = True
+
+        if (
+            require_verification and analyzed.risk_class != "read" and not postconditions
+            and not definition_targets and not readonly_program_query
+        ):
+            reason = "Unverified side effect: mutating operations require declared postconditions"
+            result = ExecutionResult(
+                step_id=sid,
+                status="error",
+                rows_affected=0,
+                columns=[],
+                rows=[],
+                truncated=False,
+                execution_time_ms=0.0,
+                transaction_outcome="non_transactional",
+                cancellation_state="not_cancelled",
+                verification_result=VerificationResult(passed=False, details=reason),
+                error_code=ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
+                error_message=reason,
+            )
+            self._record_audit(
+                "exec.verification",
+                {"step_id": sid, "passed": False, "reason": reason},
+                step_id=sid,
+                turn_id=tid,
+                actor=act,
+            )
+            return ExecutionGatewayResponse(
+                result=result,
+                analyzed=analyzed,
+                decision=decision,
+                ticket=None,
+                step_id=sid,
+                approved=False,
+            )
 
         # 8. Audit Precedes Side Effects (INV-10)
         self._record_audit(
@@ -411,113 +496,58 @@ class ExecutionGateway:
             parameter_digest=analyzed.parameter_digest,
             connection_id=self.connection_id,
             approval_id=approval_id,
-            now=current_time,
+            now=now,
         )
 
         # 10. Dispatch to Engine Adapter (D-70)
-        effective_ro = read_only or (active_mode == "read-only")
-        exec_res = self._adapter.execute(
-            raw_sql,
-            parameters,
-            ticket=ticket,
-            statement_fingerprint=analyzed.statement_fingerprint,
-            parameter_digest=analyzed.parameter_digest,
-            step_id=sid,
-            read_only=effective_ro,
-            timeout_ms=timeout_ms,
-            limits=limits,
+        effective_ro = (
+            read_only or active_mode == "read-only" or analyzed.risk_class == "read"
+            or readonly_program_query
         )
-
-        # 11. Postcondition Verification (D-84, INV-11)
-        if require_verification and analyzed.risk_class != "read" and not postconditions:
-            # Unverified mutation classified as incomplete / error (INV-11)
-            v_fail_msg = (
-                "Unverified side effect: mutating operations require declared postconditions"
+        owns_transaction = (
+            require_verification
+            and not transactional
+            and not effective_ro
+            and self._adapter.context.engine in {"sqlite", "postgres"}
+            and (
+                bool(definition_targets)
+                or (
+                    analyzed.parsed_kind in {"insert", "update", "delete"}
+                    and analyzed.risk_class in {"bounded_write", "broad_write"}
+                )
             )
-            v_res = VerificationResult(passed=False, details=v_fail_msg)
-            if transactional:
-                self._adapter.rollback()
-                exec_res = exec_res.model_copy(
-                    update={
-                        "status": "error",
-                        "verification_result": v_res,
-                        "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
-                        "error_message": v_fail_msg,
-                        "transaction_outcome": "rolled_back",
-                    }
-                )
-            else:
-                exec_res = exec_res.model_copy(
-                    update={
-                        "status": "error",
-                        "verification_result": v_res,
-                        "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
-                        "error_message": v_fail_msg,
-                    }
-                )
-            self._record_audit(
-                "exec.verification",
-                {"step_id": sid, "passed": False, "reason": v_fail_msg},
+        )
+        if owns_transaction:
+            self._adapter.begin(immediate=self._adapter.context.engine == "sqlite")
+        try:
+            exec_res = self._adapter.execute(
+                raw_sql,
+                parameters,
+                ticket=ticket,
+                statement_fingerprint=analyzed.statement_fingerprint,
+                parameter_digest=analyzed.parameter_digest,
                 step_id=sid,
-                turn_id=tid,
-                actor=act,
+                read_only=effective_ro,
+                timeout_ms=30_000 if timeout_ms is None else timeout_ms,
+                limits=limits or DEFAULT_LIMITS,
             )
-        elif postconditions is not None and exec_res.status == "ok":
-            v_report = verify_postconditions(
-                self._adapter, postconditions, execution_result=exec_res, step_id=sid
-            )
-            if v_report.passed:
-                v_res = VerificationResult(passed=True, details=v_report.details)
-                exec_res = exec_res.model_copy(update={"verification_result": v_res})
-                self._record_audit(
-                    "exec.verification",
-                    {
-                        "step_id": sid,
-                        "passed": True,
-                        "details": v_report.details,
-                        "verified_count": v_report.verified_count,
-                    },
-                    step_id=sid,
-                    turn_id=tid,
-                    actor=act,
+            if exec_res.cancellation_state == "outcome_unknown":
+                exec_res = exec_res.model_copy(update={"status": "outcome_unknown"})
+            if exec_res.status == "ok" and definition_targets:
+                exec_res = self._verify_postgres_definition(exec_res, analyzed)
+            if exec_res.status == "ok" and postconditions:
+                exec_res = self._verify_execution(
+                    exec_res, postconditions, sid, tid, act, transactional=transactional
                 )
-            else:
-                failure_reasons = "; ".join(f.reason for f in v_report.failures)
-                v_res = VerificationResult(passed=False, details=failure_reasons)
-                err_msg = f"Postcondition verification failed: {failure_reasons}"
-                if transactional:
+        except BaseException:
+            if owns_transaction:
+                with contextlib.suppress(EngineError):
                     self._adapter.rollback()
-                    exec_res = exec_res.model_copy(
-                        update={
-                            "status": "error",
-                            "verification_result": v_res,
-                            "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
-                            "error_message": err_msg,
-                            "transaction_outcome": "rolled_back",
-                        }
-                    )
-                else:
-                    exec_res = exec_res.model_copy(
-                        update={
-                            "status": "error",
-                            "verification_result": v_res,
-                            "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
-                            "error_message": err_msg,
-                        }
-                    )
-                self._record_audit(
-                    "exec.verification",
-                    {
-                        "step_id": sid,
-                        "passed": False,
-                        "failures": [f.reason for f in v_report.failures],
-                    },
-                    step_id=sid,
-                    turn_id=tid,
-                    actor=act,
-                )
+            raise
+        if owns_transaction:
+            exec_res = self._finish_transaction(exec_res)
 
-        # 12. Post-Execution Audit (INV-10)
+        # 11. Post-Execution Audit (INV-10)
         self._record_audit(
             "exec.outcome",
             {
@@ -542,6 +572,104 @@ class ExecutionGateway:
             step_id=sid,
             approved=approved,
         )
+
+    def _verify_postgres_definition(
+        self, result: ExecutionResult, analyzed: AnalyzedStatement
+    ) -> ExecutionResult:
+        snapshot = self._adapter.introspect()
+        missing = []
+        for target in analyzed.resolved_targets:
+            name = target.name.casefold()
+            if target.kind == "trigger":
+                found = any(t.name.casefold() == name for t in snapshot.triggers)
+            elif target.kind in {"function", "procedure"}:
+                found = any(
+                    r.name.casefold() == name and r.kind == target.kind
+                    and r.compile_status == "valid"
+                    for r in snapshot.routines
+                )
+            else:
+                continue
+            if not found:
+                missing.append(f"{target.kind} {target.name}")
+        if not missing:
+            return result.model_copy(update={
+                "verification_result": VerificationResult(
+                    passed=True, details="Compiled definition found in the live PostgreSQL schema"
+                )
+            })
+        message = f"PostgreSQL definition missing after execution: {', '.join(missing)}"
+        return result.model_copy(update={
+            "status": "error", "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
+            "error_message": message,
+            "verification_result": VerificationResult(passed=False, details=message),
+        })
+
+    def _verify_execution(
+        self,
+        result: ExecutionResult,
+        postconditions: list[Postcondition],
+        sid: str,
+        tid: str,
+        actor: Actor,
+        *,
+        transactional: bool,
+    ) -> ExecutionResult:
+        report = verify_postconditions(self._adapter, postconditions, result, step_id=sid)
+        failures = [failure.reason for failure in report.failures]
+        self._record_audit(
+            "exec.verification",
+            {
+                "step_id": sid,
+                "passed": report.passed,
+                "details": report.details,
+                "verified_count": report.verified_count,
+                "failures": failures,
+            },
+            step_id=sid,
+            turn_id=tid,
+            actor=actor,
+        )
+        verification = VerificationResult(passed=report.passed, details=report.details)
+        if report.passed:
+            return result.model_copy(update={"verification_result": verification})
+        if transactional:
+            self._adapter.rollback()
+        return result.model_copy(
+            update={
+                "status": "error",
+                "verification_result": verification,
+                "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
+                "error_message": f"Postcondition verification failed: {'; '.join(failures)}",
+                "transaction_outcome": (
+                    "rolled_back" if transactional else result.transaction_outcome
+                ),
+            }
+        )
+
+    def _finish_transaction(self, result: ExecutionResult) -> ExecutionResult:
+        try:
+            if result.status == "ok":
+                self._adapter.commit()
+                return result.model_copy(update={"transaction_outcome": "committed"})
+            if result.status == "outcome_unknown":
+                self._adapter.disconnect()
+                return result
+            self._adapter.rollback()
+            return result.model_copy(update={"transaction_outcome": "rolled_back"})
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                self._adapter.disconnect()
+            message = f"Could not establish the transaction outcome: {exc}"
+            return result.model_copy(
+                update={
+                    "status": "outcome_unknown",
+                    "transaction_outcome": "outcome_unknown",
+                    "error_code": ErrorCode.ENGINE_UNKNOWN_OUTCOME.value,
+                    "error_message": message,
+                    "verification_result": VerificationResult(passed=False, details=message),
+                }
+            )
 
     def begin(self, *, read_only: bool = False, immediate: bool = False) -> None:
         """Start a new transaction on the underlying connection."""

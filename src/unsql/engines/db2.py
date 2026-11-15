@@ -119,6 +119,14 @@ class Db2ConnectionConfig:
 
     def to_connection_string(self) -> str:
         """Construct standard IBM Db2 CLI connection string."""
+        if any(
+            ";" in value or "\x00" in value
+            for value in (self.database, self.host, self.user, self.password)
+        ):
+            raise ConfigurationError(
+                "Db2 connection fields contain an unsupported delimiter.",
+                error_code=ErrorCode.CONFIG_INVALID,
+            )
         return (
             f"DATABASE={self.database};"
             f"HOSTNAME={self.host};"
@@ -157,6 +165,11 @@ def parse_db2_dsn(dsn: str, *, allow_db2inst1: bool = False) -> Db2ConnectionCon
         params = parse_qs(parsed.query)
         if params.get("schema"):
             schema_name = params["schema"][0].upper()
+    if not re.fullmatch(r"[A-Z_][A-Z0-9_$#@]*", schema_name):
+        raise ConfigurationError(
+            "Db2 schema must be a single ordinary identifier.",
+            error_code=ErrorCode.CONFIG_INVALID,
+        )
 
     # Resolve secret references
     password = raw_pass
@@ -358,7 +371,8 @@ class Db2EngineAdapter(EngineAdapter):
             if self.config.schema_name:
                 with contextlib.suppress(Exception):
                     cur = self._conn.cursor()
-                    cur.execute(f"SET CURRENT SCHEMA = '{self.config.schema_name}'")
+                    schema = self.config.schema_name.replace("'", "''")
+                    cur.execute(f"SET CURRENT SCHEMA = '{schema}'")
                     self._conn.commit()
 
             # Session context tagging via WLM_SET_CLIENT_INFO
@@ -509,7 +523,7 @@ class Db2EngineAdapter(EngineAdapter):
         _ticket_verified: bool = False,
     ) -> ExecutionResult:
         """Execute a single SQL statement with parameter binding and limits."""
-        sid = step_id or (ticket.step_id if ticket else "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        sid = step_id or "stp_01ARZ3NDEKTSV4RRFFQ69G5FAV"
         t0 = time.perf_counter()
 
         if (
@@ -616,7 +630,7 @@ class Db2EngineAdapter(EngineAdapter):
                 error_code=mapped.error_code,
                 execution_time_ms=round(latency, 2),
                 transaction_outcome="rolled_back" if self._in_transaction else "non_transactional",
-                cancellation_state="cancelled"
+                cancellation_state="driver_confirmed"
                 if mapped.error_code == ErrorCode.ENGINE_CANCELLED
                 else "not_cancelled",
                 verification_result=VerificationResult(passed=False, details=str(e)),

@@ -24,6 +24,23 @@ const (
 	StateDisconnected
 )
 
+// Stage represents the two-stage TUI lifecycle (HOMESCREEN.md and EXECUTION.md).
+type Stage int
+
+const (
+	StageHome Stage = iota
+	StageWorkstation
+)
+
+// FocusTarget determines keyboard routing (EXECUTION.md §5.1).
+type FocusTarget int
+
+const (
+	FocusInput FocusTarget = iota
+	FocusTable
+	FocusInspector
+)
+
 // Outcome values for turns (Packet 10.10).
 const (
 	OutcomeSuccess   = "SUCCESS"
@@ -113,6 +130,7 @@ type Model struct {
 	PendingApproval                *ApprovalState
 	ActiveModelPicker              *ModelPickerState
 	ActiveConnectionForm           *ConnectionFormState
+	ActiveExportDialog             *ExportDialogState
 	ActiveClarification            *ClarificationState
 	PendingClarificationQuestionID string
 
@@ -122,6 +140,13 @@ type Model struct {
 	// Viewport dimensions
 	Width  int
 	Height int
+
+	// Two-Stage Lifecycle & Focus Engine
+	Stage        Stage
+	Focus        FocusTarget
+	Grid         GridModel
+	LastSQL      string
+	ThoughtTrace string
 
 	// Termination
 	Done bool
@@ -138,6 +163,9 @@ func New(sess session.Session) Model {
 	return Model{
 		Sess:         sess,
 		State:        StateConnecting,
+		Stage:        StageHome,
+		Focus:        FocusInput,
+		Grid:         NewGridModel(nil, nil, "plan"),
 		DatabaseName: "(none)",
 		EngineName:   "sqlite",
 		Mode:         "plan",
@@ -313,6 +341,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 
+		// If in export query dialog, route to export dialog
+		if m.ActiveExportDialog != nil {
+			if msg.String() == "ctrl+c" {
+				m.Done = true
+				return m, tea.Quit
+			}
+			req, closed, cmd := m.ActiveExportDialog.Update(msg)
+			if req != nil {
+				m.ActiveExportDialog = nil
+				cmdStr := fmt.Sprintf("/export %s %s", req.Filename, req.Query)
+				m.Cards = append(m.Cards, Card{
+					ID:      generateID("crd"),
+					Type:    CardUserInput,
+					Header:  "> " + cmdStr,
+					Summary: fmt.Sprintf("Exporting query to %s", req.Filename),
+				})
+				m.SelectedCard = len(m.Cards) - 1
+				m.InFlightTurn = true
+				m.ActiveTurnID = generateID("turn")
+				m.OutcomeMessage = ""
+				return m, sendCommandCmd(m.Sess, cmdStr)
+			}
+			if closed {
+				m.ActiveExportDialog = nil
+				return m, nil
+			}
+			return m, cmd
+		}
+
 		// If in clarification dialog, route keystrokes to clarification handler (Packet 10.13(e),(f))
 		if m.ActiveClarification != nil {
 			if msg.String() == "ctrl+c" {
@@ -374,6 +431,79 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 
+		// Focus Engine: If in Record Inspector modal (EXECUTION.md §5.1)
+		if m.Focus == FocusInspector {
+			switch msg.String() {
+			case "esc", "q":
+				m.Focus = FocusTable
+				return m, nil
+			case "up", "k":
+				m.Grid.CursorUp()
+				return m, nil
+			case "down", "j":
+				m.Grid.CursorDown()
+				return m, nil
+			case "ctrl+c":
+				m.Done = true
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+
+		// Focus Engine: If focused on 2D Data Grid (EXECUTION.md §5.1, §5.2)
+		if m.Focus == FocusTable {
+			switch msg.String() {
+			case "esc", "i":
+				m.Focus = FocusInput
+				m.Grid.HasFocus = false
+				return m, nil
+			case "enter":
+				if m.Grid.TotalRows() > 0 {
+					m.Focus = FocusInspector
+				}
+				return m, nil
+			case "up", "k":
+				m.Grid.CursorUp()
+				return m, nil
+			case "down", "j":
+				m.Grid.CursorDown()
+				return m, nil
+			case "left", "h":
+				m.Grid.PanLeft()
+				return m, nil
+			case "right", "l":
+				m.Grid.PanRight()
+				return m, nil
+			case "pgup", "pageup", "ctrl+u":
+				m.Grid.PageUp()
+				return m, nil
+			case "pgdown", "pagedown", "ctrl+d":
+				m.Grid.PageDown()
+				return m, nil
+			case "home":
+				m.Grid.Home()
+				return m, nil
+			case "end":
+				m.Grid.End()
+				return m, nil
+			case "x":
+				m.ActiveExportDialog = NewExportDialogState(m.getLastSelectQuery(), "export.csv")
+				return m, nil
+			case "tab":
+				if m.Mode == "plan" {
+					m.Mode = "build"
+				} else {
+					m.Mode = "plan"
+				}
+				m.Grid.WorkflowMode = m.Mode
+				return m, sendCommandCmd(m.Sess, "/mode "+m.Mode)
+			case "ctrl+c":
+				m.Done = true
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+
 		keyStr := msg.String()
 		switch keyStr {
 		case "ctrl+m":
@@ -382,6 +512,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "ctrl+o":
 			m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
+			return m, nil
+
+		case "ctrl+e":
+			m.ActiveExportDialog = NewExportDialogState(m.getLastSelectQuery(), "export.csv")
 			return m, nil
 
 		case "ctrl+c":
@@ -406,6 +540,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					m.Mode = "plan"
 				}
+				m.Grid.WorkflowMode = m.Mode
 				m.Cards = append(m.Cards, Card{
 					ID:      generateID("crd"),
 					Type:    CardEvent,
@@ -420,6 +555,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			inputVal := strings.TrimSpace(m.Input.Value())
 			if inputVal != "" && !m.InFlightTurn && m.State != StateDisconnected {
 				m.Input.Reset()
+				m.Stage = StageWorkstation
+
+				cleanUpper := strings.ToUpper(inputVal)
+				if strings.HasPrefix(cleanUpper, "SELECT") || strings.HasPrefix(cleanUpper, "WITH") ||
+					strings.HasPrefix(cleanUpper, "INSERT") || strings.HasPrefix(cleanUpper, "UPDATE") ||
+					strings.HasPrefix(cleanUpper, "DELETE") || strings.HasPrefix(cleanUpper, "CREATE") {
+					m.LastSQL = inputVal
+				}
 
 				cleanLower := strings.ToLower(inputVal)
 				bare := strings.TrimPrefix(cleanLower, "/")
@@ -434,6 +577,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case bare == "connect":
 					m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
 					return m, nil
+
+				case bare == "export" || bare == "to_csv" || bare == "to-csv":
+					m.ActiveExportDialog = NewExportDialogState(m.getLastSelectQuery(), "export.csv")
+					return m, nil
+
+				case strings.HasPrefix(bare, "export ") || strings.HasPrefix(bare, "to_csv ") || strings.HasPrefix(bare, "to-csv "):
+					m.InFlightTurn = true
+					m.ActiveTurnID = generateID("turn")
+					m.OutcomeMessage = ""
+					m.Cards = append(m.Cards, Card{
+						ID:      generateID("crd"),
+						Type:    CardUserInput,
+						Header:  "> " + inputVal,
+						Summary: "export (exporting query results)",
+					})
+					m.SelectedCard = len(m.Cards) - 1
+					return m, sendCommandCmd(m.Sess, inputVal)
 
 				case bare == "disconnect":
 					m.Cards = append(m.Cards, Card{
@@ -548,6 +708,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "up":
+			if m.Input.Value() == "" && m.Grid.TotalRows() > 0 {
+				m.Focus = FocusTable
+				m.Grid.HasFocus = true
+				return m, nil
+			}
 			if m.Input.Value() == "" && len(m.Cards) > 0 {
 				if m.SelectedCard > 0 {
 					m.SelectedCard--
@@ -869,6 +1034,8 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 				}
 			}
 		}
+		m.Grid = NewGridModel(cols, rows, m.Mode)
+		m.Stage = StageWorkstation
 		m.Cards = append(m.Cards, Card{
 			ID:        generateID("crd"),
 			Type:      CardTable,
@@ -951,6 +1118,7 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 		m.InFlightTurn = false
 		m.ActiveTurnID = ""
 		m.State = StateConnected
+		m.Stage = StageWorkstation
 		hasFailedStep := false
 		for _, s := range m.ActivePlan {
 			if s.Status == "FAILED" {
@@ -980,4 +1148,26 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Summary: fmt.Sprintf("%v", f.Payload),
 		})
 	}
+}
+
+// getLastSelectQuery scans card history backwards to find the most recent SELECT query.
+func (m Model) getLastSelectQuery() string {
+	for i := len(m.Cards) - 1; i >= 0; i-- {
+		card := m.Cards[i]
+		if card.Type == CardUserInput {
+			txt := strings.TrimSpace(card.Header)
+			txt = strings.TrimPrefix(txt, "> ")
+			upper := strings.ToUpper(txt)
+			if strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") {
+				return txt
+			}
+		}
+		if card.Type == CardTable && card.Details != "" {
+			upper := strings.ToUpper(card.Details)
+			if strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") {
+				return card.Details
+			}
+		}
+	}
+	return ""
 }

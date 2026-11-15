@@ -8,6 +8,7 @@ from __future__ import annotations
 from unsql.providers.adapters import (
     AnthropicAdapter,
     OpenAICompatibleAdapter,
+    resolve_provider_for_model,
 )
 from unsql.providers.base import ProviderAdapter
 from unsql.providers.capabilities import (
@@ -118,5 +119,6 @@ __all__ = [
     "TokenUsage",
     "ToolCall",
     "extract_json_from_text",
+    "resolve_provider_for_model",
     "validate_structured_output",
 ]

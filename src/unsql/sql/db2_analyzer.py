@@ -25,8 +25,8 @@ from unsql.domain.contracts import (
     SchemaSnapshot,
 )
 from unsql.domain.errors import AnalysisError, ErrorCode, PolicyError
-from unsql.domain.ids import StepID
 from unsql.sql.analyzer import (
+    _classify_mutation_risk,
     _extract_resources,
     _validate_functions,
     compute_action_fingerprint,
@@ -117,7 +117,9 @@ def validate_db2_syntax(raw_sql: str) -> list[str]:
 
 def classify_db2_ast(ast: exp.Expression, raw_sql: str) -> str:  # noqa: PLR0911, PLR0912
     """Positively recognize allowed Db2 statement kinds or classify as unknown."""
-    if isinstance(ast, exp.Select):
+    if isinstance(ast, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
+        if ast.find(exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into, exp.Lock):
+            return "unknown"
         return "select"
     if isinstance(ast, exp.Insert):
         return "insert"
@@ -163,7 +165,7 @@ def analyze_db2_statement(
     statement: ParsedStatement,
     schema_snapshot: SchemaSnapshot | None = None,
     parameters: dict[str, Any] | None = None,
-    step_id: StepID | None = None,
+    step_id: str | None = None,
 ) -> AnalyzedStatement:
     """Analyze a single Db2 statement under the deny-by-default rules of D-165."""
     raw_sql = statement.raw_sql
@@ -196,25 +198,33 @@ def analyze_db2_statement(
             error_code=ErrorCode.POLICY_DENIED,
         )
 
-    # Determine risk class
+    # Extract resources before deciding whether a mutation has a provable key bound.
+    sqlglot_kind = stmt_kind
+    if stmt_kind in ("create_table", "alter_table", "drop_table", "create_index", "drop_index"):
+        sqlglot_kind = "ddl"
+    elif stmt_kind == "merge":
+        sqlglot_kind = "update"
+    read_res, write_res, targets = _extract_resources(statement.ast, sqlglot_kind, dialect="db2")
+
     risk_class: RiskClass = "unknown"
+    scope_evidence = None
     if stmt_kind in ("select", "values"):
         risk_class = "read"
     elif stmt_kind == "insert":
         risk_class = "bounded_write"
     elif stmt_kind in ("update", "delete", "merge"):
-        has_where = bool(statement.ast.find(exp.Where))
-        risk_class = "bounded_write" if has_where else "broad_write"
+        risk_class, scope_evidence = _classify_mutation_risk(
+            "delete" if stmt_kind == "delete" else "update",
+            statement.ast,
+            raw_sql,
+            write_res[0] if write_res else None,
+            schema_snapshot,
+            findings,
+        )
     elif stmt_kind in ("create_table", "alter_table", "create_index", "create_view"):
         risk_class = "structural"
     elif stmt_kind in ("drop_table", "drop_index", "drop_view"):
         risk_class = "destructive_structural"
-
-    # Extract resources
-    sqlglot_kind = stmt_kind
-    if stmt_kind in ("create_table", "alter_table", "drop_table", "create_index", "drop_index"):
-        sqlglot_kind = "ddl"
-    read_res, write_res, targets = _extract_resources(statement.ast, sqlglot_kind, dialect="db2")
 
     param_digest = compute_parameter_digest(parameters)
     action_fp = compute_action_fingerprint(
@@ -234,6 +244,7 @@ def analyze_db2_statement(
         read_resources=sorted(read_res),
         write_resources=sorted(write_res),
         risk_class=risk_class,
+        scope_evidence=scope_evidence,
         analysis_confidence="full",
         effect_observability="observed",
         preview_rollback_safe=True,
