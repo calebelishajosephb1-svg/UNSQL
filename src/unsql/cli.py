@@ -378,6 +378,37 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         adapter.connect()
         return adapter
 
+    # Access detection
+    if (
+        target_db.endswith((".accdb", ".mdb"))
+        or target_db.startswith("access://")
+        or "Microsoft Access Driver" in target_db
+    ):
+        from unsql.engines.access import AccessEngineAdapter, parse_access_dsn  # noqa: PLC0415
+
+        access_cfg = parse_access_dsn(target_db)
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine="access",
+            server_version="16.0",
+            database_name=target_db,
+            schema_name="default",
+            role_name="admin",
+            read_only=access_cfg.read_only,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=False,
+                savepoints=False,
+                cancellation=False,
+                preview_rollback_safe=False,
+                write_observation=False,
+            ),
+            secret_references={},
+        )
+        adapter = AccessEngineAdapter(ctx, config=access_cfg)
+        adapter.connect()
+        return adapter
+
     if separator and len(scheme) > 1:
         raise ConfigurationError(
             "Unsupported database connection scheme.",

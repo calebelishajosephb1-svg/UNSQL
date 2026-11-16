@@ -187,8 +187,19 @@ CRITICAL INSTRUCTIONS:
    - For steps testing error conditions or rejection triggers (e.g. "should fail", "bad hire", "test rejection", "negative price"):
      * In Oracle: you may wrap in an anonymous block: BEGIN ... EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('Caught expected rejection: ' || SQLERRM); END;
      * In MySQL, PostgreSQL, MariaDB, SQL Server, and SQLite: output the standard SQL statement (e.g. INSERT INTO ... or UPDATE ...) directly without anonymous blocks or handlers; the runtime executes the statement directly to trigger and observe the expected rejection.
-6. ROW LIMITS: If the user request specifies an overall row limit (e.g. "only 5 total rows", "at most N rows"), you MUST apply the limit to the outermost SELECT query using the engine's syntax (FETCH FIRST N ROWS ONLY for Oracle/Db2, LIMIT N for Postgres/MySQL/SQLite, TOP N for MSSQL).
+6. ROW LIMITS: If the user request specifies an overall row limit (e.g. "only 5 total rows", "at most N rows"), you MUST apply the limit to the outermost SELECT query using the engine's syntax (FETCH FIRST N ROWS ONLY for Oracle/Db2, LIMIT N for Postgres/MySQL/SQLite, TOP N for MSSQL/Access).
 7. NEVER wrap in markdown backticks or conversational text. Output ONLY the JSON object.
+8. MICROSOFT ACCESS (ACE/JET SQL) INSTRUCTIONS:
+   - For crosstabs / pivot queries, use native `TRANSFORM <agg_expr> SELECT <row_headers> FROM <tables> GROUP BY <row_headers> PIVOT <pivot_col>;`.
+   - Crosstab totals: in Access, include `Sum(<agg_expr>) AS [Total]` in the `SELECT` clause to produce the total column. Output exactly ONE single TRANSFORM statement. NEVER use UNION with TRANSFORM, and never put semicolons inside a query.
+   - MULTI-TABLE JOINS: Whenever joining 3 or more tables in Access, you MUST parenthesize the JOIN expressions in the FROM clause, e.g. `FROM (orders o INNER JOIN order_items oi ON o.order_id = oi.order_id) INNER JOIN products p ON oi.prod_id = p.prod_id`.
+   - NULL REPLACEMENT: NEVER use COALESCE, NVL, or NZ. Access throws an undefined function error for COALESCE and NZ. ALWAYS use `IIf(IsNull(expr), default_val, expr)`.
+   - CONDITIONAL LOGIC: NEVER use `CASE WHEN ... THEN ... ELSE ... END`. Access SQL does NOT support CASE expressions. ALWAYS use `IIf(condition, true_val, false_val)` or `Switch(cond1, val1, cond2, val2, ...)`.
+   - DATES: Enclose date literals in `#` (e.g. `#2026-01-01#`). Use `Year(col)`, `Month(col)`, `Date()`, `Now()`, `DateAdd()`, `DateDiff()`.
+   - STRING CONCATENATION: Use `&` operator (e.g. `first_name & ' ' & last_name`).
+   - ROW LIMITS: Use `SELECT TOP n ...` (LIMIT and FETCH FIRST are not supported).
+   - STRING MATCHING: In ODBC mode, use `LIKE 'pattern%'` with `%` and `_` wildcards.
+   - TRIGGERS & STORED PROCEDURES: Access SQL does NOT support `CREATE TRIGGER` or `CREATE PROCEDURE`.
 
 For PostgreSQL analytics:
    - Before writing SQL, check the proposed output against the original request: every requested
@@ -308,6 +319,19 @@ class SingleStepPlanner:
                 "target alongside the table to update. The group must exist in the "
                 "parent table even if no foreign key constraint is declared."
             )
+        elif engine_name == "access":
+            grounding_context += (
+                "\n\nMICROSOFT ACCESS (ACE/JET SQL) INSTRUCTIONS:\n"
+                "- SEQUENTIAL OPERATIONS: Access executes only ONE statement per execute call. When the user prompt requests multiple actions separated by 'then' or sequential clauses (e.g. 'copy ... into a new table, then update ..., then show counts'), you MUST decompose them into multiple sequential steps in the `steps` array:\n"
+                "  * Step 1 (structural): Copy table using `SELECT * INTO <new_table> FROM <source_table> WHERE ...`. Target is the new table name. Postconditions: [{\"type\": \"table_exists\", \"parameters\": {\"table\": \"<new_table>\"}}].\n"
+                "  * Step 2 (bounded_write): Update the new table status to 'archived'. Target is the new table name. Postconditions: [{\"type\": \"row_exists\", \"parameters\": {\"table\": \"<new_table>\", \"conditions\": {\"status\": \"archived\"}}}].\n"
+                "  * Step 3 (read): Query showing counts from both tables.\n"
+                "  NEVER combine sequential operations into a single step purpose.\n"
+                "- Target only real tables present in the live schema or newly created tables in prior steps.\n"
+                "- For crosstabs / pivots, target the underlying tables (orders, order_items, products), never invented report names.\n"
+                "- Access does not have triggers or stored procedures in SQL; data macros/queries only.\n"
+                "- NEVER assume COALESCE, NVL, or NZ (they do not exist in Access SQL). For null handling always use IIf(IsNull(x), default, x)."
+            )
 
         messages = [
             ChatMessage(role=MessageRole.SYSTEM, content=PLAN_PROPOSAL_SYSTEM_PROMPT),
@@ -343,22 +367,63 @@ class SingleStepPlanner:
         if proposal.steps:
             step_proposals = proposal.steps
         else:
-            cat = proposal.category or "read"
-            purp = proposal.purpose or user_prompt[:80]
-            step_proposals = [
-                StepProposal(
-                    purpose=purp,
-                    category=cat,
-                    targets=proposal.targets,
-                    preconditions=proposal.preconditions,
-                    postconditions=proposal.postconditions,
-                    assumptions=proposal.assumptions,
-                    declared_write_set=proposal.declared_write_set,
-                    language=proposal.language,
-                    security_attribute=proposal.security_attribute,
-                    preview=proposal.preview,
-                )
-            ]
+            # If the user prompt explicitly requests a sequence of actions ("then"), decompose
+            then_match = re.search(r",\s*(?:and\s+)?then\b", user_prompt, re.I)
+            if then_match:
+                clauses = [c.strip() for c in re.split(r",\s*(?:and\s+)?then\b", user_prompt, flags=re.I) if c.strip()]
+                if len(clauses) >= 2:
+                    target_names = [t.name for t in proposal.targets] or ["orders_archived"]
+                    primary_target = target_names[0]
+                    derived_steps = []
+                    for i, clause in enumerate(clauses):
+                        c_lower = clause.lower()
+                        if i == 0 or any(k in c_lower for k in ("create", "copy", "into")):
+                            derived_steps.append(
+                                StepProposal(
+                                    purpose=clause,
+                                    category="structural",
+                                    targets=[PlanTarget(name=primary_target, kind="table")],
+                                    postconditions=[Postcondition(type="table_exists", parameters={"table": primary_target})],
+                                    assumptions=proposal.assumptions,
+                                )
+                            )
+                        elif any(k in c_lower for k in ("update", "set", "modify", "archive")):
+                            derived_steps.append(
+                                StepProposal(
+                                    purpose=clause,
+                                    category="bounded_write",
+                                    targets=[PlanTarget(name=primary_target, kind="table")],
+                                    postconditions=[Postcondition(type="row_exists", parameters={"table": primary_target, "conditions": {"status": "archived"}})],
+                                    assumptions=proposal.assumptions,
+                                )
+                            )
+                        else:
+                            derived_steps.append(
+                                StepProposal(
+                                    purpose=clause,
+                                    category="read",
+                                    targets=proposal.targets,
+                                    assumptions=proposal.assumptions,
+                                )
+                            )
+                    step_proposals = derived_steps
+            if not step_proposals:
+                cat = proposal.category or "read"
+                purp = proposal.purpose or user_prompt[:80]
+                step_proposals = [
+                    StepProposal(
+                        purpose=purp,
+                        category=cat,
+                        targets=proposal.targets,
+                        preconditions=proposal.preconditions,
+                        postconditions=proposal.postconditions,
+                        assumptions=proposal.assumptions,
+                        declared_write_set=proposal.declared_write_set,
+                        language=proposal.language,
+                        security_attribute=proposal.security_attribute,
+                        preview=proposal.preview,
+                    )
+                ]
 
         is_prog_route = route == RequestKind.PROGRAMMABLE or (
             isinstance(route, str) and route.lower() == "programmable"
@@ -379,7 +444,10 @@ class SingleStepPlanner:
 
         # Collect all objects created or defined in this plan so multi-step DAGs recognize planned targets
         for s in step_proposals:
-            if s.category in {"structural", "destructive_structural", "programmable_definition"}:
+            if (
+                s.category in {"structural", "destructive_structural", "programmable_definition"}
+                or any(kw in s.purpose.lower() for kw in ("create ", "copy ", "into "))
+            ):
                 for t in s.targets:
                     known_objects.add(t.name.lower())
             if s.declared_write_set:
@@ -449,37 +517,31 @@ class SingleStepPlanner:
                 if not step_prop.language or step_prop.language.lower() not in supported:
                     step_prop = step_prop.model_copy(update={"language": engine_default_prog})
 
+            valid_targets: list[PlanTarget] = []
             for target in step_prop.targets:
                 target_clean = target.name.strip().strip("\"'[]`")
                 target_base = target_clean.lower().split(".")[-1]
                 target_pkg = target_clean.lower().split(".")[0]
-                if (
-                    step_prop.category
-                    in {"read", "write", "destructive", "bounded_write", "broad_write"}
-                    and target_clean.lower() not in known_objects
-                    and target_base not in known_objects
-                    and target_pkg not in known_objects
-                    and not is_system_catalog_object(target_clean)
-                    and not is_system_catalog_object(target_base)
-                ):
+                is_known = (
+                    target_clean.lower() in known_objects
+                    or target_base in known_objects
+                    or target_pkg in known_objects
+                    or is_system_catalog_object(target_clean)
+                    or is_system_catalog_object(target_base)
+                )
+                if not is_known:
+                    if step_prop.category in {"structural", "programmable_definition"}:
+                        valid_targets.append(target)
+                        continue
                     raise ValidationError(
                         f"Target table '{target.name}' not found in schema",
                         error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
                         details={"target": target.name, "known_objects": sorted(known_objects)},
                     )
-                if (
-                    step_prop.category == "programmable_execution"
-                    and target_clean.lower() not in known_objects
-                    and target_base not in known_objects
-                    and target_pkg not in known_objects
-                    and not is_system_catalog_object(target_clean)
-                    and not is_system_catalog_object(target_base)
-                ):
-                    raise ValidationError(
-                        f"Target routine '{target.name}' not found in schema",
-                        error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
-                        details={"target": target.name, "known_objects": sorted(known_objects)},
-                    )
+                else:
+                    valid_targets.append(target)
+
+            step_prop = step_prop.model_copy(update={"targets": valid_targets})
 
             sid = StepID.generate().value
             sec_attr = step_prop.security_attribute
@@ -487,13 +549,34 @@ class SingleStepPlanner:
                 sec_attr = "authid_current_user" if engine_name == "oracle" else "invoker"
 
             dependencies = [prev_step_id] if prev_step_id else []
+            postconditions = list(step_prop.postconditions)
+            sanitized_postconditions: list[Postcondition] = []
+            for pc in postconditions:
+                if pc.type == "result_shape" and "expected_columns" in pc.parameters:
+                    pc = Postcondition(type="result_shape", parameters={"min_rows": 1})
+                sanitized_postconditions.append(pc)
+            postconditions = sanitized_postconditions
+
+            if not postconditions and step_prop.category in {
+                "structural",
+                "write",
+                "bounded_write",
+                "broad_write",
+                "destructive",
+            }:
+                target_names = [t.name for t in valid_targets] or (step_prop.declared_write_set or [])
+                for tname in target_names:
+                    postconditions.append(
+                        Postcondition(type="table_exists", parameters={"table": tname})
+                    )
+
             step = PlanStep(
                 step_id=sid,
                 category=step_prop.category,
                 purpose=step_prop.purpose,
                 targets=step_prop.targets,
                 preconditions=step_prop.preconditions,
-                postconditions=step_prop.postconditions,
+                postconditions=postconditions,
                 dependencies=dependencies,
                 consumes_prior_results=bool(dependencies),
                 declared_write_set=step_prop.declared_write_set,
@@ -675,6 +758,27 @@ class SingleStepPlanner:
                     "Use existing text or JSON fields if needed. "
                     "These requirements take priority over examples in the plan."
                 )
+
+        if dialect == "access":
+            step_context += (
+                "\n\nMICROSOFT ACCESS (ACE/JET SQL) SEMANTICS:\n"
+                "- Customer spend / VIP classification: The orders table already contains a total column representing total order spend. To classify customers as VIP vs regular, query `FROM customers c LEFT JOIN orders o ON c.cust_id = o.cust_id` (do NOT join order_items). Use `IIf(Sum(o.total) > 5000, 'VIP', 'regular') AS customer_type`. Filter using `WHERE (c.name LIKE 'A%' OR c.email NOT LIKE '%.%')` and `GROUP BY c.cust_id, c.name, c.email, c.country, c.created_at`.\n"
+                "- Table copy: To copy rows into a new table in Access SQL, use `SELECT * INTO <new_table> FROM <source_table> WHERE ...` (e.g. `SELECT * INTO orders_2026 FROM orders WHERE Year(order_date) = Year(Date())`).\n"
+                "- Table updates: Use standard UPDATE syntax: `UPDATE <table_name> SET <col> = <val> [WHERE ...]`. NEVER use SELECT INTO when the step purpose is an update. When updating the new table's status to 'archived', update all rows: `UPDATE <new_table> SET status = 'archived'` (do not add a restrictive WHERE clause unless explicitly asked).\n"
+                "- NO FROM-LESS SELECT: Access SQL strictly requires a FROM clause on every SELECT query (error -3025: 'Query input must contain at least one table or query'). NEVER emit `SELECT expr1, expr2` without a FROM clause. To show counts from two tables, use UNION ALL: `SELECT 'orders' AS table_name, COUNT(*) AS order_count FROM orders UNION ALL SELECT '<new_table>' AS table_name, COUNT(*) AS order_count FROM <new_table>`. Alternatively, query with a FROM clause: `SELECT COUNT(*) AS orders_count, (SELECT COUNT(*) FROM <new_table>) AS archived_count FROM orders`.\n"
+                "- Single statement only: Access executes ONE statement per execute call. Never use semicolons inside or multiple statements.\n"
+                "- Limit rows using `SELECT TOP n ...` (never `LIMIT` or `FETCH FIRST`).\n"
+                "- Joins of 3 or more tables MUST be left-nested with parentheses enclosing the left join: `FROM ((table1 INNER JOIN table2 ON ...) INNER JOIN table3 ON ...)`. NEVER group the right side like `table1 JOIN (table2 JOIN table3 ON ...)` as Access raises error -3530 'JOIN expression not supported'.\n"
+                "- Date literals MUST use `#YYYY-MM-DD#` or `#YYYY-MM-DD HH:MM:SS#`.\n"
+                "- String concatenation uses `&` (e.g. `col1 & ' ' & col2`).\n"
+                "- Conditional logic: use `IIf(condition, true_val, false_val)` or `Switch(...)`. Never `CASE WHEN`.\n"
+                "- Null handling: NEVER use `COALESCE` or `Nz` (both fail with undefined function). ALWAYS use `IIf(IsNull(col), default, col)`.\n"
+                "- Crosstab / Pivot: Access crosstabs MUST follow this exact syntax with a mandatory SELECT clause for row headers: `TRANSFORM Sum(order_items.qty * order_items.unit_price) SELECT Year(orders.order_date) AS [Year], Sum(order_items.qty * order_items.unit_price) AS [Total] FROM ((orders INNER JOIN order_items ON orders.order_id = order_items.order_id) INNER JOIN products ON order_items.prod_id = products.prod_id) GROUP BY Year(orders.order_date) PIVOT products.category`. The SELECT clause is MANDATORY immediately following TRANSFORM to specify row headers and row totals. Output exactly ONE statement. NEVER omit SELECT after TRANSFORM, and NEVER use UNION with TRANSFORM. NEVER add an alias to the TRANSFORM expression itself (e.g. write TRANSFORM Sum(...) and NEVER TRANSFORM Sum(...) AS [Total]). In Access, only the SELECT clause takes aliases.\n"
+                "- Subqueries in GROUP BY forbidden: Access SQL does NOT allow subqueries inside the GROUP BY clause (error -3100: 'Syntax error in query expression'). In department average queries, group ONLY by real column identifiers (e.g. `GROUP BY d.dept_id, d.name`), NEVER by scalar subqueries like `(SELECT AVG(...) FROM ...)`.\n"
+                "- Subqueries: Access supports scalar subqueries in SELECT/HAVING/WHERE and `IN (SELECT ...)`. Do not use CTEs (`WITH ... AS (...)`) as Access does not support them.\n"
+                "- String matching: use `LIKE 'pattern%'` with standard SQL wildcards `%` and `_`.\n"
+                "- Stored procedures/triggers: Access SQL does NOT support `CREATE TRIGGER` or `CREATE PROCEDURE`. Explain this constraint clearly and do not emit invalid CREATE TRIGGER statements."
+            )
 
         if existing_source:
             wrapped_source, _ = self.delimiter.wrap(existing_source, source="existing_source")

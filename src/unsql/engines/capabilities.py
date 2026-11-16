@@ -252,3 +252,21 @@ DUCKDB_CAPABILITIES = EngineCapabilities(
     server_side_cursors=False,
     supported_languages=["sql"],
 )
+
+ACCESS_CAPABILITIES = EngineCapabilities(
+    engine_type="access",
+    transactions=True,
+    savepoints=False,  # Access does not support savepoints
+    ddl_transactions=False,  # Access DDL is not transactional
+    cancellation=True,  # pyodbc cursor.cancel() / query timeout
+    parameter_styles=["qmark"],
+    explain_supported=False,
+    explain_formats=[],
+    identifier_quote_char="[",
+    default_schema="default",
+    preview_rollback_safe=False,
+    write_observation=True,
+    read_only_transactions=False,
+    server_side_cursors=False,
+    supported_languages=["sql"],
+)

@@ -32,6 +32,7 @@ SUPPORTED_DIALECTS = frozenset(
         "sqlserver",
         "db2",
         "clickhouse",
+        "access",
     }
 )
 
@@ -66,6 +67,7 @@ _NATIVE_COMMANDS = {
         re.IGNORECASE | re.DOTALL,
     ),
     "clickhouse": re.compile(r'^ALTER\s+TABLE\s+[\w.`"]+\s+(?:UPDATE|DELETE)\s+', re.IGNORECASE),
+    "access": re.compile(r"^\s*(?:TRANSFORM|PARAMETERS)\b", re.IGNORECASE | re.DOTALL),
 }
 
 
@@ -148,6 +150,8 @@ def _normalize_dialect(dialect: str) -> str:
         d = "mysql"
     elif d in ("mssql", "sqlserver"):
         d = "tsql"
+    elif d in ("access", "msaccess", "jet"):
+        d = "access"
     if d not in SUPPORTED_DIALECTS:
         supported = sorted(SUPPORTED_DIALECTS)
         raise ValidationError(
@@ -284,14 +288,20 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             flags=re.IGNORECASE,
         )
 
-    read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
-    try:
-        expressions = sqlglot.parse(parse_sql, read=read_dialect)
-    except (ParseError, TokenError) as exc:
-        raise AnalysisError(
-            message=f"SQL parse error: {exc}",
-            error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
-        ) from exc
+    read_dialect: str | None = None if norm_dialect == "db2" else ("tsql" if norm_dialect == "access" else norm_dialect)
+    if norm_dialect == "access":
+        parse_sql = re.sub(r"#([^#]+)#", r"'\1'", parse_sql)
+
+    if norm_dialect == "access" and re.match(r"^\s*(?:TRANSFORM|PARAMETERS)\b", clean_sql, re.IGNORECASE):
+        expressions = [exp.Command(this=clean_sql)]
+    else:
+        try:
+            expressions = sqlglot.parse(parse_sql, read=read_dialect)
+        except (ParseError, TokenError) as exc:
+            raise AnalysisError(
+                message=f"SQL parse error: {exc}",
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+            ) from exc
 
     # Filter out empty or None expressions (e.g. from comments or trailing semicolons)
     is_comment_on = bool(re.match(r"^\s*COMMENT\s+ON\b", clean_sql, re.IGNORECASE))

@@ -45,6 +45,7 @@ EngineType = Literal[
     "db2",
     "clickhouse",
     "duckdb",
+    "access",
 ]
 
 SECRET_REF_PATTERN = re.compile(r"^(env:[A-Z0-9_]+|keyring:[a-zA-Z0-9_/-]+)$")

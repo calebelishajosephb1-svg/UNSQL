@@ -75,7 +75,10 @@ class PlanValidator:
                 clean_target = target.name.strip().strip("\"'[]`").lower()
                 target_base = clean_target.split(".")[-1]
                 target_pkg = clean_target.split(".")[0]
-                if step.category in {"structural", "programmable_definition"}:
+                if (
+                    step.category in {"structural", "programmable_definition"}
+                    or any(kw in step.purpose.lower() for kw in ("create ", "copy ", "into "))
+                ):
                     available_objects.add(target.name)
                     available_objects_lower.add(target.name.lower())
                     available_objects_lower.add(clean_target)

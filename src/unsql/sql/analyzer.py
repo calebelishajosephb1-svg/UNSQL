@@ -229,7 +229,11 @@ def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0
         return "dynamic_or_unknown"
 
     upper = raw_sql.strip().upper()
-    if re.search(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper):
+    if upper.startswith(("TRANSFORM ", "TRANSFORM\t", "TRANSFORM\n")):
+        return "select"
+    if not upper.startswith("SELECT") and re.search(
+        r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper
+    ):
         return "programmable_definition"
     if upper.startswith(("CALL ", "CALL\t", "DO ", "DO\t", "EXEC ", "EXEC\t")):
         return "programmable_execution"
@@ -282,7 +286,7 @@ def _extract_resources(
             if not is_cte_reference(table):
                 add_written_table(table)
 
-    if isinstance(ast, exp.Select) and dialect in {"postgres", "tsql"}:
+    if isinstance(ast, exp.Select) and dialect in {"postgres", "tsql", "access"}:
         into = ast.args.get("into")
         if isinstance(into, exp.Into) and isinstance(into.this, exp.Table):
             add_written_table(into.this)
@@ -308,6 +312,19 @@ def _extract_resources(
         t_name = _extract_table_name(tbl, dialect=dialect)
         if t_name and not is_cte_reference(tbl) and t_name not in written:
             read.add(t_name)
+
+    if isinstance(ast, exp.Command) and str(ast.this).strip().upper().startswith("TRANSFORM"):
+        m = re.search(r"\bSELECT\b(.+?)\bPIVOT\b", str(ast.this), re.IGNORECASE | re.DOTALL)
+        if m:
+            inner_select = "SELECT " + m.group(1)
+            try:
+                inner_ast = sqlglot.parse_one(inner_select, read="tsql")
+                for tbl in inner_ast.find_all(exp.Table):
+                    t_name = _extract_table_name(tbl, dialect=dialect)
+                    if t_name and not is_cte_reference(tbl) and t_name not in written:
+                        read.add(t_name)
+            except Exception:
+                pass
 
     return sorted(read), sorted(written), targets
 
@@ -910,6 +927,16 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
         ast = parse_statement(inner_sql, dialect=eff_dialect).ast
         raw_sql = f"EXPLAIN {body}"
         kind: StatementKind = "select"
+    elif (
+        eff_dialect == "access"
+        and isinstance(ast, exp.Command)
+        and str(ast.this).strip().upper().startswith("TRANSFORM")
+    ):
+        m = re.search(r"\bSELECT\b(.+?)\bPIVOT\b", str(ast.this), re.IGNORECASE | re.DOTALL)
+        if m:
+            inner_select = "SELECT " + m.group(1)
+            ast = parse_statement(inner_select, dialect=eff_dialect).ast
+        kind: StatementKind = "select"
     else:
         kind = _classify_statement(ast, raw_sql)
     if kind in {"update", "delete"} and isinstance(where := ast.args.get("where"), exp.Where):
@@ -959,8 +986,12 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
     source_hash: str | None = None
 
     # Wire OutlineAnalyzer for programmable definitions or executions (D-119, D-120, D-125)
-    is_procedural = kind in ("programmable_definition", "programmable_execution") or any(
-        kw in raw_sql.upper() for kw in ("CREATE TRIGGER", "CREATE FUNCTION", "CREATE PROCEDURE")
+    is_procedural = kind in ("programmable_definition", "programmable_execution") or (
+        kind != "select"
+        and any(
+            kw in raw_sql.upper()
+            for kw in ("CREATE TRIGGER", "CREATE FUNCTION", "CREATE PROCEDURE")
+        )
     )
     if is_procedural:
         outcome = _process_procedural_constructs(

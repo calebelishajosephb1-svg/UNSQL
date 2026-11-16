@@ -27,6 +27,7 @@ _SQLGLOT_DIALECTS: dict[str, str | None] = {
     "mssql": "tsql",
     "mariadb": "mysql",
     "db2": None,
+    "access": "tsql",
 }
 _SQL_FENCE = re.compile(r"\A\s*```(?:sql)?\s*([\s\S]*?)\s*```\s*\Z", re.IGNORECASE)
 _SQL_PREFIX = re.compile(
@@ -164,6 +165,7 @@ _MUTATION_PATTERNS = (
     re.compile(r"^(?:delete|drop|truncate)\s+(?:the\s+)?table\b", re.IGNORECASE),
     re.compile(r"\bchange\s+(?:the\s+)?\w+\s+to\b", re.IGNORECASE),
     re.compile(r"^(?:wipe|nuke|start\s+fresh|reset\s+(?:the\s+)?(?:db|database))\b", re.IGNORECASE),
+    re.compile(r"^(?:copy|clone|duplicate)\s+.*?\s+(?:into|to)\b", re.IGNORECASE),
 )
 
 # Natural language read patterns
@@ -375,6 +377,8 @@ class IntentRouter:
                 parsed = sqlglot.parse_one(sql_target, read=read)
             # SQLGlot accepts MySQL's DELETE target syntax in a PostgreSQL parse.
             if dialect == "postgres" and isinstance(parsed, exp.Delete) and parsed.this is False:
+                parsed = None
+            if dialect == "access" and isinstance(parsed, exp.Copy):
                 parsed = None
             if isinstance(parsed, exp.Command) and (
                 (parsed.this or "").upper() in ("CALL", "DO")
