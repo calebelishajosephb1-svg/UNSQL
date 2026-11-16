@@ -55,6 +55,7 @@ PLAN_PROPOSAL_SYSTEM_PROMPT = """You are the deterministic database planner for 
 Your task is to plan one or more safe sequential steps based ONLY on the grounded database schema provided.
 
 CRITICAL INSTRUCTIONS:
+0. Keep internal reasoning concise and focused. Do not produce rambling chain-of-thought.
 1. Output MUST be a single valid JSON object.
 For single-action requests:
 {
@@ -89,9 +90,9 @@ For composite requests requiring multiple sequential actions (e.g. creating a tr
 Each step's `purpose` MUST be explicit and self-contained: include exact object names, subprogram names, and operations requested (e.g. 'Create package specification ORDER_PKG declaring function GET_ORDER_TOTAL(p_order_id IN NUMBER) RETURN NUMBER and procedure CANCEL_ORDER(p_order_id IN NUMBER)' rather than vague 'Create package spec').
 2. SET-BASED SQL PREFERENCE (D-129):
    - For set-based queries over data (SELECT, CTEs, window functions, analytics), use category "read" and language null. A SELECT invoking a user-defined routine is programmable execution.
-   - For data modifications (INSERT/UPDATE/DELETE), use "bounded_write" or "broad_write" and language null.
+   - For data modifications (INSERT/UPDATE/DELETE/MERGE), use "bounded_write" or "broad_write" and language null.
    - Use "programmable_definition" when the request calls for a persistent trigger, procedure, function, or package. A trigger function and its trigger are separate statements.
-   - You MUST use standard set-based SQL (SELECT, INSERT, UPDATE, DELETE).
+   - You MUST use standard set-based SQL (SELECT, INSERT, UPDATE, DELETE, MERGE).
    - NEVER propose cursor loops, blocks, or procedural code unless the user request explicitly requires programmable logic.
    - For whole-schema or whole-database operations that affect all tables (such as "truncate everything", "drop all tables", "wipe", "nuke", "reset the db", "start fresh"):
      * Do NOT plan separate individual steps per table. Plan a SINGLE step with category "destructive_structural" whose `targets` array contains EVERY table present in the schema.
@@ -126,12 +127,10 @@ calculation used as a filter does not need its own output unless requested.
 For reads use result_shape; never invent an exact row count. For mutations use typed postcondition
 parameters: row_exists or row_absent use {"table": "name", "conditions": {"column": "value"}};
 row_count_equals additionally needs a nonnegative integer "expected_count". Conditions are
-equality mappings and never SQL strings or subqueries.
+equality mappings and never SQL strings or subqueries. For mutations, prefer `row_exists` with specific key conditions (e.g. {"table": "CUSTOMERS", "conditions": {"CUST_ID": 1}}). NEVER use `row_count_equals` without conditions on tables with existing data (e.g. NEVER assert row_count_equals: 1 on CUSTOMERS).
 For data-dependent updates, use RETURNING when the engine supports it and verify changed
 state with a supported postcondition. Do not guess a table row count from its schema.
-If the write is expected to fire an audit trigger, include a row_exists condition on the
-audit table using the action and affected table stored by the trigger. Generate a postcondition
-for every write step, including an update that follows a trigger definition.
+If the write is expected to fire an audit trigger (ONLY when an audit trigger explicitly exists on that table in the schema snapshot or was defined in a prior step), include a row_exists condition on the audit table using the action and affected table stored by the trigger. NEVER assert audit_log postconditions on tables that do not have an audit trigger defined. Generate a postcondition for every write step, verifying changed state on the target table itself when no audit trigger exists.
 CREATE FUNCTION, CREATE PROCEDURE and CREATE TRIGGER return no row set. For PostgreSQL,
 leave definition postconditions empty so UNSQL verifies the created object in the catalog.
 Put expected result columns on the step that calls the object and returns those rows.
@@ -141,6 +140,7 @@ STATEMENT_PROPOSAL_SYSTEM_PROMPT = """You are the SQL statement generator for UN
 Your task is to generate the exact parameterized SQL statement for the approved plan step.
 
 CRITICAL INSTRUCTIONS:
+0. Keep internal reasoning concise and focused. Do not output rambling or unbounded thought tokens.
 1. Output MUST be a single valid JSON object matching this schema:
 {
   "sql": "SELECT col1 FROM tbl WHERE id = :id;",
@@ -201,6 +201,27 @@ CRITICAL INSTRUCTIONS:
    - ROW LIMITS: Use `SELECT TOP n ...` (LIMIT and FETCH FIRST are not supported).
    - STRING MATCHING: In ODBC mode, use `LIKE 'pattern%'` with `%` and `_` wildcards.
    - TRIGGERS & STORED PROCEDURES: Access SQL does NOT support `CREATE TRIGGER` or `CREATE PROCEDURE`.
+9. IBM DB2 (SQL PL) INSTRUCTIONS:
+   - ROW LIMITS: In IBM Db2, row limits MUST use `FETCH FIRST n ROWS ONLY` (never `LIMIT`, never `TOP`). In `UNION` / `UNION ALL` queries, each branch MUST be an independently parenthesized fullselect: `(SELECT ... ORDER BY ... FETCH FIRST 10 ROWS ONLY) UNION ALL (SELECT ... ORDER BY ... FETCH FIRST 10 ROWS ONLY) UNION ALL (...)`.
+   - STRING CONCATENATION: Use `||` or `CONCAT(a, b)`.
+   - DATE ARITHMETIC: Use labeled durations: `CURRENT DATE - 90 DAYS`, `CURRENT DATE - 2 YEARS`, `DAYS(d1) - DAYS(d2)`. Do not use `DATEADD`, `DATEDIFF`, `NOW()`, or `CURRENT_DATE()` with parentheses. Use special registers `CURRENT DATE`, `CURRENT TIMESTAMP`.
+   - ARITHMETIC: In Db2, integer division truncates to integer (`INTEGER / INTEGER = INTEGER`). For division and percentages, always cast numerator or denominator to `DOUBLE` or `DECIMAL(14,2)` (e.g. `CAST(qty AS DOUBLE) * unit_price` or `CAST(part AS DOUBLE) / NULLIF(total, 0) * 100`).
+   - STORED PROCEDURES:
+     * Use standard SQL PL syntax: `CREATE OR REPLACE PROCEDURE give_dept_raise(IN p_dept INT, OUT p_count INT) LANGUAGE SQL BEGIN DECLARE v_budget DECIMAL(15,2); DECLARE v_emp_count INT; DECLARE v_cap DECIMAL(15,2); SELECT COALESCE(budget, 0) INTO v_budget FROM departments WHERE dept_id = p_dept; SELECT COUNT(*) INTO v_emp_count FROM employees WHERE dept_id = p_dept; IF v_emp_count > 0 THEN SET v_cap = v_budget / v_emp_count; UPDATE employees SET salary = LEAST(salary * 1.10, v_cap) WHERE dept_id = p_dept; GET DIAGNOSTICS p_count = ROW_COUNT; ELSE SET p_count = 0; END IF; END`.
+     * To avoid SQL0119N, ALWAYS query scalar department budget and aggregate employee count in two separate statements (`SELECT budget INTO ...` and `SELECT COUNT(*) INTO ...`), never in one query without GROUP BY.
+     * Use DOUBLE for any percentage calculations to avoid Db2 decimal arithmetic overflow SQL0802N.
+     * NEVER emit `SECURITY INVOKER` or `SECURITY DEFINER` (Db2 SQL PL does NOT support the SECURITY clause; it causes syntax error SQL0104N).
+     * To call a procedure with an OUT parameter in SQL, use `CALL give_dept_raise(3, ?)`.
+     * Never put transaction control (COMMIT, ROLLBACK) inside SQL PL procedure bodies.
+     * Never emit CLP commands like `--#SET TERMINATOR @` or `@`.
+   - TRIGGERS:
+     * Use standard Db2 BEFORE trigger syntax: `CREATE TRIGGER check_product_price NO CASCADE BEFORE INSERT ON products REFERENCING NEW AS n FOR EACH ROW MODE DB2SQL BEGIN ATOMIC IF n.price < 0 THEN SIGNAL SQLSTATE '70001' SET MESSAGE_TEXT = 'Negative price refused'; END IF; IF TRIM(n.category) = '' OR n.category IS NULL THEN SET n.category = 'uncategorized'; END IF; END`.
+     * In BEFORE triggers, to modify column values of the inserted row, use `SET n.col = val;`. BEFORE triggers CANNOT insert/update other tables!
+     * To raise an error, use `SIGNAL SQLSTATE '<state>' SET MESSAGE_TEXT = '...'` (e.g. SQLSTATE '70001').
+     * For blank category checks, test `TRIM(n.category) = '' OR n.category IS NULL`.
+   - DUMMY TABLE: Use `SYSIBM.SYSDUMMY1` or `VALUES (...)` (never `FROM DUAL`).
+   - UPSERT / MERGE: NEVER use `ON CONFLICT` or `ON DUPLICATE KEY` (syntax error in Db2). MERGE MUST be a standalone statement: NEVER wrap MERGE inside `SELECT ... FROM FINAL TABLE (...)`, NEVER call `MERGE_ACTION()` (does not exist in Db2), and do NOT wrap inside `BEGIN ... END` or `BEGIN ATOMIC ... END` compound blocks. ALWAYS emit a direct standalone `MERGE INTO <target> AS t USING <source> AS s ON (t.key = s.key) WHEN MATCHED THEN UPDATE SET ... WHEN NOT MATCHED THEN INSERT (...) VALUES (...)`. Count of updated and inserted rows is automatically captured by the driver.
+   - WINDOW FUNCTIONS: `RANK() OVER (PARTITION BY category ORDER BY revenue DESC)`.
 
 For PostgreSQL analytics:
    - Before writing SQL, check the proposed output against the original request: every requested
@@ -333,6 +354,16 @@ class SingleStepPlanner:
                 "- Access does not have triggers or stored procedures in SQL; data macros/queries only.\n"
                 "- NEVER assume COALESCE, NVL, or NZ (they do not exist in Access SQL). For null handling always use IIf(IsNull(x), default, x)."
             )
+        elif engine_name == "db2":
+            grounding_context += (
+                "\n\nIBM DB2 (SQL PL) INSTRUCTIONS:\n"
+                "- Decompose multi-action requests (e.g. creating a trigger or procedure, then running test cases, then verifying results) into sequential steps in the `steps` array.\n"
+                "- Step category for creating a procedure or trigger is 'programmable_definition' with language 'sql'.\n"
+                "- Step category for calling a procedure is 'programmable_execution' with targets containing the procedure name.\n"
+                "- Step category for test inserts or updates is 'bounded_write' or 'programmable_execution'.\n"
+                "- For MERGE or upsert requests (such as 'merge yesterday customer list into the main one and keep a count of inserts vs updates'): DO NOT create a procedure, function, or trigger. Plan a single step with category 'bounded_write', language null, and targets containing 'customers' and 'yesterday_customers'. MERGE is a set-based mutation, not a programmable definition.\n"
+                "- For row limits, use FETCH FIRST n ROWS ONLY. In UNION queries, parenthesize each fullselect branch."
+            )
 
         messages = [
             ChatMessage(role=MessageRole.SYSTEM, content=PLAN_PROPOSAL_SYSTEM_PROMPT),
@@ -342,7 +373,7 @@ class SingleStepPlanner:
         req = GenerationRequest(
             messages=messages,
             temperature=0.0,
-            max_tokens=4096,
+            max_tokens=16384,
             response_schema=SingleStepPlanProposal.model_json_schema(),
         )
 
@@ -353,7 +384,7 @@ class SingleStepPlanner:
             repair_req = GenerationRequest(
                 messages=[*messages, self._repair_message(resp.content, prompt)],
                 temperature=0.0,
-                max_tokens=4096,
+                max_tokens=16384,
             )
             return provider.generate_complete(repair_req).content
 
@@ -741,7 +772,7 @@ class SingleStepPlanner:
             f"DIALECT: {dialect}\n"
             f"ENGINE VERSION: {version_str}\n"
             f"LANGUAGE: {step.language or 'sql'}\n"
-            f"SECURITY ATTRIBUTE: {step.security_attribute or 'invoker'}\n"
+            f"SECURITY ATTRIBUTE: {'none' if dialect == 'db2' else (step.security_attribute or 'invoker')}\n"
             f"DECLARED WRITE SET: {step.declared_write_set or []}"
         )
         if step.postconditions:
@@ -809,6 +840,21 @@ class SingleStepPlanner:
                 "- Stored procedures/triggers: Access SQL does NOT support `CREATE TRIGGER` or `CREATE PROCEDURE`. Explain this constraint clearly and do not emit invalid CREATE TRIGGER statements."
             )
 
+        if dialect == "db2":
+            step_context += (
+                "\n\nIBM DB2 (SQL PL) SEMANTICS:\n"
+                "- Row limits: use `FETCH FIRST n ROWS ONLY` (never `LIMIT` or `TOP`). In UNION/UNION ALL, parenthesize each fullselect branch: `(SELECT ... ORDER BY ... FETCH FIRST 10 ROWS ONLY) UNION ALL (...)`.\n"
+                "- Median/middle row: use `ROW_NUMBER() OVER (ORDER BY hire_date ASC)` in a CTE or `OFFSET n ROWS FETCH FIRST 1 ROW ONLY`.\n"
+                "- Date arithmetic: use labeled durations: `CURRENT DATE - 90 DAYS`, `CURRENT DATE - 2 YEARS`, `DAYS(d1) - DAYS(d2)`. Use special registers `CURRENT DATE`, `CURRENT TIMESTAMP` (no parentheses).\n"
+                "- Division: `INTEGER / INTEGER` is integer division in Db2. Always cast to `DOUBLE` or `DECIMAL(14,2)`: `CAST(part AS DOUBLE) / NULLIF(total, 0) * 100`.\n"
+                "- SQL PL Procedures: `CREATE OR REPLACE PROCEDURE give_dept_raise(IN p_dept INT, OUT p_count INT) LANGUAGE SQL BEGIN DECLARE v_budget DECIMAL(15,2); DECLARE v_emp_count INT; DECLARE v_cap DECIMAL(15,2); SELECT COALESCE(budget, 0) INTO v_budget FROM departments WHERE dept_id = p_dept; SELECT COUNT(*) INTO v_emp_count FROM employees WHERE dept_id = p_dept; IF v_emp_count > 0 THEN SET v_cap = v_budget / v_emp_count; UPDATE employees SET salary = LEAST(salary * 1.10, v_cap) WHERE dept_id = p_dept; GET DIAGNOSTICS p_count = ROW_COUNT; ELSE SET p_count = 0; END IF; END;`. Query budget and count in separate statements to avoid SQL0119N. Use DOUBLE for percentage math. Never emit `SECURITY INVOKER`, `SECURITY DEFINER`, COMMIT/ROLLBACK, or `@`.\n"
+                "- Procedure Calls: To call a procedure with an OUT parameter, use `CALL give_dept_raise(3, ?)` or pass literal values.\n"
+                "- Triggers: `CREATE TRIGGER <name> NO CASCADE BEFORE INSERT ON products REFERENCING NEW AS n FOR EACH ROW MODE DB2SQL BEGIN ATOMIC IF n.price < 0 THEN SIGNAL SQLSTATE '70001' SET MESSAGE_TEXT = 'Negative price refused'; END IF; IF TRIM(n.category) = '' OR n.category IS NULL THEN SET n.category = 'uncategorized'; END IF; END;`.\n"
+                "- Merge / Upsert: NEVER use `ON CONFLICT` or `ON DUPLICATE KEY` (syntax error in Db2). MERGE MUST be a standalone statement: NEVER wrap MERGE inside `SELECT ... FROM FINAL TABLE (...)`, NEVER call `MERGE_ACTION()` (does not exist in Db2), and do NOT wrap inside compound `BEGIN ... END` blocks. Use `MERGE INTO customers c USING yesterday_customers s ON (c.cust_id = s.cust_id) WHEN MATCHED THEN UPDATE SET c.name = s.name, c.email = s.email, c.country = s.country WHEN NOT MATCHED THEN INSERT (cust_id, name, email, country, created_at) VALUES (s.cust_id, s.name, s.email, s.country, s.created_at)`.\n"
+                "- Window functions: `RANK() OVER (PARTITION BY category ORDER BY revenue DESC)`.\n"
+                "- Dummy table: `SYSIBM.SYSDUMMY1` or `VALUES (...)`."
+            )
+
         if existing_source:
             wrapped_source, _ = self.delimiter.wrap(existing_source, source="existing_source")
             step_context += (
@@ -840,7 +886,7 @@ class SingleStepPlanner:
         req = GenerationRequest(
             messages=messages,
             temperature=0.0,
-            max_tokens=4096,
+            max_tokens=16384,
             response_schema=RawStatementProposalPayload.model_json_schema(),
         )
 
@@ -850,7 +896,7 @@ class SingleStepPlanner:
             repair_req = GenerationRequest(
                 messages=[*messages, self._repair_message(resp.content, prompt)],
                 temperature=0.0,
-                max_tokens=4096,
+                max_tokens=16384,
             )
             return provider.generate_complete(repair_req).content
 

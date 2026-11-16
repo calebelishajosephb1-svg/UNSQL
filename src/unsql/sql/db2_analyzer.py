@@ -15,12 +15,13 @@ Enforces:
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 
 from sqlglot import exp
 
 from unsql.domain.contracts import (
     AnalyzedStatement,
+    ResolvedTarget,
     RiskClass,
     SchemaSnapshot,
 )
@@ -31,7 +32,9 @@ from unsql.sql.analyzer import (
     _validate_functions,
     compute_action_fingerprint,
     compute_parameter_digest,
+    compute_sha256,
 )
+from unsql.sql.outline_analyzer import OutlineAnalyzer
 from unsql.sql.parser import ParsedStatement
 
 ALLOWED_DB2_COMMANDS = frozenset(
@@ -52,6 +55,11 @@ ALLOWED_DB2_COMMANDS = frozenset(
         "rollback_savepoint",
         "release_savepoint",
         "values",
+        "programmable_definition",
+        "programmable_execution",
+        "drop_procedure",
+        "drop_function",
+        "drop_trigger",
     }
 )
 
@@ -76,33 +84,13 @@ DENIED_DB2_COMMAND_PATTERNS = tuple(
 
 ADMIN_CMD_PATTERN = re.compile(r"\bADMIN_CMD\b", re.IGNORECASE)
 
-PROCEDURAL_DB2_PATTERNS = (
-    re.compile(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?PROCEDURE\b", re.IGNORECASE),
-    re.compile(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b", re.IGNORECASE),
-    re.compile(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\b", re.IGNORECASE),
-    re.compile(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?TYPE\b", re.IGNORECASE),
-    re.compile(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?MODULE\b", re.IGNORECASE),
-    re.compile(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VARIABLE\b", re.IGNORECASE),
-    re.compile(r"^\s*CALL\b", re.IGNORECASE),
-    re.compile(r"^\s*(?:BEGIN\s+ATOMIC|BEGIN\b)", re.IGNORECASE),
-    re.compile(r"^\s*DECLARE\b", re.IGNORECASE),
-)
-
 
 def validate_db2_syntax(raw_sql: str) -> list[str]:
     """Validate SQL string against Db2 allowlist and denylist constraints."""
     findings: list[str] = []
     clean = raw_sql.strip()
 
-    # 1. Refuse procedural definitions and calls
-    for pat in PROCEDURAL_DB2_PATTERNS:
-        if pat.search(clean):
-            findings.append(
-                "IBM Db2 procedural objects and SQL PL routines are out of scope (D-165)"
-            )
-            return findings
-
-    # 2. Refuse administrative commands and utilities
+    # Refuse administrative commands and utilities
     if ADMIN_CMD_PATTERN.search(clean):
         findings.append("IBM Db2 administrative utility 'admin_cmd' is prohibited (D-165)")
         return findings
@@ -117,6 +105,18 @@ def validate_db2_syntax(raw_sql: str) -> list[str]:
 
 def classify_db2_ast(ast: exp.Expression, raw_sql: str) -> str:  # noqa: PLR0911, PLR0912
     """Positively recognize allowed Db2 statement kinds or classify as unknown."""
+    clean = raw_sql.strip()
+    if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURE|FUNCTION|TRIGGER)\b", clean, re.IGNORECASE):
+        return "programmable_definition"
+    if re.match(r"^\s*(?:CALL|BEGIN\b)", clean, re.IGNORECASE):
+        return "programmable_execution"
+    if re.match(r"^\s*DROP\s+TRIGGER\b", clean, re.IGNORECASE):
+        return "drop_trigger"
+    if re.match(r"^\s*DROP\s+PROCEDURE\b", clean, re.IGNORECASE):
+        return "drop_procedure"
+    if re.match(r"^\s*DROP\s+FUNCTION\b", clean, re.IGNORECASE):
+        return "drop_function"
+
     if isinstance(ast, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
         if ast.find(exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into, exp.Lock):
             return "unknown"
@@ -208,6 +208,10 @@ def analyze_db2_statement(
 
     risk_class: RiskClass = "unknown"
     scope_evidence = None
+    language: str | None = None
+    source_hash: str | None = None
+    confidence: Literal["full", "outline", "opaque"] = "full"
+
     if stmt_kind in ("select", "values"):
         risk_class = "read"
     elif stmt_kind == "insert":
@@ -225,6 +229,65 @@ def analyze_db2_statement(
         risk_class = "structural"
     elif stmt_kind in ("drop_table", "drop_index", "drop_view"):
         risk_class = "destructive_structural"
+    elif stmt_kind == "programmable_definition":
+        outline = OutlineAnalyzer().analyze(raw_sql, dialect="db2")
+        if outline.denied_construct_hits or outline.transaction_control_hits:
+            hits = outline.denied_construct_hits + outline.transaction_control_hits
+            raise PolicyError(
+                message=f"Denied construct in IBM Db2 SQL PL: {', '.join(hits)}",
+                error_code=ErrorCode.POLICY_DENIED,
+            )
+        if outline.name:
+            targets.append(ResolvedTarget(name=outline.name, kind=outline.kind))
+        if outline.trigger_table:
+            read_res = sorted(set(read_res).union([outline.trigger_table]))
+        if outline.target_tables:
+            write_res = sorted(set(write_res).union(outline.target_tables))
+        risk_class = "programmable_definition"
+        confidence = outline.analysis_confidence
+        language = outline.language
+        source_hash = compute_sha256(raw_sql)
+    elif stmt_kind == "programmable_execution":
+        if re.search(r"\bADMIN_CMD\b", raw_sql, re.IGNORECASE):
+            raise PolicyError(
+                message="IBM Db2 administrative utility 'admin_cmd' is prohibited (D-165)",
+                error_code=ErrorCode.POLICY_DENIED,
+            )
+        m = re.match(r"^\s*CALL\s+(?:(?:\"?(\w+)\"?)\.)?\"?(\w+)\"?", raw_sql, re.IGNORECASE)
+        if m:
+            routine_name = m.group(2)
+            targets.append(ResolvedTarget(name=routine_name, kind="procedure"))
+        else:
+            for match in re.finditer(
+                r"\b(FROM|INTO|UPDATE|JOIN|TABLE|USING)\s+([a-zA-Z0-9_]+)", raw_sql, re.IGNORECASE
+            ):
+                clause = match.group(1).upper()
+                tbl = match.group(2).upper()
+                if tbl not in ("SYSIBM", "SYSCAT", "FINAL", "NEW", "OLD", "SET", "SELECT", "VALUES", "WHERE"):
+                    targets.append(ResolvedTarget(name=tbl, kind="table"))
+                    if clause in ("INTO", "UPDATE"):
+                        write_res.append(tbl)
+                    else:
+                        read_res.append(tbl)
+            write_res = sorted(set(write_res))
+            read_res = sorted(set(read_res))
+        risk_class = "programmable_execution"
+        confidence = "outline"
+    elif stmt_kind in ("drop_procedure", "drop_function", "drop_trigger"):
+        risk_class = "destructive_structural"
+        kind_map = {
+            "drop_procedure": "procedure",
+            "drop_function": "function",
+            "drop_trigger": "trigger",
+        }
+        m = re.match(
+            r"^\s*DROP\s+(?:PROCEDURE|FUNCTION|TRIGGER)\s+(?:IF\s+EXISTS\s+)?(?:(?:\"?(\w+)\"?)\.)?\"?(\w+)\"?",
+            raw_sql,
+            re.IGNORECASE,
+        )
+        obj_name = m.group(2) if m else "unknown"
+        targets.append(ResolvedTarget(name=obj_name, kind=kind_map[stmt_kind]))
+        confidence = "full"
 
     param_digest = compute_parameter_digest(parameters)
     action_fp = compute_action_fingerprint(
@@ -245,8 +308,10 @@ def analyze_db2_statement(
         write_resources=sorted(write_res),
         risk_class=risk_class,
         scope_evidence=scope_evidence,
-        analysis_confidence="full",
+        analysis_confidence=confidence,
         effect_observability="observed",
         preview_rollback_safe=True,
         validation_findings=findings,
+        language=language,
+        source_hash=source_hash,
     )

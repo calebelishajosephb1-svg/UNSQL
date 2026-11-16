@@ -69,6 +69,8 @@ def load_denied_constructs(dialect: str) -> DeniedConstructs:
         key = "mysql"
     elif normalized in ("mssql", "sqlserver", "tsql"):
         key = "tsql"
+    elif normalized in ("db2", "ibm_db2", "db2luw"):
+        key = "db2"
     else:
         key = normalized
 
@@ -702,6 +704,8 @@ class OutlineAnalyzer:
             return self._analyze_oracle(sql)
         if norm_dialect in ("mysql", "mariadb"):
             return self._analyze_mysql(sql)
+        if norm_dialect in ("db2", "ibm_db2", "db2luw"):
+            return self._analyze_db2(sql)
 
         return ProgrammableOutline(
             engine=dialect,
@@ -1096,6 +1100,11 @@ class OutlineAnalyzer:
             if re.search(rf"\b{re.escape(ds)}\b", sql_lower):
                 denied_hits.append(ds)
                 findings.append(f"denied_dynamic_sql:{ds}")
+        for tx in denied.transaction_control_keywords:
+            if re.search(rf"\b{re.escape(tx)}\b", sql_lower):
+                denied_hits.append(tx)
+                tx_hits.append(tx)
+                findings.append(f"denied_transaction_control:{tx}")
 
         for tm in re.finditer(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+`?([a-zA-Z0-9_]+)`?", sql, re.IGNORECASE):
             tbl = tm.group(1).strip("`\"' ")
@@ -1109,6 +1118,96 @@ class OutlineAnalyzer:
 
         return ProgrammableOutline(
             engine="mysql",
+            kind=kind,
+            name=name,
+            language=language,
+            security_definer=False,
+            volatility=None,
+            target_tables=target_tables,
+            called_routines=[],
+            cursor_declarations=[],
+            denied_construct_hits=denied_hits,
+            transaction_control_hits=tx_hits,
+            embedded_statements=embedded_stmts,
+            analysis_confidence=confidence,
+            findings=findings,
+            trigger_timing=trigger_timing,
+            trigger_events=trigger_events,
+            trigger_table=trigger_table,
+            trigger_for_each_row=trigger_for_each_row,
+        )
+
+    def _analyze_db2(self, sql: str) -> ProgrammableOutline:
+        """Analyze IBM Db2 (SQL PL) stored procedure, function, or trigger (D-120, D-165)."""
+        denied = load_denied_constructs("db2")
+        kind = "unknown"
+        name: str | None = None
+        language = "sql"
+        trigger_table: str | None = None
+        trigger_timing: str | None = None
+        trigger_events: list[str] = []
+        trigger_for_each_row = False
+        findings: list[str] = []
+        denied_hits: list[str] = []
+        tx_hits: list[str] = []
+        target_tables: list[str] = []
+        confidence: Literal["full", "outline", "opaque"] = "outline"
+
+        pattern = re.compile(
+            r"CREATE\s+(?:OR\s+REPLACE\s+)?(PROCEDURE|FUNCTION|TRIGGER)\s+(?:[^\s\.\(]+\.)?([^\s\.\(\;]+)",
+            re.IGNORECASE,
+        )
+        m = pattern.search(sql)
+        if m:
+            kind = m.group(1).lower()
+            name = m.group(2).strip("\"' ")
+            if kind == "trigger":
+                trg_m = re.search(
+                    r"\b(?:NO\s+CASCADE\s+)?(BEFORE|AFTER|INSTEAD\s+OF)\s+(INSERT|UPDATE|DELETE)\s+ON\s+(?:[^\s\.]+\.)?([^\s\(]+)",
+                    sql,
+                    re.IGNORECASE,
+                )
+                if trg_m:
+                    trigger_timing = trg_m.group(1).lower()
+                    trigger_events = [trg_m.group(2).lower()]
+                    trigger_table = trg_m.group(3).strip("\"' ")
+                if re.search(r"\bFOR\s+EACH\s+ROW\b", sql, re.IGNORECASE):
+                    trigger_for_each_row = True
+        else:
+            confidence = "opaque"
+            findings.append("unparseable_db2_programmable_header")
+
+        sql_lower = sql.lower()
+        for df in denied.denied_functions:
+            if re.search(rf"\b{re.escape(df)}\s*\(", sql_lower):
+                denied_hits.append(df)
+                findings.append(f"denied_function:{df}")
+        for dc in denied.denied_commands:
+            if re.search(rf"\b{re.escape(dc)}\b", sql_lower):
+                denied_hits.append(dc)
+                findings.append(f"denied_command:{dc}")
+        for ds in denied.dynamic_sql_keywords:
+            if re.search(rf"\b{re.escape(ds)}\b", sql_lower):
+                denied_hits.append(ds)
+                findings.append(f"denied_dynamic_sql:{ds}")
+        for tx in denied.transaction_control_keywords:
+            if re.search(rf"\b{re.escape(tx)}\b", sql_lower):
+                denied_hits.append(tx)
+                tx_hits.append(tx)
+                findings.append(f"denied_transaction_control:{tx}")
+
+        for tm in re.finditer(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO)\s+([a-zA-Z0-9_]+)", sql, re.IGNORECASE):
+            tbl = tm.group(1).strip("\"' ")
+            if tbl.lower() not in ("select", "set", "where", "on", "values") and tbl not in target_tables:
+                target_tables.append(tbl)
+
+        if denied_hits:
+            confidence = "opaque"
+
+        embedded_stmts = [s.strip() + ";" for s in sql.split(";") if s.strip()]
+
+        return ProgrammableOutline(
+            engine="db2",
             kind=kind,
             name=name,
             language=language,

@@ -28,11 +28,13 @@ from urllib.parse import parse_qs, unquote, urlparse
 from unsql.domain.contracts import (
     ConnectionContext,
     ExecutionResult,
+    RoutineMetadata,
     SchemaSnapshot,
     TableColumn,
     TableConstraint,
     TableIndex,
     TableMetadata,
+    TriggerMetadata,
     VerificationResult,
     ViewMetadata,
 )
@@ -342,6 +344,11 @@ class Db2EngineAdapter(EngineAdapter):
                 error_code=ErrorCode.ENGINE_CONNECT_FAILED,
             )
         return self._conn
+
+    @property
+    def raw_connection(self) -> Any:
+        return self.conn
+
 
     def connect(self) -> None:
         """Establish connection to IBM Db2."""
@@ -884,11 +891,80 @@ class Db2EngineAdapter(EngineAdapter):
             )
             views.append(vm)
 
+        # 7. Fetch routines
+        routines: list[RoutineMetadata] = []
+        with contextlib.suppress(Exception):
+            cur.execute(
+                """
+                SELECT ROUTINENAME, ROUTINETYPE, TEXT
+                FROM SYSCAT.ROUTINES
+                WHERE ROUTINESCHEMA = ?
+                ORDER BY ROUTINENAME
+                """,
+                (schema,),
+            )
+            for r in cur.fetchall():
+                rname, rtype, rtext = r
+                rkind: Literal["function", "procedure", "package"] = (
+                    "procedure" if str(rtype).strip().upper() == "P" else "function"
+                )
+                r_src = rtext or rname
+                r_hash = compute_sha256(r_src)
+                r_fp = compute_sha256(f"{schema}.{rname}:{rkind}:{r_hash}")
+                routines.append(
+                    RoutineMetadata(
+                        name=rname.strip(),
+                        kind=rkind,
+                        language="sql",
+                        compile_status="valid",
+                        source_hash=r_hash,
+                        object_fingerprint=r_fp,
+                    )
+                )
+
+        # 8. Fetch triggers
+        triggers: list[TriggerMetadata] = []
+        with contextlib.suppress(Exception):
+            cur.execute(
+                """
+                SELECT TRIGNAME, TABNAME, TRIGTIME, TRIGEVENT, TEXT
+                FROM SYSCAT.TRIGGERS
+                WHERE TRIGSCHEMA = ?
+                ORDER BY TRIGNAME
+                """,
+                (schema,),
+            )
+            for r in cur.fetchall():
+                trigname, tabname, trigtime, trigevent, text = r
+                ttime_str = str(trigtime).strip().upper()
+                timing: Literal["before", "after", "instead_of"] = (
+                    "before" if ttime_str == "B" else ("instead_of" if ttime_str == "I" else "after")
+                )
+                tev_str = str(trigevent).strip().upper()
+                ev: Literal["insert", "update", "delete"] = (
+                    "insert" if tev_str == "I" else ("delete" if tev_str == "D" else "update")
+                )
+                t_src = text or trigname
+                t_hash = compute_sha256(t_src)
+                t_fp = compute_sha256(f"{schema}.{trigname}:{tabname}:{timing}:{ev}:{t_hash}")
+                triggers.append(
+                    TriggerMetadata(
+                        name=trigname.strip(),
+                        table_name=tabname.strip(),
+                        timing=timing,
+                        events=[ev],
+                        source_hash=t_hash,
+                        object_fingerprint=t_fp,
+                    )
+                )
+
         # Deterministic SHA-256 composite fingerprint
         sig_parts = [
             f"{self.context.connection_id}:{schema}:",
             "tables:" + ";".join(f"{t.name}:{t.object_fingerprint}" for t in tables),
             "views:" + ";".join(f"{v.name}:{v.object_fingerprint}" for v in views),
+            "routines:" + ";".join(f"{r.name}:{r.object_fingerprint}" for r in routines),
+            "triggers:" + ";".join(f"{tr.name}:{tr.object_fingerprint}" for tr in triggers),
         ]
         composite_fp = compute_sha256("|".join(sig_parts))
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -899,8 +975,8 @@ class Db2EngineAdapter(EngineAdapter):
             schema_fingerprint=composite_fp,
             tables=tables,
             views=views,
-            triggers=[],
-            routines=[],
+            triggers=triggers,
+            routines=routines,
             sequences=[],
             types=[],
             materialized_views=[],

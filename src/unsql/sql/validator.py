@@ -387,14 +387,31 @@ def _scoped_column_checks(
                 and qualifier not in sources
             ):
                 continue
-            if not qualifier and (
-                name in using
-                or (
-                    name in aliases
-                    and column.find_ancestor(exp.Order, exp.Group, exp.Having, exp.Qualify) is not None
-                )
-            ):
-                continue
+            if not qualifier:
+                merge = column.find_ancestor(exp.Merge)
+                if merge and merge.this:
+                    insert = column.find_ancestor(exp.Insert)
+                    update = column.find_ancestor(exp.Update)
+                    parent_eq = column.parent if isinstance(column.parent, exp.EQ) else None
+                    is_merge_target = bool(
+                        (insert and insert.this and (column in insert.this or column.find_ancestor(exp.Tuple) is insert.this))
+                        or (update and parent_eq and parent_eq.this is column)
+                    )
+                    if is_merge_target:
+                        target_alias = (merge.this.alias_or_name or "").casefold()
+                        target_cols = sources.get(target_alias)
+                        if target_cols is not None and name not in target_cols:
+                            missing.append(f"Column '{name}' does not exist on '{target_alias}'")
+                        continue
+
+                if (
+                    name in using
+                    or (
+                        name in aliases
+                        and column.find_ancestor(exp.Order, exp.Group, exp.Having, exp.Qualify) is not None
+                    )
+                ):
+                    continue
 
             finding, is_ambiguous = _resolve_scoped_column(column, scope, sources_by_scope)
             if finding:

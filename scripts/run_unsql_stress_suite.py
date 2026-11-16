@@ -418,6 +418,14 @@ def get_adapter_for_engine(engine_name: str) -> Any:
         ad = _create_default_adapter(dsn)
         seed_shared_schema(ad)
         return ad
+    if eng in ("access", "msaccess", "ace"):
+        import shutil  # noqa: PLC0415
+        seed_path = ".unsql-local/access/unsql_seed.accdb"
+        work_path = ".unsql-local/access/unsql_working.accdb"
+        if os.path.exists(seed_path):
+            shutil.copy2(seed_path, work_path)
+        dsn = f"access:///{os.path.abspath(work_path)}"
+        return _create_default_adapter(dsn)
     # SQLite is default / fallback for simulation engines (db2, snowflake, access, sqlite)
     ad = _create_default_adapter(":memory:")
     seed_shared_schema(ad)
@@ -430,7 +438,8 @@ def build_app_service_for_engine(engine_name: str) -> AppService:
     managed = load_managed_policy()
     gateway = ExecutionGateway(adapter, approval_broker=broker, managed_policy=managed)
     actor = Actor(kind="operator", id=f"stress_{engine_name}")
-    provider = resolve_provider_for_model("nvidia/nemotron-3-ultra-550b-a55b")
+    model_name = os.environ["UNSQL_TEST_MODEL"]
+    provider = resolve_provider_for_model(model_name)
     orchestrator = SessionOrchestrator(gateway=gateway, actor=actor, default_provider=provider)
     mode_manager = WorkflowModeManager("build", managed_policy=managed)
     return AppService(

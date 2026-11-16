@@ -166,6 +166,7 @@ _MUTATION_PATTERNS = (
     re.compile(r"\bchange\s+(?:the\s+)?\w+\s+to\b", re.IGNORECASE),
     re.compile(r"^(?:wipe|nuke|start\s+fresh|reset\s+(?:the\s+)?(?:db|database))\b", re.IGNORECASE),
     re.compile(r"^(?:copy|clone|duplicate)\s+.*?\s+(?:into|to)\b", re.IGNORECASE),
+    re.compile(r"^(?:merge|upsert)\b", re.IGNORECASE),
 )
 
 # Natural language read patterns
