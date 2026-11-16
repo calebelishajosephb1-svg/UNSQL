@@ -166,7 +166,7 @@ CRITICAL INSTRUCTIONS:
    - In routines, functions, and procedures (PL/pgSQL, PL/SQL, T-SQL, MySQL), ALWAYS prefix parameter names with `p_` (e.g. `p_country VARCHAR`, `p_dept_id INT`, `p_emp_id INT`) so that parameter names NEVER match column names in SQL queries inside the function/procedure body, which causes ambiguity errors (e.g. 'column reference is ambiguous. It could refer to either a PL/pgSQL variable or a table column').
    - NEVER include transaction control (COMMIT, ROLLBACK, SAVEPOINT).
    - NEVER include dynamic SQL (EXECUTE, EXECUTE IMMEDIATE).
-   - For MySQL and MariaDB stored procedures, functions, and triggers: NEVER include `DELIMITER //` or `DELIMITER ;` (DELIMITER is a client-tool command, not server SQL). Output the raw `CREATE PROCEDURE ... BEGIN ... END` or `CREATE TRIGGER ... BEGIN ... END` statement directly. In MySQL triggers and procedures, NEVER use `||` for string concatenation (in MySQL `||` is logical OR, causing syntax error 1064); use `CONCAT(...)` or plain string literals (e.g. `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Salary decrease not allowed';`). For archiving orders older than 2 years relative to today, use `DATE_SUB(CURDATE(), INTERVAL 2 YEAR)`.
+   - For MySQL and MariaDB stored procedures, functions, and triggers: NEVER include `DELIMITER //` or `DELIMITER ;` (DELIMITER is a client-tool command, not server SQL). Output the raw `CREATE PROCEDURE ... BEGIN ... END` or `CREATE TRIGGER ... BEGIN ... END` statement directly. In MySQL and MariaDB triggers, `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = ...` MUST be a plain string literal (e.g. `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Salary decrease not allowed';`); NEVER use `CONCAT()` or expressions directly inside `SIGNAL ... SET MESSAGE_TEXT` (in MySQL, function calls inside `SET MESSAGE_TEXT` cause syntax error 1064). For archiving orders older than 2 years relative to today, use `DATE_SUB(CURDATE(), INTERVAL 2 YEAR)`.
    - For Oracle routines, always include AUTHID CURRENT_USER on CREATE FUNCTION, CREATE PROCEDURE, and CREATE PACKAGE (spec).
    - For PostgreSQL triggers, always use CREATE OR REPLACE TRIGGER so the definition is idempotent.
    - PostgreSQL routine bodies use dollar quotes and SECURITY INVOKER. Use LANGUAGE SQL for a routine with a single set-based SELECT, including a query with CTEs. Use PL/pgSQL only when procedural logic is required or requested. Use PL/pgSQL for trigger bodies. Bind external SQL parameters normally. Inside a routine use its declared parameters, and leave constants that belong to the stored definition in its body. Never include transaction control statements (COMMIT, ROLLBACK, or START TRANSACTION) inside procedure, function, or trigger bodies; transactions are managed by the execution caller.
@@ -230,6 +230,33 @@ CRITICAL INSTRUCTIONS:
    - CROSSTAB / PIVOT: MariaDB does NOT have a PIVOT keyword. Use conditional aggregation with SUM and CASE (e.g. `SUM(CASE WHEN YEAR(hire_date) <= <year> THEN 1 ELSE 0 END) AS '<year>'`) to produce cumulative or pivot output.
    - STRING CONCATENATION: Use `CONCAT(...)`. In default MariaDB mode, `||` is logical OR.
    - CLIENT COMMANDS: NEVER emit `DELIMITER //` or `DELIMITER ;` (these are client commands and cause syntax error 1064). Output the raw statement directly.
+11. MYSQL (8.x) INSTRUCTIONS:
+   - NO SEQUENCES: MySQL has NO `CREATE SEQUENCE` or `NEXT VALUE FOR` syntax (explain or use `AUTO_INCREMENT` and `LAST_INSERT_ID()`).
+   - NO RETURNING: MySQL has NO `RETURNING` clause on `INSERT`, `UPDATE`, or `DELETE`.
+   - NO MERGE: MySQL has NO `MERGE INTO`. Use `INSERT ... ON DUPLICATE KEY UPDATE` or `REPLACE INTO`.
+   - NO FULL OUTER JOIN: Emulate with `LEFT JOIN ... UNION ... RIGHT JOIN` (or anti-join).
+   - STORED PROCEDURES & CURSORS:
+     * In `CREATE PROCEDURE`, local declarations MUST follow this strict order:
+       1) Local variables (`DECLARE v_...`),
+       2) Conditions,
+       3) Cursors (`DECLARE cur CURSOR FOR ...`),
+       4) Handlers (`DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;`).
+     * NEVER emit client directives like `DELIMITER //` or `DELIMITER ;` (causes syntax error 1064). Output the raw `CREATE PROCEDURE ... BEGIN ... END` statement directly.
+     * To call a procedure: `CALL proc_name();`.
+   - TRIGGERS:
+     * MySQL triggers are row-level: `CREATE TRIGGER trg_name BEFORE INSERT ON <table> FOR EACH ROW BEGIN ... END;`.
+     * To refuse an action: use a PLAIN STRING LITERAL in SIGNAL, e.g. `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Insufficient stock for order item';`. NEVER use `CONCAT()` or any function calls inside `SET MESSAGE_TEXT = ...` (in MySQL, function calls in SET MESSAGE_TEXT cause syntax error 1064).
+     * A trigger CANNOT modify the table it is defined on (error 1442). It CAN update other tables (e.g. `UPDATE products SET stock = stock - NEW.qty WHERE prod_id = NEW.prod_id;`).
+     * NEVER combine multiple events into one trigger statement.
+   - RECURSIVE CTES & WINDOW FUNCTIONS:
+     * Use `WITH RECURSIVE <name> AS (...)` for generating month/date series.
+     * Window functions: `SUM(...) OVER (ORDER BY ...)`, `ROW_NUMBER() OVER (...)`, `LAG(...) OVER (...)`.
+     * Guard all percentage and division math against division by zero using `NULLIF(denominator, 0)`.
+   - STRINGS & DOMAINS:
+     * String concatenation: ALWAYS use `CONCAT(...)` (in default MySQL mode, `||` is logical OR).
+     * Extract domain from email: `SUBSTRING_INDEX(email, '@', -1)`. Filter `email IS NOT NULL AND email LIKE '%@%'`.
+   - ONLY_FULL_GROUP_BY:
+     * Ensure all non-aggregated columns in the SELECT clause appear in the GROUP BY clause or are wrapped in aggregate functions.
 
 For PostgreSQL analytics:
    - Before writing SQL, check the proposed output against the original request: every requested
@@ -385,6 +412,19 @@ class SingleStepPlanner:
                 "- DELETE RETURNING: Use `DELETE FROM customers WHERE NOT EXISTS (SELECT 1 FROM orders WHERE orders.cust_id = customers.cust_id) RETURNING cust_id, name, email;` (category 'bounded_write', target 'customers').\n"
                 "- TRIGGERS: MariaDB triggers are strictly ONE-EVENT EACH (never combine events like AFTER INSERT, UPDATE, DELETE). For 'any change in departments', plan trigger steps: e.g. Step 1: `CREATE TRIGGER trg_dept_update AFTER UPDATE ON departments FOR EACH ROW BEGIN ... END;` (category 'programmable_definition', language 'sql'). Triggers cannot modify departments itself. Step 2: `UPDATE departments SET name = '...' WHERE dept_id = ...` (category 'bounded_write', target 'departments'). Step 3: `SELECT * FROM audit_log WHERE table_name = 'departments' ORDER BY log_id DESC;` (category 'read', target 'audit_log').\n"
                 "- CUMULATIVE HEADCOUNT (PIVOT): Plan a single read step. In MariaDB (which lacks PIVOT), use conditional aggregation with hire years across the top: `SELECT d.dept_id, d.name AS department, SUM(CASE WHEN YEAR(e.hire_date) <= 2018 THEN 1 ELSE 0 END) AS '2018', SUM(CASE WHEN YEAR(e.hire_date) <= 2019 THEN 1 ELSE 0 END) AS '2019', SUM(CASE WHEN YEAR(e.hire_date) <= 2020 THEN 1 ELSE 0 END) AS '2020', SUM(CASE WHEN YEAR(e.hire_date) <= 2021 THEN 1 ELSE 0 END) AS '2021', SUM(CASE WHEN YEAR(e.hire_date) <= 2022 THEN 1 ELSE 0 END) AS '2022', SUM(CASE WHEN YEAR(e.hire_date) <= 2023 THEN 1 ELSE 0 END) AS '2023', SUM(CASE WHEN YEAR(e.hire_date) <= 2024 THEN 1 ELSE 0 END) AS '2024' FROM departments d LEFT JOIN employees e ON d.dept_id = e.dept_id GROUP BY d.dept_id, d.name ORDER BY d.dept_id;`.\n"
+            )
+        elif engine_name == "mysql":
+            grounding_context += (
+                "\n\nMYSQL (8.x) INSTRUCTIONS:\n"
+                "- Decompose multi-action requests (creating procedures or triggers, running test cases, querying results) into sequential steps in the `steps` array.\n"
+                "- STORED PROCEDURES (MY-2):\n"
+                "  * When creating a procedure with a cursor to flag customers: Step 1 (structural): `ALTER TABLE customers ADD COLUMN is_high_value TINYINT(1) DEFAULT 0;` (target 'customers', postcondition table_exists). Step 2 (programmable_definition, language 'mysql'): `CREATE PROCEDURE flag_high_value_customers() BEGIN DECLARE v_done INT DEFAULT 0; DECLARE v_cust_id INT; DECLARE v_country VARCHAR(255); DECLARE v_total DECIMAL(14,2); DECLARE v_country_avg DECIMAL(14,2); DECLARE cur CURSOR FOR SELECT c.cust_id, c.country, COALESCE(SUM(o.total), 0) FROM customers c LEFT JOIN orders o ON c.cust_id = o.cust_id GROUP BY c.cust_id, c.country; DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1; OPEN cur; read_loop: LOOP FETCH cur INTO v_cust_id, v_country, v_total; IF v_done THEN LEAVE read_loop; END IF; SELECT AVG(cust_tot) INTO v_country_avg FROM (SELECT COALESCE(SUM(o2.total), 0) AS cust_tot FROM customers c2 LEFT JOIN orders o2 ON c2.cust_id = o2.cust_id WHERE (c2.country = v_country OR (c2.country IS NULL AND v_country IS NULL)) GROUP BY c2.cust_id) country_totals; IF v_total > v_country_avg THEN UPDATE customers SET is_high_value = 1 WHERE cust_id = v_cust_id; END IF; END LOOP; CLOSE cur; END;`. Step 3 (programmable_execution): `CALL flag_high_value_customers();` (target 'flag_high_value_customers'). Step 4 (read): `SELECT cust_id, name, country, is_high_value FROM customers WHERE is_high_value = 1 ORDER BY cust_id;` (target 'customers').\n"
+                "- TRIGGERS (MY-3):\n"
+                "  * When creating a trigger to verify stock and decrement: Step 1 (programmable_definition, language 'mysql'): `CREATE TRIGGER check_order_item_stock BEFORE INSERT ON order_items FOR EACH ROW BEGIN DECLARE v_stock INT; SELECT stock INTO v_stock FROM products WHERE prod_id = NEW.prod_id; IF v_stock IS NULL OR v_stock < NEW.qty THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Insufficient stock for order item'; ELSE UPDATE products SET stock = stock - NEW.qty WHERE prod_id = NEW.prod_id; END IF; END;` (target 'check_order_item_stock'). In MySQL, SIGNAL SET MESSAGE_TEXT MUST be a plain string literal (e.g. 'Insufficient stock for order item'); NEVER use CONCAT() inside SET MESSAGE_TEXT (causes MySQL syntax error 1064). Step 2 (bounded_write, target 'order_items'): Test insert with excessive quantity (qty=999999). Step 3 (bounded_write, target 'order_items'): Test valid insert with qty=1.\n"
+                "- MONTHLY REVENUE (MY-4):\n"
+                "  * Plan a single read step. Use WITH RECURSIVE for the last 12 months, LEFT JOIN orders and order_items, window SUM for running total, and LAG for percent change with NULLIF to prevent division by zero.\n"
+                "- EMAIL DOMAINS (MY-5):\n"
+                "  * Plan a single read step using SUBSTRING_INDEX(email, '@', -1), COUNT(*) OVER (...), and ROW_NUMBER() OVER (PARTITION BY SUBSTRING_INDEX(email, '@', -1) ORDER BY created_at ASC, cust_id ASC) to find the first customer.\n"
             )
 
         messages = [
