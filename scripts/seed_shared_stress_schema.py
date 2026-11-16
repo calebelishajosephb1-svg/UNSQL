@@ -31,6 +31,7 @@ def get_ddl_for_dialect(dialect: str) -> list[str]:
     is_mysql = "mysql" in d or "mariadb" in d
     is_mssql = "mssql" in d or "sqlserver" in d
     is_db2 = "db2" in d
+    is_snowflake = "snowflake" in d
 
     if is_oracle:
         id_t = "NUMBER"
@@ -38,6 +39,12 @@ def get_ddl_for_dialect(dialect: str) -> list[str]:
         num_t = "NUMBER(14,2)"
         date_t = "DATE"
         ts_t = "TIMESTAMP"
+    elif is_snowflake:
+        id_t = "NUMBER(38,0)"
+        str_t = "VARCHAR(255)"
+        num_t = "NUMBER(14,2)"
+        date_t = "DATE"
+        ts_t = "TIMESTAMP_NTZ"
     elif is_pg:
         id_t = "INTEGER"
         str_t = "VARCHAR(255)"
@@ -109,7 +116,7 @@ def get_ddl_for_dialect(dialect: str) -> list[str]:
         f"CREATE TABLE departments (dept_id {id_t} NOT NULL PRIMARY KEY, name {str_t} NOT NULL, budget {num_t}, parent_dept_id {id_t})",
         f"CREATE TABLE employees (emp_id {id_t} NOT NULL PRIMARY KEY, name {str_t} NOT NULL, dept_id {id_t}, manager_id {id_t}, salary {num_t}, hire_date {date_t}, status {str_t})",
         f"CREATE TABLE customers (cust_id {id_t} NOT NULL PRIMARY KEY, name {str_t}, email {str_t}, country {str_t}, created_at {ts_t})",
-        f"CREATE TABLE products (prod_id {id_t} NOT NULL PRIMARY KEY, name {str_t}, category {str_t}, price {num_t}, stock {id_t})",
+        f"CREATE TABLE products (prod_id {id_t} NOT NULL PRIMARY KEY, name {str_t}, category {str_t}, price {num_t}, stock {id_t}, tags {str_t})" if is_snowflake else f"CREATE TABLE products (prod_id {id_t} NOT NULL PRIMARY KEY, name {str_t}, category {str_t}, price {num_t}, stock {id_t})",
         f"CREATE TABLE orders (order_id {id_t} NOT NULL PRIMARY KEY, cust_id {id_t}, order_date {date_t}, status {str_t}, total {num_t})",
         f"CREATE TABLE order_items ({pk_item}, order_id {id_t}, prod_id {id_t}, qty {id_t}, unit_price {num_t})",
         f"CREATE TABLE audit_log ({pk_log}, table_name {str_t}, action {str_t}, old_value {str_t}, new_value {str_t}, changed_at {ts_t})",

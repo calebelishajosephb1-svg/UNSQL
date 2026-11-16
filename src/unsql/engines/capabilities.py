@@ -270,3 +270,25 @@ ACCESS_CAPABILITIES = EngineCapabilities(
     server_side_cursors=False,
     supported_languages=["sql"],
 )
+
+SNOWFLAKE_CAPABILITIES = EngineCapabilities(
+    engine_type="snowflake",
+    transactions=True,
+    savepoints=False,  # Snowflake does not support savepoints
+    ddl_transactions=False,  # Snowflake DDL implicitly commits
+    cancellation=True,  # SYSTEM$CANCEL_QUERY
+    parameter_styles=["qmark", "numeric"],
+    explain_supported=True,
+    explain_formats=["text", "json"],
+    identifier_quote_char='"',
+    default_schema="PUBLIC",
+    preview_rollback_safe=False,
+    write_observation=True,
+    read_only_transactions=False,
+    server_side_cursors=False,
+    supported_languages=["sql", "javascript", "python"],
+    is_managed_service=True,
+    session_state_persistent=True,
+    superuser_permitted=False,
+)
+

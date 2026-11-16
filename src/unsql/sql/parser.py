@@ -38,6 +38,7 @@ SUPPORTED_DIALECTS = frozenset(
         "db2",
         "clickhouse",
         "access",
+        "snowflake",
     }
 )
 

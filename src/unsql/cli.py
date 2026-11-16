@@ -409,6 +409,32 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         adapter.connect()
         return adapter
 
+    # Snowflake detection
+    if target_db.startswith("snowflake://") or scheme == "snowflake":
+        from unsql.engines.snowflake import SnowflakeEngineAdapter  # noqa: PLC0415
+
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine="snowflake",
+            server_version="8.0.0",
+            database_name=target_db,
+            schema_name="PUBLIC",
+            role_name="default",
+            read_only=False,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=False,
+                savepoints=False,
+                cancellation=True,
+                preview_rollback_safe=False,
+                write_observation=True,
+            ),
+            secret_references={},
+        )
+        adapter = SnowflakeEngineAdapter(ctx)
+        adapter.connect()
+        return adapter
+
     if separator and len(scheme) > 1:
         raise ConfigurationError(
             "Unsupported database connection scheme.",

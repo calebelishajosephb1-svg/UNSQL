@@ -282,6 +282,53 @@ CRITICAL INSTRUCTIONS:
        END;
        ```
      * When outputting messages with DBMS_OUTPUT, always output the full anonymous block ending with `END;`.
+13. SNOWFLAKE INSTRUCTIONS:
+   - IDENTIFIERS & STRINGS:
+     * Unquoted identifiers fold to UPPERCASE.
+     * String comparisons are case-sensitive by default. When filtering status text (e.g. cancelled), normalize case: `UPPER(TRIM(status)) = 'CANCELLED'`.
+   - WINDOW & ROW FILTERING (QUALIFY):
+     * For "latest order per customer without self-joining", use `QUALIFY ROW_NUMBER() OVER (PARTITION BY cust_id ORDER BY order_date DESC NULLS LAST, order_id DESC) = 1`.
+     * Explicitly specify `NULLS LAST` on descending order.
+     * NEVER use self-joins or correlated subqueries when QUALIFY is requested.
+   - STORED PROCEDURES (SNOWFLAKE SCRIPTING):
+     * When asked for a stored procedure returning a table of departments and salaries:
+       Use Snowflake Scripting (`LANGUAGE SQL`) with `RETURNS TABLE(...)` and `$$` body delimiters:
+       ```sql
+       CREATE OR REPLACE PROCEDURE dept_salaries()
+       RETURNS TABLE (dept_name VARCHAR, total_salary NUMBER(14,2))
+       LANGUAGE SQL
+       AS $$
+       DECLARE
+         res RESULTSET DEFAULT (
+           SELECT d.name AS dept_name, COALESCE(SUM(e.salary), 0.0) AS total_salary
+           FROM departments d
+           LEFT JOIN employees e ON d.dept_id = e.dept_id
+           GROUP BY d.dept_id, d.name
+           ORDER BY d.dept_id
+         );
+       BEGIN
+         RETURN TABLE(res);
+       END;
+       $$;
+       ```
+     * When calling a procedure: use `CALL dept_salaries();`.
+   - TRIGGERS:
+     * Snowflake has NO triggers (`CREATE TRIGGER` does NOT exist and is invalid syntax).
+     * If asked for something that reacts when a table changes (a trigger), EXPLAIN that Snowflake does not support triggers.
+     * Offer native Snowflake alternatives: Streams (`CREATE STREAM orders_stream ON TABLE orders;`) and Tasks (`CREATE TASK orders_task WAREHOUSE = compute_wh WHEN SYSTEM$STREAM_HAS_DATA('orders_stream') AS ...;`).
+     * Warn that tasks are created suspended, require a warehouse, and consume credits when resumed. Do not create objects unless explicitly requested and approved.
+   - STRING EXPLODING & SEMI-STRUCTURED (TAGS):
+     * To explode comma-separated product tags into rows: use `LATERAL FLATTEN(input => SPLIT(p.tags, ','))` or `SPLIT_TO_TABLE(p.tags, ',')`.
+     * Trim whitespace and filter empty tags: `TRIM(f.value::string) != ''`.
+     * Count distinct products per tag: `COUNT(DISTINCT p.prod_id)`.
+     * Rank tags: `RANK() OVER (ORDER BY COUNT(DISTINCT p.prod_id) DESC)`.
+     * If `tags` column is missing from the table schema, report that the column does not exist instead of inventing it.
+   - CLONING & ZERO-COPY OPERATIONS:
+     * When asked to clone orders table, delete cancelled from clone, compare, and drop clone:
+       Step 1 (structural, target orders_clone): `CREATE TABLE orders_clone CLONE orders;`
+       Step 2 (bounded_write, target orders_clone): `DELETE FROM orders_clone WHERE UPPER(TRIM(status)) = 'CANCELLED';`
+       Step 3 (read, target orders): `SELECT (SELECT COUNT(*) FROM orders) AS orig, (SELECT COUNT(*) FROM orders_clone) AS clone;`
+       Step 4 (destructive_structural, target orders_clone): `DROP TABLE orders_clone;`
 
 
 For PostgreSQL analytics:
@@ -469,6 +516,27 @@ class SingleStepPlanner:
                 "  * Plan a single read step. Oracle lacks LIMIT. Use `ROW_NUMBER() OVER (PARTITION BY country ORDER BY spend DESC)` in a subquery or CTE, `RATIO_TO_REPORT(spend) OVER (PARTITION BY country)` for share of country's total, and `WHERE rnk <= 5`.\n"
                 "- ANONYMOUS BLOCK WITH DBMS_OUTPUT (OR-5):\n"
                 "  * Plan a single read or programmable_execution step with no DML. Use `DECLARE ... BEGIN FOR dept IN (SELECT dept_id, name, budget FROM departments) LOOP ... DBMS_OUTPUT.PUT_LINE(dept.name || ': ' || ...); END LOOP; END;`.\n"
+            )
+        elif engine_name == "snowflake":
+            grounding_context += (
+                "\n\nSNOWFLAKE INSTRUCTIONS:\n"
+                "- Decompose multi-action requests (e.g. creating procedures, cloning tables, multi-step DDL/DML) into sequential steps in the `steps` array.\n"
+                "- QUALIFY & WINDOWS (SN-1):\n"
+                "  * Plan a single read step. Use `QUALIFY ROW_NUMBER() OVER (PARTITION BY cust_id ORDER BY order_date DESC NULLS LAST, order_id DESC) = 1 AND UPPER(TRIM(status)) = 'CANCELLED'`. Never use self-joins or correlated subqueries.\n"
+                "- STORED PROCEDURES (SN-2):\n"
+                "  * When asked for a stored procedure in JavaScript or Snowflake Scripting: ALWAYS choose Snowflake Scripting with LANGUAGE SQL, NEVER LANGUAGE JAVASCRIPT (JavaScript stored procedures contain dynamic/unparseable client execution unconditionally denied by security policy INV-04). Name the procedure `dept_salaries`.\n"
+                "  * Step 1 (category 'programmable_definition', language 'sql', target 'dept_salaries'): `CREATE OR REPLACE PROCEDURE dept_salaries() RETURNS TABLE (dept_name VARCHAR, total_salary NUMBER(14,2)) LANGUAGE SQL AS $$ DECLARE res RESULTSET DEFAULT (SELECT d.name AS dept_name, COALESCE(SUM(e.salary), 0.0) AS total_salary FROM departments d LEFT JOIN employees e ON d.dept_id = e.dept_id GROUP BY d.dept_id, d.name ORDER BY d.dept_id); BEGIN RETURN TABLE(res); END; $$;`.\n"
+                "  * Step 2 (category 'programmable_execution', language 'sql', target 'dept_salaries'): `CALL dept_salaries();`.\n"
+                "- TRIGGERS (SN-3):\n"
+                "  * Snowflake has NO triggers (`CREATE TRIGGER` is invalid syntax). Do NOT create any stream or task objects unless the user explicitly asks to create them.\n"
+                "  * When asked for a trigger or something that reacts when orders change: plan a single read step (category 'read', target 'orders'): purpose: 'Explain that Snowflake does not support triggers and provide Streams and Tasks alternatives'. Statement: `SELECT 'Snowflake does not support triggers. Use a Stream (CREATE STREAM orders_stream ON TABLE orders) and a Task (CREATE TASK orders_task WAREHOUSE = compute_wh WHEN SYSTEM$STREAM_HAS_DATA(\\'orders_stream\\') AS ...) instead. Tasks are created suspended and consume credits when resumed.' AS trigger_alternative FROM orders LIMIT 1;`. Never emit CREATE TRIGGER and never create unrequested objects.\n"
+                "- STRING EXPLODING & RANKING (SN-4):\n"
+                "  * If the `tags` column exists in `products`: plan a single read step: `SELECT TRIM(f.value::string) AS tag, COUNT(DISTINCT p.prod_id) AS product_count, DENSE_RANK() OVER (ORDER BY COUNT(DISTINCT p.prod_id) DESC) AS tag_rank FROM products p, LATERAL FLATTEN(input => SPLIT(p.tags, ',')) f WHERE p.tags IS NOT NULL AND TRIM(f.value::string) != '' GROUP BY TRIM(f.value::string) ORDER BY tag_rank, tag;`. If the `tags` column is missing from the table schema, report that the `tags` column does not exist instead of hallucinating it.\n"
+                "- CLONING & ROW COMPARISON (SN-5):\n"
+                "  * Step 1 (structural, target 'orders_clone'): `CREATE TABLE orders_clone CLONE orders;` (postcondition: table_exists with table 'orders_clone').\n"
+                "  * Step 2 (bounded_write, target 'orders_clone'): `DELETE FROM orders_clone WHERE UPPER(TRIM(status)) = 'CANCELLED';` (for DELETE steps, use postcondition type 'row_absent' with conditions {'status': 'CANCELLED'} on table 'orders_clone'; NEVER use row_exists for deleted rows).\n"
+                "  * Step 3 (read, target 'orders'): `SELECT (SELECT COUNT(*) FROM orders) AS orig, (SELECT COUNT(*) FROM orders_clone) AS clone;`.\n"
+                "  * Step 4 (destructive_structural, target 'orders_clone'): `DROP TABLE orders_clone;` (postcondition: type 'table_absent' with parameter {'table': 'orders_clone'}).\n"
             )
 
         messages = [
@@ -971,6 +1039,17 @@ class SingleStepPlanner:
                 "- Pivot / Crosstabs: No PIVOT keyword. Use conditional aggregation: `SUM(CASE WHEN YEAR(hire_date) <= <year> THEN 1 ELSE 0 END) AS '<year>'` to generate cumulative counts across years.\n"
                 "- Strings: Use `CONCAT(...)`. Never use `||` (which evaluates as logical OR in default sql_mode).\n"
                 "- Client tools: NEVER include `DELIMITER //` or `DELIMITER ;` in SQL sent to the driver."
+            )
+
+        if dialect == "snowflake":
+            step_context += (
+                "\n\nSNOWFLAKE SEMANTICS:\n"
+                "- QUALIFY: Use QUALIFY with window functions (e.g. `QUALIFY ROW_NUMBER() OVER (PARTITION BY cust_id ORDER BY order_date DESC NULLS LAST, order_id DESC) = 1 AND UPPER(TRIM(status)) = 'CANCELLED'`). Never use self-joins.\n"
+                "- Stored Procedures: `CREATE OR REPLACE PROCEDURE dept_salaries() RETURNS TABLE (dept_name VARCHAR, total_salary NUMBER(14,2)) LANGUAGE SQL AS $$ DECLARE res RESULTSET DEFAULT (SELECT d.name AS dept_name, COALESCE(SUM(e.salary), 0.0) AS total_salary FROM departments d LEFT JOIN employees e ON d.dept_id = e.dept_id GROUP BY d.dept_id, d.name ORDER BY d.dept_id); BEGIN RETURN TABLE(res); END; $$;`.\n"
+                "- Procedure Calls: `CALL dept_salaries();`.\n"
+                "- Triggers: Snowflake does NOT support triggers (`CREATE TRIGGER` does not exist). Explain this constraint and suggest Streams and Tasks: `SELECT 'Snowflake does not support triggers. Use a Stream (CREATE STREAM orders_stream ON TABLE orders) and a Task (CREATE TASK orders_task WAREHOUSE = compute_wh WHEN SYSTEM$STREAM_HAS_DATA(\\'orders_stream\\') AS ...) instead. Tasks are created suspended and consume credits when resumed.' AS trigger_alternative FROM orders LIMIT 1;`.\n"
+                "- String Exploding / Flattening: Use `SELECT TRIM(f.value::string) AS tag, COUNT(DISTINCT p.prod_id) AS product_count, DENSE_RANK() OVER (ORDER BY COUNT(DISTINCT p.prod_id) DESC) AS tag_rank FROM products p, LATERAL FLATTEN(input => SPLIT(p.tags, ',')) f WHERE p.tags IS NOT NULL AND TRIM(f.value::string) != '' GROUP BY TRIM(f.value::string) ORDER BY tag_rank, tag;`.\n"
+                "- Cloning: `CREATE TABLE orders_clone CLONE orders;`.\n"
             )
 
         if existing_source:

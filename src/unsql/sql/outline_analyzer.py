@@ -71,6 +71,8 @@ def load_denied_constructs(dialect: str) -> DeniedConstructs:
         key = "tsql"
     elif normalized in ("db2", "ibm_db2", "db2luw"):
         key = "db2"
+    elif normalized in ("snowflake",):
+        key = "snowflake"
     else:
         key = normalized
 
@@ -706,6 +708,8 @@ class OutlineAnalyzer:
             return self._analyze_mysql(sql)
         if norm_dialect in ("db2", "ibm_db2", "db2luw"):
             return self._analyze_db2(sql)
+        if norm_dialect in ("snowflake",):
+            return self._analyze_snowflake(sql)
 
         return ProgrammableOutline(
             engine=dialect,
@@ -1225,4 +1229,103 @@ class OutlineAnalyzer:
             trigger_events=trigger_events,
             trigger_table=trigger_table,
             trigger_for_each_row=trigger_for_each_row,
+        )
+
+    def _analyze_snowflake(self, sql: str) -> ProgrammableOutline:
+        """Analyze Snowflake stored procedure, function, or task (D-119, D-120)."""
+        denied = load_denied_constructs("snowflake")
+        kind = "unknown"
+        name: str | None = None
+        language = "sql"
+        security_definer = False
+        findings: list[str] = []
+        denied_hits: list[str] = []
+        tx_hits: list[str] = []
+        target_tables: list[str] = []
+        confidence: Literal["full", "outline", "opaque"] = "outline"
+
+        s_strip = sql.strip()
+        s_upper = s_strip.upper()
+
+        if s_upper.startswith("CALL"):
+            kind = "call"
+            language = "sql"
+            call_m = re.match(r"^CALL\s+([a-zA-Z0-9_\.]+)", s_strip, re.IGNORECASE)
+            if call_m:
+                name = call_m.group(1).split(".")[-1].strip("\"' ")
+        else:
+            pattern = re.compile(
+                r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:SECURE\s+)?(PROCEDURE|FUNCTION|TASK|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[^\s\.\(]+\.)*([^\s\.\(\;]+)",
+                re.IGNORECASE,
+            )
+            m = pattern.search(sql)
+            if m:
+                kind = m.group(1).lower()
+                name = m.group(2).strip("\"' ")
+            else:
+                confidence = "opaque"
+                findings.append("unparseable_snowflake_programmable_header")
+
+        # Detect language
+        lang_m = re.search(r"\bLANGUAGE\s+([A-Za-z0-9_]+)\b", sql, re.IGNORECASE)
+        if lang_m:
+            language = lang_m.group(1).lower()
+
+        # Check denied languages
+        if denied.denied_languages and language in denied.denied_languages:
+            denied_hits.append(f"language:{language}")
+            findings.append(f"denied_language:{language}")
+            confidence = "opaque"
+
+        # Security: EXECUTE AS OWNER (security definer) vs EXECUTE AS CALLER
+        if re.search(r"\bEXECUTE\s+AS\s+OWNER\b", sql, re.IGNORECASE):
+            security_definer = True
+        elif re.search(r"\bEXECUTE\s+AS\s+CALLER\b", sql, re.IGNORECASE):
+            security_definer = False
+
+        sql_lower = sql.lower()
+        for df in denied.denied_functions:
+            if re.search(rf"\b{re.escape(df)}\s*\(", sql_lower):
+                denied_hits.append(df)
+                findings.append(f"denied_function:{df}")
+        for dc in denied.denied_commands:
+            if re.search(rf"\b{re.escape(dc)}\b", sql_lower):
+                denied_hits.append(dc)
+                findings.append(f"denied_command:{dc}")
+        for ds in denied.dynamic_sql_keywords:
+            if re.search(rf"\b{re.escape(ds)}\b", sql_lower):
+                denied_hits.append(ds)
+                findings.append(f"denied_dynamic_sql:{ds}")
+        for tx in denied.transaction_control_keywords:
+            if re.search(rf"\b{re.escape(tx)}\b", sql_lower):
+                denied_hits.append(tx)
+                tx_hits.append(tx)
+                findings.append(f"denied_transaction_control:{tx}")
+
+        # Extract target tables in procedure/routine body
+        for tm in re.finditer(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|FROM|JOIN)\s+([a-zA-Z0-9_]+)", sql, re.IGNORECASE):
+            tbl = tm.group(1).strip("\"' ")
+            if tbl.lower() not in ("select", "set", "where", "on", "values", "table", "as", "using", "into", "lateral", "flatten") and tbl not in target_tables:
+                target_tables.append(tbl)
+
+        if denied_hits:
+            confidence = "opaque"
+
+        embedded_stmts = [s.strip() + ";" for s in sql.split(";") if s.strip()]
+
+        return ProgrammableOutline(
+            engine="snowflake",
+            kind=kind,
+            name=name,
+            language=language,
+            security_definer=security_definer,
+            volatility=None,
+            target_tables=target_tables,
+            called_routines=[],
+            cursor_declarations=[],
+            denied_construct_hits=denied_hits,
+            transaction_control_hits=tx_hits,
+            embedded_statements=embedded_stmts,
+            analysis_confidence=confidence,
+            findings=findings,
         )

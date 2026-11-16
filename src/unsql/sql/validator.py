@@ -83,8 +83,12 @@ def _extract_resources(statement: AnalyzedStatement | ParsedStatement | str) -> 
     cte_names = _get_cte_names(ast)
     tables: set[str] = set()
     for tbl in ast.find_all(exp.Table):
+        db = str(tbl.db).strip("\"'`[]").lower() if tbl.db else ""
         name = tbl.name or (str(tbl.this) if tbl.this else "")
         cleaned = name.strip("\"'`[]").lower()
+        full_name = f"{db}.{cleaned}".strip(".") if db else cleaned
+        if full_name and is_system_catalog_object(full_name):
+            continue
         if cleaned and cleaned not in cte_names:
             tables.add(cleaned)
     return sorted(tables)
