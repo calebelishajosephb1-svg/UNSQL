@@ -115,3 +115,19 @@ def test_validate_statement_parameters_matching_and_mismatches() -> None:
         validate_statement_parameters(stmt, {"amount": 100.5, "acc_id": 42, "extra": "spam"})
     assert exc_extra.value.error_code == ErrorCode.VALIDATION_PARAMETER_MISMATCH
     assert "Unused parameter" in exc_extra.value.message
+
+
+def test_parse_mariadb_next_value_for() -> None:
+    """MariaDB sequences support NEXT VALUE FOR <seq> in expressions."""
+    sql = "INSERT INTO orders (order_id, cust_id) VALUES (NEXT VALUE FOR invoice_seq, 1)"
+    parsed = parse_statement(sql, dialect="mariadb")
+    assert parsed.dialect == "mysql"
+    assert "invoice_seq" in parsed.raw_sql
+
+
+def test_parse_mariadb_system_versioning() -> None:
+    """MariaDB supports ALTER TABLE ... ADD SYSTEM VERSIONING as a native command."""
+    sql = "ALTER TABLE employees ADD SYSTEM VERSIONING;"
+    parsed = parse_statement(sql, dialect="mariadb")
+    assert parsed.dialect == "mysql"
+    assert "ADD SYSTEM VERSIONING" in parsed.raw_sql

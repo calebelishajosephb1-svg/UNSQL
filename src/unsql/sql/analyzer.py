@@ -326,6 +326,16 @@ def _extract_resources(
             except Exception:
                 pass
 
+    if isinstance(ast, exp.Command):
+        cmd_text = str(ast.this).strip()
+        m_alter = re.match(r"^\s*ALTER\s+TABLE\s+([`\"'\[]?\w+[`\"'\]]?)", cmd_text, re.IGNORECASE)
+        if m_alter:
+            t_name = m_alter.group(1).strip("\"'`[]")
+            if dialect == "oracle":
+                t_name = t_name.upper()
+            written.add(t_name)
+            targets.append(ResolvedTarget(name=t_name, kind="table"))
+
     return sorted(read), sorted(written), targets
 
 
@@ -443,6 +453,7 @@ _SKIP_FUNC_NODES = (
     exp.Slice,
     exp.Bracket,
     exp.Interval,
+    exp.NextValueFor,
 )
 
 _SQLGLOT_KEY_TO_SQLITE = {

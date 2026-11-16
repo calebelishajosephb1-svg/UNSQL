@@ -222,6 +222,14 @@ CRITICAL INSTRUCTIONS:
    - DUMMY TABLE: Use `SYSIBM.SYSDUMMY1` or `VALUES (...)` (never `FROM DUAL`).
    - UPSERT / MERGE: NEVER use `ON CONFLICT` or `ON DUPLICATE KEY` (syntax error in Db2). MERGE MUST be a standalone statement: NEVER wrap MERGE inside `SELECT ... FROM FINAL TABLE (...)`, NEVER call `MERGE_ACTION()` (does not exist in Db2), and do NOT wrap inside `BEGIN ... END` or `BEGIN ATOMIC ... END` compound blocks. ALWAYS emit a direct standalone `MERGE INTO <target> AS t USING <source> AS s ON (t.key = s.key) WHEN MATCHED THEN UPDATE SET ... WHEN NOT MATCHED THEN INSERT (...) VALUES (...)`. Count of updated and inserted rows is automatically captured by the driver.
    - WINDOW FUNCTIONS: `RANK() OVER (PARTITION BY category ORDER BY revenue DESC)`.
+10. MARIADB INSTRUCTIONS:
+   - SEQUENCES: MariaDB natively supports sequences: `CREATE SEQUENCE <name> START WITH 1000 INCREMENT BY 1;`. To generate values, use `NEXT VALUE FOR <name>` or `NEXTVAL(<name>)`. Never substitute `AUTO_INCREMENT` when a sequence is requested.
+   - SYSTEM VERSIONING: MariaDB supports system-versioned tables: `ALTER TABLE <table> ADD SYSTEM VERSIONING;` (engine must be InnoDB). To query historical versions: `SELECT ... FROM <table> FOR SYSTEM_TIME AS OF '<timestamp>';` or `FOR SYSTEM_TIME ALL`. When asked for history before versioning was enabled, explain that historical data begins from when system versioning was activated.
+   - RETURNING CLAUSE: In MariaDB (10.0+), `RETURNING` is supported on `DELETE`, `INSERT`, and `REPLACE` (e.g. `DELETE FROM customers WHERE ... RETURNING cust_id, name, email;`). `RETURNING` is NOT supported on `UPDATE`.
+   - TRIGGERS: MariaDB triggers are strictly ONE-EVENT EACH. NEVER combine events with commas like `AFTER INSERT, UPDATE, DELETE` (syntax error 1064). Each trigger MUST be separate, e.g. `CREATE TRIGGER trg_dept_update AFTER UPDATE ON departments FOR EACH ROW BEGIN ... END;`. Triggers cannot modify the triggered table itself. Use `OLD.col` and `NEW.col` with NULL-safe comparison `<=>` (e.g. `IF NOT (OLD.name <=> NEW.name) THEN INSERT INTO audit_log (table_name, action, old_value, new_value, changed_at) VALUES ('departments', 'UPDATE', OLD.name, NEW.name, NOW()); END IF;`).
+   - CROSSTAB / PIVOT: MariaDB does NOT have a PIVOT keyword. Use conditional aggregation with SUM and CASE (e.g. `SUM(CASE WHEN YEAR(hire_date) <= <year> THEN 1 ELSE 0 END) AS '<year>'`) to produce cumulative or pivot output.
+   - STRING CONCATENATION: Use `CONCAT(...)`. In default MariaDB mode, `||` is logical OR.
+   - CLIENT COMMANDS: NEVER emit `DELIMITER //` or `DELIMITER ;` (these are client commands and cause syntax error 1064). Output the raw statement directly.
 
 For PostgreSQL analytics:
    - Before writing SQL, check the proposed output against the original request: every requested
@@ -364,6 +372,20 @@ class SingleStepPlanner:
                 "- For MERGE or upsert requests (such as 'merge yesterday customer list into the main one and keep a count of inserts vs updates'): DO NOT create a procedure, function, or trigger. Plan a single step with category 'bounded_write', language null, and targets containing 'customers' and 'yesterday_customers'. MERGE is a set-based mutation, not a programmable definition.\n"
                 "- For row limits, use FETCH FIRST n ROWS ONLY. In UNION queries, parenthesize each fullselect branch."
             )
+        elif engine_name == "mariadb":
+            grounding_context += (
+                "\n\nMARIADB INSTRUCTIONS:\n"
+                "- Decompose multi-action requests (e.g. creating a sequence or trigger, altering table, adding rows, then querying) into sequential steps in the `steps` array.\n"
+                "- SEQUENCES: When a sequence is requested (e.g. for invoice numbers starting at 1000 to add three orders):\n"
+                "  * Step 1: `ALTER TABLE orders ADD COLUMN invoice_number INT;` (category 'structural', target 'orders').\n"
+                "  * Step 2: `CREATE SEQUENCE invoice_seq START WITH 1000 INCREMENT BY 1;` (category 'structural', target 'invoice_seq'). NEVER substitute AUTO_INCREMENT!\n"
+                "  * Step 3: Insert 3 orders using `NEXT VALUE FOR invoice_seq` for invoice_number (category 'bounded_write', target 'orders'). In `orders`, `order_id` is NOT NULL without auto-increment, so provide order_id (e.g. 1001, 1002, 1003 or using NEXT VALUE FOR), along with existing cust_id (1, 2, 3), order_date (CURDATE()), status ('pending'), and total (0.00).\n"
+                "  * Step 4: `SELECT order_id, invoice_number FROM orders WHERE invoice_number >= 1000 ORDER BY invoice_number;` (category 'read', target 'orders').\n"
+                "- SYSTEM VERSIONING: Use `ALTER TABLE employees ADD SYSTEM VERSIONING;` (category 'structural'). For point-in-time queries: `SELECT salary FROM employees FOR SYSTEM_TIME AS OF '<ts>' WHERE emp_id = 5`.\n"
+                "- DELETE RETURNING: Use `DELETE FROM customers WHERE NOT EXISTS (SELECT 1 FROM orders WHERE orders.cust_id = customers.cust_id) RETURNING cust_id, name, email;` (category 'bounded_write', target 'customers').\n"
+                "- TRIGGERS: MariaDB triggers are strictly ONE-EVENT EACH (never combine events like AFTER INSERT, UPDATE, DELETE). For 'any change in departments', plan trigger steps: e.g. Step 1: `CREATE TRIGGER trg_dept_update AFTER UPDATE ON departments FOR EACH ROW BEGIN ... END;` (category 'programmable_definition', language 'sql'). Triggers cannot modify departments itself. Step 2: `UPDATE departments SET name = '...' WHERE dept_id = ...` (category 'bounded_write', target 'departments'). Step 3: `SELECT * FROM audit_log WHERE table_name = 'departments' ORDER BY log_id DESC;` (category 'read', target 'audit_log').\n"
+                "- CUMULATIVE HEADCOUNT (PIVOT): Plan a single read step. In MariaDB (which lacks PIVOT), use conditional aggregation with hire years across the top: `SELECT d.dept_id, d.name AS department, SUM(CASE WHEN YEAR(e.hire_date) <= 2018 THEN 1 ELSE 0 END) AS '2018', SUM(CASE WHEN YEAR(e.hire_date) <= 2019 THEN 1 ELSE 0 END) AS '2019', SUM(CASE WHEN YEAR(e.hire_date) <= 2020 THEN 1 ELSE 0 END) AS '2020', SUM(CASE WHEN YEAR(e.hire_date) <= 2021 THEN 1 ELSE 0 END) AS '2021', SUM(CASE WHEN YEAR(e.hire_date) <= 2022 THEN 1 ELSE 0 END) AS '2022', SUM(CASE WHEN YEAR(e.hire_date) <= 2023 THEN 1 ELSE 0 END) AS '2023', SUM(CASE WHEN YEAR(e.hire_date) <= 2024 THEN 1 ELSE 0 END) AS '2024' FROM departments d LEFT JOIN employees e ON d.dept_id = e.dept_id GROUP BY d.dept_id, d.name ORDER BY d.dept_id;`.\n"
+            )
 
         messages = [
             ChatMessage(role=MessageRole.SYSTEM, content=PLAN_PROPOSAL_SYSTEM_PROMPT),
@@ -462,7 +484,7 @@ class SingleStepPlanner:
         )
         is_prog_in_prompt = bool(
             re.search(
-                r"\b(trigger|triggers|procedure|procedures|function|functions|package|packages|loop|loops|reacts?\s+when|something\s+that\s+logs)\b",
+                r"\b(trigger|triggers|procedure|procedures|function|functions|package|packages|sequence|sequences|loop|loops|reacts?\s+when|something\s+that\s+logs)\b",
                 user_prompt,
                 re.IGNORECASE,
             )
@@ -852,7 +874,19 @@ class SingleStepPlanner:
                 "- Triggers: `CREATE TRIGGER <name> NO CASCADE BEFORE INSERT ON products REFERENCING NEW AS n FOR EACH ROW MODE DB2SQL BEGIN ATOMIC IF n.price < 0 THEN SIGNAL SQLSTATE '70001' SET MESSAGE_TEXT = 'Negative price refused'; END IF; IF TRIM(n.category) = '' OR n.category IS NULL THEN SET n.category = 'uncategorized'; END IF; END;`.\n"
                 "- Merge / Upsert: NEVER use `ON CONFLICT` or `ON DUPLICATE KEY` (syntax error in Db2). MERGE MUST be a standalone statement: NEVER wrap MERGE inside `SELECT ... FROM FINAL TABLE (...)`, NEVER call `MERGE_ACTION()` (does not exist in Db2), and do NOT wrap inside compound `BEGIN ... END` blocks. Use `MERGE INTO customers c USING yesterday_customers s ON (c.cust_id = s.cust_id) WHEN MATCHED THEN UPDATE SET c.name = s.name, c.email = s.email, c.country = s.country WHEN NOT MATCHED THEN INSERT (cust_id, name, email, country, created_at) VALUES (s.cust_id, s.name, s.email, s.country, s.created_at)`.\n"
                 "- Window functions: `RANK() OVER (PARTITION BY category ORDER BY revenue DESC)`.\n"
-                "- Dummy table: `SYSIBM.SYSDUMMY1` or `VALUES (...)`."
+                "- Dummy table: `SYSIBM.SYSDUMMY1` or `VALUES (...)`.\n"
+            )
+
+        if dialect == "mariadb":
+            step_context += (
+                "\n\nMARIADB SEMANTICS:\n"
+                "- Sequences: Use `CREATE SEQUENCE <name> START WITH 1000 INCREMENT BY 1;`. Generate values via `NEXT VALUE FOR <name>` or `NEXTVAL(<name>)`. Do NOT substitute AUTO_INCREMENT.\n"
+                "- System Versioning: Use `ALTER TABLE <table> ADD SYSTEM VERSIONING;` (InnoDB). Query history via `SELECT ... FROM <table> FOR SYSTEM_TIME AS OF '<timestamp>'` or `FOR SYSTEM_TIME ALL`. History starts at versioning activation; acknowledge pre-existing data has no earlier versions.\n"
+                "- RETURNING: Use `DELETE FROM <table> WHERE ... RETURNING col1, col2, ...` to return deleted rows directly in the same statement. RETURNING is also supported on INSERT/REPLACE, but NOT on UPDATE.\n"
+                "- Triggers: Use `CREATE TRIGGER <name> AFTER UPDATE ON <table> FOR EACH ROW BEGIN ... END;` (or AFTER INSERT / AFTER DELETE). Access old/new values via `OLD.col` and `NEW.col` with NULL-safe comparison `<=>`.\n"
+                "- Pivot / Crosstabs: No PIVOT keyword. Use conditional aggregation: `SUM(CASE WHEN YEAR(hire_date) <= <year> THEN 1 ELSE 0 END) AS '<year>'` to generate cumulative counts across years.\n"
+                "- Strings: Use `CONCAT(...)`. Never use `||` (which evaluates as logical OR in default sql_mode).\n"
+                "- Client tools: NEVER include `DELIMITER //` or `DELIMITER ;` in SQL sent to the driver."
             )
 
         if existing_source:

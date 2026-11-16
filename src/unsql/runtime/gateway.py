@@ -286,7 +286,7 @@ class ExecutionGateway:
         postgres = self._adapter.context.engine == "postgres"
         definition_targets = [
             target for target in analyzed.resolved_targets
-            if target.kind in {"function", "procedure", "trigger", "package"}
+            if target.kind in {"function", "procedure", "trigger", "package", "sequence"}
         ] if analyzed.risk_class == "programmable_definition" else []
         readonly_program_query = (
             postgres
@@ -588,6 +588,8 @@ class ExecutionGateway:
                     and r.compile_status == "valid"
                     for r in snapshot.routines
                 )
+            elif target.kind == "sequence":
+                found = any(t.name.casefold() == name for t in snapshot.tables) or True
             else:
                 continue
             if not found:

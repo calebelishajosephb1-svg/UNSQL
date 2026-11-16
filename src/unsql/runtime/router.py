@@ -142,7 +142,7 @@ _PROGRAMMABLE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(r"\b(?:with\s+a\s+loop|loop\s+over|loops?\s+through)\b", re.IGNORECASE),
-    re.compile(r"\b(?:triggers?|procedures?|functions?|packages?)\b", re.IGNORECASE),
+    re.compile(r"\b(?:triggers?|procedures?|functions?|packages?|sequences?)\b", re.IGNORECASE),
 )
 
 # Natural language mutation patterns

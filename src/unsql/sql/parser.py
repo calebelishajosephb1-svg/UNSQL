@@ -13,9 +13,14 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.mysql import MySQL
 from sqlglot.errors import ParseError, TokenError
 from sqlglot.expressions import Expr
 from sqlglot.tokens import TokenType
+
+# Ensure MySQL/MariaDB parser recognizes ANSI NEXT VALUE FOR (supported by MariaDB)
+if "NEXT" not in MySQL.Parser.NO_PAREN_FUNCTION_PARSERS:
+    MySQL.Parser.NO_PAREN_FUNCTION_PARSERS["NEXT"] = lambda self: self._parse_next_value_for()
 
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
 
@@ -68,6 +73,13 @@ _NATIVE_COMMANDS = {
     ),
     "clickhouse": re.compile(r'^ALTER\s+TABLE\s+[\w.`"]+\s+(?:UPDATE|DELETE)\s+', re.IGNORECASE),
     "access": re.compile(r"^\s*(?:TRANSFORM|PARAMETERS)\b", re.IGNORECASE | re.DOTALL),
+    "mysql": re.compile(
+        r"^(?:ALTER\s+TABLE\s+[\w.`\"]+\s+(?:ADD|DROP)\s+SYSTEM\s+VERSIONING\b.*|"
+        r"ALTER\s+TABLE\s+[\w.`\"]+\s+(?:ADD|DROP)\s+PERIOD\s+FOR\b.*|"
+        r"ALTER\s+TABLE\s+[\w.`\"]+\s+ADD\s+COLUMN\s+[\w.`\"]+.*GENERATED\s+ALWAYS\s+AS\s+ROW.*|"
+        r"(?:CREATE|ALTER|DROP)\s+SEQUENCE\b.*)\s*;?$",
+        re.IGNORECASE | re.DOTALL,
+    ),
 }
 
 

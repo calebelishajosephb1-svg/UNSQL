@@ -163,6 +163,14 @@ def drop_existing_tables(adapter: EngineAdapter) -> None:
                 cur.execute(f"DROP TRIGGER IF EXISTS `{trname}`")
         except Exception:
             pass
+        if "mariadb" in d:
+            try:
+                cur.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'SEQUENCE'")
+                for row in cur.fetchall():
+                    sname = row[0] if isinstance(row, (tuple, list)) else row.get("TABLE_NAME")
+                    cur.execute(f"DROP SEQUENCE IF EXISTS `{sname}`")
+            except Exception:
+                pass
     elif "postgres" in d:
         try:
             cur.execute("SELECT routine_name, routine_type FROM information_schema.routines WHERE routine_schema = 'public'")

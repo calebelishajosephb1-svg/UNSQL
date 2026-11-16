@@ -220,6 +220,7 @@ def _validate_ddl_columns(
             or col_name in select_aliases
             or col_name in created_cols
             or col_name in STANDARD_PSEUDOCOLUMNS
+            or col_node.find_ancestor(exp.NextValueFor) is not None
         ):
             continue
 
@@ -380,7 +381,7 @@ def _scoped_column_checks(
         for column in find_all_in_scope(expression, exp.Column):
             name = column.name.casefold()
             qualifier = column.table.casefold()
-            if column.is_star or name in STANDARD_PSEUDOCOLUMNS:
+            if column.is_star or name in STANDARD_PSEUDOCOLUMNS or column.find_ancestor(exp.NextValueFor) is not None:
                 continue
             if (
                 qualifier in {"new", "old", "inserted", "deleted", "excluded"}
