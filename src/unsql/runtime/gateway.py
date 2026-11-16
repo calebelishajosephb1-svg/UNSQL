@@ -286,8 +286,8 @@ class ExecutionGateway:
         postgres = self._adapter.context.engine == "postgres"
         definition_targets = [
             target for target in analyzed.resolved_targets
-            if target.kind in {"function", "procedure", "trigger"}
-        ] if postgres and analyzed.risk_class == "programmable_definition" else []
+            if target.kind in {"function", "procedure", "trigger", "package"}
+        ] if analyzed.risk_class == "programmable_definition" else []
         readonly_program_query = (
             postgres
             and analyzed.parsed_kind == "select"
@@ -595,10 +595,10 @@ class ExecutionGateway:
         if not missing:
             return result.model_copy(update={
                 "verification_result": VerificationResult(
-                    passed=True, details="Compiled definition found in the live PostgreSQL schema"
+                    passed=True, details=f"Compiled definition found in the live schema ({self._adapter.context.engine})"
                 )
             })
-        message = f"PostgreSQL definition missing after execution: {', '.join(missing)}"
+        message = f"Compiled definition missing after execution: {', '.join(missing)}"
         return result.model_copy(update={
             "status": "error", "error_code": ErrorCode.RUNTIME_VERIFICATION_FAILED.value,
             "error_message": message,

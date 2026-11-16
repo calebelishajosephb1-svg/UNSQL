@@ -37,7 +37,7 @@ SUPPORTED_DIALECTS = frozenset(
 )
 
 _PROCEDURAL_START_RE = re.compile(
-    r"^\s*(?:CREATE(?:\s+OR\s+REPLACE)?(?:\s+(?:EDITIONABLE|NONEDITIONABLE))?(?:\s+(?:TEMPORARY|TEMP))?\s+(?:TRIGGER|PACKAGE(?:\s+BODY)?|PROCEDURE|FUNCTION|TYPE(?:\s+BODY)?)\b|DECLARE\b|BEGIN\b)",
+    r"^\s*(?:CREATE(?:\s+OR\s+REPLACE)?(?:\s+DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|[a-zA-Z0-9_@%]+))?(?:\s+(?:EDITIONABLE|NONEDITIONABLE))?(?:\s+(?:TEMPORARY|TEMP))?\s+(?:TRIGGER|PACKAGE(?:\s+BODY)?|PROCEDURE|FUNCTION|TYPE(?:\s+BODY)?)\b|DECLARE\b|BEGIN\b)",
     re.IGNORECASE,
 )
 _PROCEDURAL_END_RE = re.compile(

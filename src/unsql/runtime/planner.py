@@ -166,10 +166,10 @@ CRITICAL INSTRUCTIONS:
    - In routines, functions, and procedures (PL/pgSQL, PL/SQL, T-SQL, MySQL), ALWAYS prefix parameter names with `p_` (e.g. `p_country VARCHAR`, `p_dept_id INT`, `p_emp_id INT`) so that parameter names NEVER match column names in SQL queries inside the function/procedure body, which causes ambiguity errors (e.g. 'column reference is ambiguous. It could refer to either a PL/pgSQL variable or a table column').
    - NEVER include transaction control (COMMIT, ROLLBACK, SAVEPOINT).
    - NEVER include dynamic SQL (EXECUTE, EXECUTE IMMEDIATE).
-   - For MySQL and MariaDB stored procedures, functions, and triggers: NEVER include `DELIMITER //` or `DELIMITER ;` (DELIMITER is a client-tool command, not server SQL). Output the raw `CREATE PROCEDURE ... BEGIN ... END` or `CREATE TRIGGER ... BEGIN ... END` statement directly.
+   - For MySQL and MariaDB stored procedures, functions, and triggers: NEVER include `DELIMITER //` or `DELIMITER ;` (DELIMITER is a client-tool command, not server SQL). Output the raw `CREATE PROCEDURE ... BEGIN ... END` or `CREATE TRIGGER ... BEGIN ... END` statement directly. In MySQL triggers and procedures, NEVER use `||` for string concatenation (in MySQL `||` is logical OR, causing syntax error 1064); use `CONCAT(...)` or plain string literals (e.g. `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Salary decrease not allowed';`). For archiving orders older than 2 years relative to today, use `DATE_SUB(CURDATE(), INTERVAL 2 YEAR)`.
    - For Oracle routines, always include AUTHID CURRENT_USER on CREATE FUNCTION, CREATE PROCEDURE, and CREATE PACKAGE (spec).
    - For PostgreSQL triggers, always use CREATE OR REPLACE TRIGGER so the definition is idempotent.
-   - PostgreSQL routine bodies use dollar quotes and SECURITY INVOKER. Use LANGUAGE SQL for a routine with a single set-based SELECT, including a query with CTEs. Use PL/pgSQL only when procedural logic is required or requested. Use PL/pgSQL for trigger bodies. Bind external SQL parameters normally. Inside a routine use its declared parameters, and leave constants that belong to the stored definition in its body.
+   - PostgreSQL routine bodies use dollar quotes and SECURITY INVOKER. Use LANGUAGE SQL for a routine with a single set-based SELECT, including a query with CTEs. Use PL/pgSQL only when procedural logic is required or requested. Use PL/pgSQL for trigger bodies. Bind external SQL parameters normally. Inside a routine use its declared parameters, and leave constants that belong to the stored definition in its body. Never include transaction control statements (COMMIT, ROLLBACK, or START TRANSACTION) inside procedure, function, or trigger bodies; transactions are managed by the execution caller.
    - In PostgreSQL functions with RETURNS TABLE(...), ALWAYS alias all CTEs and tables (e.g. ps, ms) and ALWAYS qualify EVERY column name in the function body with its CTE or table alias (e.g. ps.category, ps.product_name, ps.total_qty, ms.max_qty) to prevent PL/pgSQL error 42702 (column reference is ambiguous with function return column variable). Never use unqualified column names inside a RETURNS TABLE function. In PostgreSQL, SUM(...) and COUNT(...) on integer columns return BIGINT; in RETURNS TABLE(...), define columns that receive sums or counts as BIGINT or NUMERIC (or CAST(SUM(...) AS integer)) so the column types match exactly and avoid error 'structure of query does not match function result type'.
    - Every output expression of PL/pgSQL RETURN QUERY must have the exact declared RETURNS TABLE type. Cast projected expressions explicitly where the types differ, including varchar to text.
    - In PostgreSQL subtracting two DATE values gives integer days. Subtracting two timestamps gives an interval. For relative recency use the current date or timestamp unless the user supplies a different reference date.
@@ -187,6 +187,7 @@ CRITICAL INSTRUCTIONS:
    - For steps testing error conditions or rejection triggers (e.g. "should fail", "bad hire", "test rejection", "negative price"):
      * In Oracle: you may wrap in an anonymous block: BEGIN ... EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('Caught expected rejection: ' || SQLERRM); END;
      * In MySQL, PostgreSQL, MariaDB, SQL Server, and SQLite: output the standard SQL statement (e.g. INSERT INTO ... or UPDATE ...) directly without anonymous blocks or handlers; the runtime executes the statement directly to trigger and observe the expected rejection.
+   - TRIGGERS: When defining a trigger that checks multiple conditions or performs multiple actions (e.g. logging changes AND raising errors / screaming on invalid state), combine ALL logic into the single CREATE TRIGGER statement (or PostgreSQL trigger function + CREATE TRIGGER). NEVER emit standalone procedural statements like IF ... THEN outside a CREATE TRIGGER or routine definition.
 6. ROW LIMITS: If the user request specifies an overall row limit (e.g. "only 5 total rows", "at most N rows"), you MUST apply the limit to the outermost SELECT query using the engine's syntax (FETCH FIRST N ROWS ONLY for Oracle/Db2, LIMIT N for Postgres/MySQL/SQLite, TOP N for MSSQL/Access).
 7. NEVER wrap in markdown backticks or conversational text. Output ONLY the JSON object.
 8. MICROSOFT ACCESS (ACE/JET SQL) INSTRUCTIONS:
@@ -552,8 +553,17 @@ class SingleStepPlanner:
             postconditions = list(step_prop.postconditions)
             sanitized_postconditions: list[Postcondition] = []
             for pc in postconditions:
-                if pc.type == "result_shape" and "expected_columns" in pc.parameters:
-                    pc = Postcondition(type="result_shape", parameters={"min_rows": 1})
+                if pc.type == "result_shape":
+                    if step_prop.category == "read":
+                        if "expected_columns" in pc.parameters:
+                            pc = Postcondition(type="result_shape", parameters={"min_rows": 1})
+                    else:
+                        clean_params = dict(pc.parameters)
+                        clean_params.pop("min_rows", None)
+                        clean_params.pop("expected_columns", None)
+                        if not clean_params:
+                            clean_params = {"action": "execute"}
+                        pc = Postcondition(type="result_shape", parameters=clean_params)
                 sanitized_postconditions.append(pc)
             postconditions = sanitized_postconditions
 
@@ -563,12 +573,30 @@ class SingleStepPlanner:
                 "bounded_write",
                 "broad_write",
                 "destructive",
+                "programmable_execution",
             }:
-                target_names = [t.name for t in valid_targets] or (step_prop.declared_write_set or [])
-                for tname in target_names:
-                    postconditions.append(
-                        Postcondition(type="table_exists", parameters={"table": tname})
-                    )
+                if step_prop.category == "programmable_execution":
+                    table_targets = [
+                        w for w in (step_prop.declared_write_set or [])
+                        if w.lower() in known_tables
+                    ] or [
+                        t.name for t in valid_targets
+                        if t.name.lower() in known_tables
+                    ]
+                    for tname in table_targets:
+                        postconditions.append(
+                            Postcondition(type="table_exists", parameters={"table": tname})
+                        )
+                    if not postconditions:
+                        postconditions.append(
+                            Postcondition(type="result_shape", parameters={"action": "execute"})
+                        )
+                else:
+                    target_names = [t.name for t in valid_targets] or (step_prop.declared_write_set or [])
+                    for tname in target_names:
+                        postconditions.append(
+                            Postcondition(type="table_exists", parameters={"table": tname})
+                        )
 
             step = PlanStep(
                 step_id=sid,
@@ -756,7 +784,8 @@ class SingleStepPlanner:
                     "include the requested identity and a timestamp in the actual stored values. "
                     "CURRENT_USER identifies the actor; the row key identifies the subject. "
                     "Use existing text or JSON fields if needed. "
-                    "These requirements take priority over examples in the plan."
+                    "These requirements take priority over examples in the plan. "
+                    "Do NOT include transaction control statements (COMMIT or ROLLBACK) inside routine bodies; transactions are managed by the execution caller."
                 )
 
         if dialect == "access":

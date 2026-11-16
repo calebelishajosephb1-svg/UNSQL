@@ -232,7 +232,7 @@ def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0
     if upper.startswith(("TRANSFORM ", "TRANSFORM\t", "TRANSFORM\n")):
         return "select"
     if not upper.startswith("SELECT") and re.search(
-        r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper
+        r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper
     ):
         return "programmable_definition"
     if upper.startswith(("CALL ", "CALL\t", "DO ", "DO\t", "EXEC ", "EXEC\t")):
@@ -986,11 +986,11 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
     source_hash: str | None = None
 
     # Wire OutlineAnalyzer for programmable definitions or executions (D-119, D-120, D-125)
-    is_procedural = kind in ("programmable_definition", "programmable_execution") or (
-        kind != "select"
-        and any(
-            kw in raw_sql.upper()
-            for kw in ("CREATE TRIGGER", "CREATE FUNCTION", "CREATE PROCEDURE")
+    is_procedural = kind in ("programmable_definition", "programmable_execution") or bool(
+        re.search(
+            r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",
+            raw_sql,
+            re.IGNORECASE,
         )
     )
     if is_procedural:

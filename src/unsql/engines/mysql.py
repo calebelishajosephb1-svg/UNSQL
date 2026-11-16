@@ -37,11 +37,13 @@ except ImportError:
 from unsql.domain.contracts import (
     ConnectionContext,
     ExecutionResult,
+    RoutineMetadata,
     SchemaSnapshot,
     TableColumn,
     TableConstraint,
     TableIndex,
     TableMetadata,
+    TriggerMetadata,
     VerificationResult,
     ViewMetadata,
 )
@@ -753,11 +755,79 @@ class MySQLEngineAdapter(EngineAdapter):
                             )
                         )
 
+                # 2. Routines (procedures and functions)
+                routines: list[RoutineMetadata] = []
+                with contextlib.suppress(Exception):
+                    cur.execute(
+                        """
+                        SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION
+                        FROM information_schema.ROUTINES
+                        WHERE ROUTINE_SCHEMA = %s
+                        ORDER BY ROUTINE_NAME;
+                        """,
+                        (db_name,),
+                    )
+                    for r_row in cur.fetchall():
+                        r_name = r_row["ROUTINE_NAME"]
+                        r_kind: Literal["function", "procedure", "package"] = (
+                            "procedure" if str(r_row["ROUTINE_TYPE"]).upper() == "PROCEDURE" else "function"
+                        )
+                        r_hash = compute_sha256(r_row.get("ROUTINE_DEFINITION") or r_name)
+                        r_fp = compute_sha256({"name": r_name, "kind": r_kind, "hash": r_hash})
+                        routines.append(
+                            RoutineMetadata(
+                                name=r_name,
+                                kind=r_kind,
+                                language="sql",
+                                compile_status="valid",
+                                source_hash=r_hash,
+                                object_fingerprint=r_fp,
+                            )
+                        )
+
+                # 3. Triggers
+                triggers: list[TriggerMetadata] = []
+                with contextlib.suppress(Exception):
+                    cur.execute(
+                        """
+                        SELECT TRIGGER_NAME, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_TIMING, ACTION_STATEMENT
+                        FROM information_schema.TRIGGERS
+                        WHERE TRIGGER_SCHEMA = %s
+                        ORDER BY TRIGGER_NAME;
+                        """,
+                        (db_name,),
+                    )
+                    for t_row in cur.fetchall():
+                        t_name = t_row["TRIGGER_NAME"]
+                        t_table = t_row["EVENT_OBJECT_TABLE"]
+                        raw_timing = str(t_row.get("ACTION_TIMING") or "AFTER").lower()
+                        t_timing: Literal["before", "after", "instead_of"] = (
+                            "before" if "before" in raw_timing else "after"
+                        )
+                        raw_ev = str(t_row.get("EVENT_MANIPULATION") or "UPDATE").lower()
+                        t_ev: Literal["insert", "update", "delete"] = (
+                            "insert" if "insert" in raw_ev else ("delete" if "delete" in raw_ev else "update")
+                        )
+                        t_hash = compute_sha256(t_row.get("ACTION_STATEMENT") or t_name)
+                        t_fp = compute_sha256({"name": t_name, "table": t_table, "timing": t_timing, "event": t_ev})
+                        triggers.append(
+                            TriggerMetadata(
+                                name=t_name,
+                                table_name=t_table,
+                                timing=t_timing,
+                                events=[t_ev],
+                                source_hash=t_hash,
+                                object_fingerprint=t_fp,
+                            )
+                        )
+
             schema_dict = {
                 "connection_id": self.context.connection_id,
                 "schema_name": db_name,
                 "tables": [{"name": t.name, "fp": t.object_fingerprint} for t in tables],
                 "views": [{"name": v.name, "fp": v.object_fingerprint} for v in views],
+                "routines": [{"name": r.name, "fp": r.object_fingerprint} for r in routines],
+                "triggers": [{"name": tg.name, "fp": tg.object_fingerprint} for tg in triggers],
             }
             schema_fp = compute_sha256(schema_dict)
             now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -768,8 +838,8 @@ class MySQLEngineAdapter(EngineAdapter):
                 schema_fingerprint=schema_fp,
                 tables=tables,
                 views=views,
-                triggers=[],
-                routines=[],
+                triggers=triggers,
+                routines=routines,
                 sequences=[],
                 types=[],
                 materialized_views=[],

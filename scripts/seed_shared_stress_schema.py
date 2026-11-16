@@ -103,7 +103,7 @@ def get_ddl_for_dialect(dialect: str) -> list[str]:
 
 
 def drop_existing_tables(adapter: EngineAdapter) -> None:
-    tables = ["order_items", "orders", "products", "customers", "employees", "departments", "audit_log"]
+    tables = ["order_items", "orders", "orders_archive", "orders_2026", "products", "customers", "employees", "departments", "audit_log"]
     d = adapter.context.engine.lower()
     raw = adapter.raw_connection
     if raw is None:
@@ -118,7 +118,7 @@ def drop_existing_tables(adapter: EngineAdapter) -> None:
             elif "postgres" in d:
                 cur.execute(f"DROP TABLE IF EXISTS {tbl} CASCADE;")
             elif "mysql" in d or "mariadb" in d:
-                cur.execute(f"DROP TABLE IF EXISTS {tbl};")
+                cur.execute(f"DROP TABLE IF EXISTS `{tbl}`;")
             elif "mssql" in d:
                 cur.execute(f"IF OBJECT_ID('{tbl}', 'U') IS NOT NULL DROP TABLE {tbl};")
             else:
@@ -130,6 +130,35 @@ def drop_existing_tables(adapter: EngineAdapter) -> None:
         try:
             cur.execute("BEGIN FOR t IN (SELECT TRIGGER_NAME FROM USER_TRIGGERS) LOOP EXECUTE IMMEDIATE 'DROP TRIGGER ' || t.TRIGGER_NAME; END LOOP; END;")
             cur.execute("BEGIN FOR p IN (SELECT OBJECT_NAME, OBJECT_TYPE FROM USER_OBJECTS WHERE OBJECT_TYPE IN ('PACKAGE', 'PROCEDURE', 'FUNCTION')) LOOP EXECUTE IMMEDIATE 'DROP ' || p.OBJECT_TYPE || ' ' || p.OBJECT_NAME; END LOOP; END;")
+        except Exception:
+            pass
+    elif "mysql" in d or "mariadb" in d:
+        try:
+            cur.execute("SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()")
+            for row in cur.fetchall():
+                rname = row[0] if isinstance(row, (tuple, list)) else row.get("ROUTINE_NAME")
+                rtype = row[1] if isinstance(row, (tuple, list)) else row.get("ROUTINE_TYPE")
+                cur.execute(f"DROP {rtype} IF EXISTS `{rname}`")
+        except Exception:
+            pass
+        try:
+            cur.execute("SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()")
+            for row in cur.fetchall():
+                trname = row[0] if isinstance(row, (tuple, list)) else row.get("TRIGGER_NAME")
+                cur.execute(f"DROP TRIGGER IF EXISTS `{trname}`")
+        except Exception:
+            pass
+    elif "postgres" in d:
+        try:
+            cur.execute("SELECT routine_name, routine_type FROM information_schema.routines WHERE routine_schema = 'public'")
+            for rname, rtype in cur.fetchall():
+                cur.execute(f"DROP {rtype} IF EXISTS {rname} CASCADE")
+        except Exception:
+            pass
+        try:
+            cur.execute("SELECT trigger_name, event_object_table FROM information_schema.triggers WHERE trigger_schema = 'public'")
+            for trname, tblname in cur.fetchall():
+                cur.execute(f"DROP TRIGGER IF EXISTS {trname} ON {tblname} CASCADE")
         except Exception:
             pass
 
@@ -173,6 +202,7 @@ def seed_shared_schema(adapter: EngineAdapter, force: bool = False) -> None:
 
     is_oracle = "oracle" in d
     is_mssql = "mssql" in d or "sqlserver" in d
+    is_pg = "postgres" in d or "pgsql" in d
 
     def format_date(dt_str: str) -> str:
         if is_oracle:
@@ -423,6 +453,10 @@ def seed_shared_schema(adapter: EngineAdapter, force: bool = False) -> None:
             for r in audit_rows
         ],
     )
+
+    if is_pg:
+        cur.execute("SELECT setval(pg_get_serial_sequence('audit_log', 'log_id'), (SELECT COALESCE(MAX(log_id), 1) FROM audit_log))")
+        cur.execute("SELECT setval(pg_get_serial_sequence('order_items', 'item_id'), (SELECT COALESCE(MAX(item_id), 1) FROM order_items))")
 
     if hasattr(raw, "commit"):
         raw.commit()
