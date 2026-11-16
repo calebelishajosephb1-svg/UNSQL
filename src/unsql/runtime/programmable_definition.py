@@ -500,7 +500,7 @@ class ProgrammableDefinitionCoordinator:
 
         if object_kind == "trigger":
             return any(t.name.lower() == name_low for t in snapshot.triggers)
-        if object_kind in ("function", "procedure", "routine"):
+        if object_kind in ("function", "procedure", "routine", "package", "package_body"):
             return any(r.name.lower() == name_low for r in snapshot.routines)
         if object_kind == "view":
             return any(v.name.lower() == name_low for v in snapshot.views)

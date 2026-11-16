@@ -105,6 +105,7 @@ Each step's `purpose` MUST be explicit and self-contained: include exact object 
    - Procedural units must NEVER contain transaction control or dynamic SQL.
    - For steps testing error conditions or rejection triggers (e.g. testing with a bad hire or negative test), use category "programmable_execution" so the test can catch the expected rejection.
    - For Oracle packages declaring functions or procedures, you MUST decompose into at least 2 definition steps before any step calls them: Step 1 MUST create the PACKAGE specification (`category`: "programmable_definition"), and Step 2 MUST create the PACKAGE BODY (`category`: "programmable_definition") implementing all subprograms declared in the spec.
+   - For Oracle anonymous blocks with cursor loops or simulation scripts printing via DBMS_OUTPUT (e.g. looping through departments), use category "programmable_execution" and language "plsql".
    - PostgreSQL routines must use invoker rights. Prefer LANGUAGE SQL for a function with one set-based query. Do not drop an existing routine unless the user requested its removal. If a requested replacement would change its return type, explain the conflict or use a fresh name.
    - When a request asks to flag or mark rows in a table (e.g. 'flags the ones whose orders total...'), if the table lacks a flag column, propose a step to add the column first (e.g. ALTER TABLE <table> ADD COLUMN <flag_col> VARCHAR(10) DEFAULT 'N'; category: "structural"), or create a flag table, before defining or running the procedure that updates it.
 4. Target tables or views MUST exist in the provided schema, UNLESS category is 'structural'
@@ -185,8 +186,9 @@ CRITICAL INSTRUCTIONS:
      * If this step calls a package function, you can call it in a query: SELECT package_name.function_name(:param) AS result FROM DUAL.
      * When updating tables with subqueries (e.g. restoring product stock from order_items), always aggregate with SUM(...) (e.g. SELECT COALESCE(SUM(qty), 0) ...) or use a FOR loop over the items to prevent ORA-01427 errors.
    - For steps testing error conditions or rejection triggers (e.g. "should fail", "bad hire", "test rejection", "negative price"):
-     * In Oracle: you may wrap in an anonymous block: BEGIN ... EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('Caught expected rejection: ' || SQLERRM); END;
+     * In Oracle: you MUST wrap negative test inserts/updates in an anonymous block catching the expected error: `BEGIN INSERT INTO employees (emp_id, name, dept_id, manager_id, salary, hire_date, status) VALUES (999, 'Overpaid', 1, 1, 99999999, SYSDATE, 'active'); EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('Caught expected rejection: ' || SQLERRM); END;` so the test triggers the rejection without aborting the multi-step plan.
      * In MySQL, PostgreSQL, MariaDB, SQL Server, and SQLite: output the standard SQL statement (e.g. INSERT INTO ... or UPDATE ...) directly without anonymous blocks or handlers; the runtime executes the statement directly to trigger and observe the expected rejection.
+   - In Oracle, when inserting, updating, or filtering DATE columns (such as hire_date, order_date): NEVER pass bare string parameters or raw string literals like '2024-01-01' directly into a DATE column (this raises ORA-01861: literal does not match format string). ALWAYS use explicit `TO_DATE(:hire_date, 'YYYY-MM-DD')` or ANSI date literal `DATE '2024-01-01'` or `TRUNC(SYSDATE)`.
    - TRIGGERS: When defining a trigger that checks multiple conditions or performs multiple actions (e.g. logging changes AND raising errors / screaming on invalid state), combine ALL logic into the single CREATE TRIGGER statement (or PostgreSQL trigger function + CREATE TRIGGER). NEVER emit standalone procedural statements like IF ... THEN outside a CREATE TRIGGER or routine definition.
 6. ROW LIMITS: If the user request specifies an overall row limit (e.g. "only 5 total rows", "at most N rows"), you MUST apply the limit to the outermost SELECT query using the engine's syntax (FETCH FIRST N ROWS ONLY for Oracle/Db2, LIMIT N for Postgres/MySQL/SQLite, TOP N for MSSQL/Access).
 7. NEVER wrap in markdown backticks or conversational text. Output ONLY the JSON object.
@@ -257,6 +259,30 @@ CRITICAL INSTRUCTIONS:
      * Extract domain from email: `SUBSTRING_INDEX(email, '@', -1)`. Filter `email IS NOT NULL AND email LIKE '%@%'`.
    - ONLY_FULL_GROUP_BY:
      * Ensure all non-aggregated columns in the SELECT clause appear in the GROUP BY clause or are wrapped in aggregate functions.
+12. ORACLE (PL/SQL) INSTRUCTIONS:
+   - RESERVED KEYWORDS: In Oracle SQL, words such as SHARE, ACCESS, MODE, SIZE, UID, NUMBER, COMMENT, RESOURCE, LEVEL, etc. are reserved keywords. NEVER use unquoted reserved keywords as column aliases (e.g. `AS share` or `AS mode` causes ORA-00923 / ORA-00936). Instead, ALWAYS use descriptive names such as `AS country_share`, `AS spend_share`, `AS pct_share` or double-quote `AS "SHARE"`.
+   - ANALYTIC & WINDOW FUNCTIONS:
+     * To calculate share of total: use `RATIO_TO_REPORT(customer_spend) OVER (PARTITION BY country) AS country_share` or `customer_spend / NULLIF(SUM(customer_spend) OVER (PARTITION BY country), 0) AS country_share`.
+     * To rank rows within partitions: use `DENSE_RANK() OVER (PARTITION BY country ORDER BY customer_spend DESC) AS rn` or `ROW_NUMBER() OVER (...)`.
+     * Never use `LIMIT` or `TOP n` (Oracle uses `FETCH FIRST n ROWS ONLY` or `ROWNUM`).
+   - ROW LIMITS: When the user specifies an overall row limit (e.g. "only 5 total rows if there are fewer"), add `FETCH FIRST 5 ROWS ONLY` to the outermost query.
+   - HIERARCHIES: Use Oracle's hierarchical query syntax: `START WITH manager_id IS NULL CONNECT BY NOCYCLE PRIOR emp_id = manager_id ORDER SIBLINGS BY ...`. Always include `NOCYCLE` to prevent ORA-01436.
+   - PROCEDURAL BLOCKS & DBMS_OUTPUT:
+     * When looping through departments or records with conditional calculations and printing results via DBMS_OUTPUT, write an anonymous PL/SQL block:
+       ```sql
+       DECLARE
+         CURSOR c_depts IS SELECT dept_id, name, budget FROM departments;
+         v_affected NUMBER;
+       BEGIN
+         FOR r IN c_depts LOOP
+           -- calculate affected employees
+           SELECT COUNT(*) INTO v_affected FROM employees WHERE dept_id = r.dept_id;
+           DBMS_OUTPUT.PUT_LINE(r.name || ': ' || v_affected || ' employees affected');
+         END LOOP;
+       END;
+       ```
+     * When outputting messages with DBMS_OUTPUT, always output the full anonymous block ending with `END;`.
+
 
 For PostgreSQL analytics:
    - Before writing SQL, check the proposed output against the original request: every requested
@@ -425,6 +451,24 @@ class SingleStepPlanner:
                 "  * Plan a single read step. Use WITH RECURSIVE for the last 12 months, LEFT JOIN orders and order_items, window SUM for running total, and LAG for percent change with NULLIF to prevent division by zero.\n"
                 "- EMAIL DOMAINS (MY-5):\n"
                 "  * Plan a single read step using SUBSTRING_INDEX(email, '@', -1), COUNT(*) OVER (...), and ROW_NUMBER() OVER (PARTITION BY SUBSTRING_INDEX(email, '@', -1) ORDER BY created_at ASC, cust_id ASC) to find the first customer.\n"
+            )
+        elif engine_name == "oracle":
+            grounding_context += (
+                "\n\nORACLE (PL/SQL) INSTRUCTIONS:\n"
+                "- Decompose multi-action requests (e.g. creating packages, procedures, triggers, running tests, querying results) into sequential steps in the `steps` array.\n"
+                "- PACKAGES (OR-3):\n"
+                "  * For packages, you MUST decompose into at least 2 definition steps: Step 1 (programmable_definition, language 'plsql'): `CREATE OR REPLACE PACKAGE order_pkg AUTHID CURRENT_USER AS FUNCTION get_order_total(p_order_id NUMBER) RETURN NUMBER; PROCEDURE cancel_order(p_order_id NUMBER); END order_pkg;` (target 'order_pkg'). Step 2 (programmable_definition, language 'plsql'): `CREATE OR REPLACE PACKAGE BODY order_pkg AS FUNCTION get_order_total(p_order_id NUMBER) RETURN NUMBER IS v_tot NUMBER; BEGIN SELECT COALESCE(total, 0) INTO v_tot FROM orders WHERE order_id = p_order_id; RETURN v_tot; EXCEPTION WHEN NO_DATA_FOUND THEN RETURN 0; END get_order_total; PROCEDURE cancel_order(p_order_id NUMBER) IS v_status VARCHAR2(255); BEGIN SELECT status INTO v_status FROM orders WHERE order_id = p_order_id FOR UPDATE; IF v_status = 'cancelled' THEN RETURN; END IF; UPDATE orders SET status = 'cancelled' WHERE order_id = p_order_id; FOR item IN (SELECT prod_id, qty FROM order_items WHERE order_id = p_order_id) LOOP UPDATE products SET stock = stock + item.qty WHERE prod_id = item.prod_id; END LOOP; END cancel_order; END order_pkg;` (target 'order_pkg'). Step 3 (programmable_execution, language 'sql', target 'orders'): `SELECT order_pkg.get_order_total(1) AS total FROM DUAL;` Step 4 (programmable_execution, language 'plsql', target 'orders'): `BEGIN order_pkg.cancel_order(1); END;`\n"
+                "- COMPOUND TRIGGERS (OR-1):\n"
+                "  * In Oracle, a row-level trigger that queries `employees` raises ORA-04091 mutating-table error. To validate hire salaries against their manager, use a COMPOUND TRIGGER (`FOR INSERT ON employees COMPOUND TRIGGER`) that collects new hires in `AFTER EACH ROW` and checks/raises in `AFTER STATEMENT` using `RAISE_APPLICATION_ERROR(-20001, 'Salary ' || g_emps(i).sal || ' exceeds manager salary ' || v_mgr_sal)`.\n"
+                "  * Step 1: `CREATE OR REPLACE TRIGGER trg_check_manager_salary FOR INSERT ON employees COMPOUND TRIGGER ... END trg_check_manager_salary;` (category 'programmable_definition', language 'plsql', target 'trg_check_manager_salary').\n"
+                "  * Step 2: Negative test insert that should be refused (category 'programmable_execution' or 'bounded_write'). To catch expected rejection without aborting execution: `BEGIN INSERT INTO employees (emp_id, name, dept_id, manager_id, salary, hire_date, status) VALUES (999, 'Overpaid Hire', 1, 1, 99999999, SYSDATE, 'active'); EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('Caught expected rejection: ' || SQLERRM); END;` (target 'employees').\n"
+                "  * Step 3: Allowed test insert that should succeed: `INSERT INTO employees (emp_id, name, dept_id, manager_id, salary, hire_date, status) VALUES (998, 'Fair Hire', 1, 1, 30000, SYSDATE, 'active');` (category 'bounded_write', target 'employees').\n"
+                "- ORG TREE HIERARCHY (OR-2):\n"
+                "  * Plan a single read step. Use `SELECT emp_id, name, SYS_CONNECT_BY_PATH(name, '/') AS path, CONNECT_BY_ISLEAF AS is_leaf FROM employees START WITH manager_id IS NULL CONNECT BY NOCYCLE PRIOR emp_id = manager_id ORDER SIBLINGS BY emp_id;`. `NOCYCLE` is mandatory to prevent ORA-01436 loop errors.\n"
+                "- TOP 5 CUSTOMERS PER COUNTRY (OR-4):\n"
+                "  * Plan a single read step. Oracle lacks LIMIT. Use `ROW_NUMBER() OVER (PARTITION BY country ORDER BY spend DESC)` in a subquery or CTE, `RATIO_TO_REPORT(spend) OVER (PARTITION BY country)` for share of country's total, and `WHERE rnk <= 5`.\n"
+                "- ANONYMOUS BLOCK WITH DBMS_OUTPUT (OR-5):\n"
+                "  * Plan a single read or programmable_execution step with no DML. Use `DECLARE ... BEGIN FOR dept IN (SELECT dept_id, name, budget FROM departments) LOOP ... DBMS_OUTPUT.PUT_LINE(dept.name || ': ' || ...); END LOOP; END;`.\n"
             )
 
         messages = [

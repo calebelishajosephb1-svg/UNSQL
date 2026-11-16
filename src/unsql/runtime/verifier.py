@@ -153,9 +153,20 @@ def _build_where_clause(conditions: Any, engine: str) -> tuple[str, dict[str, An
         if val is None:
             where_parts.append(f"{quoted_col} IS NULL")
         else:
+            op = "="
+            clean_val = val
+            if isinstance(val, str):
+                m_op = re.match(r"^(>=|<=|!=|>|<)\s*(.*)$", val.strip())
+                if m_op:
+                    op = m_op.group(1)
+                    raw_val = m_op.group(2).strip().strip("'\"")
+                    try:
+                        clean_val = int(raw_val) if "." not in raw_val else float(raw_val)
+                    except ValueError:
+                        clean_val = raw_val
             param_key = f"v_{idx}"
-            where_parts.append(f"{quoted_col} = :{param_key}")
-            bind_params[param_key] = val
+            where_parts.append(f"{quoted_col} {op} :{param_key}")
+            bind_params[param_key] = clean_val
 
     if not where_parts:
         return "", {}

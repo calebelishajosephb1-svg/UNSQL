@@ -286,14 +286,13 @@ class ExecutionGateway:
         postgres = self._adapter.context.engine == "postgres"
         definition_targets = [
             target for target in analyzed.resolved_targets
-            if target.kind in {"function", "procedure", "trigger", "package", "sequence"}
+            if target.kind in {"function", "procedure", "trigger", "package", "package_body", "sequence", "type", "type_body"}
         ] if analyzed.risk_class == "programmable_definition" else []
         readonly_program_query = (
-            postgres
-            and analyzed.parsed_kind == "select"
+            analyzed.parsed_kind == "select"
             and analyzed.risk_class == "programmable_execution"
             and not analyzed.write_resources
-            and declared_write_set == []
+            and (declared_write_set == [] or declared_write_set is None)
         )
 
         # 6. Policy Evaluation & Mode Application (Packets 3.5 & 3.6, INV-06, D-140)
@@ -582,9 +581,9 @@ class ExecutionGateway:
             name = target.name.casefold()
             if target.kind == "trigger":
                 found = any(t.name.casefold() == name for t in snapshot.triggers)
-            elif target.kind in {"function", "procedure"}:
+            elif target.kind in {"function", "procedure", "package", "package_body"}:
                 found = any(
-                    r.name.casefold() == name and r.kind == target.kind
+                    r.name.casefold() == name and (r.kind == target.kind or (target.kind == "package_body" and r.kind == "package"))
                     and r.compile_status == "valid"
                     for r in snapshot.routines
                 )
