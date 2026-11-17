@@ -156,7 +156,7 @@ func (m Model) RenderWorkstation(width, height int) string {
 	var body []string
 	if prompt := m.findLatestUserPrompt(); prompt != "" {
 		body = append(body, "", StylePlan.Render("Request"))
-		for _, line := range strings.Split(ansi.Hardwrap(prompt, inner, false), "\n") {
+		for _, line := range strings.Split(ansi.Wrap(prompt, inner, ""), "\n") {
 			body = append(body, StylePrimaryBold.Render(line))
 		}
 		body = append(body, screenRule(inner))
@@ -165,7 +165,9 @@ func (m Model) RenderWorkstation(width, height int) string {
 		body = append(body, StylePlan.Render("[STATUS: RUNNING turn "+m.ActiveTurnID+"]"))
 	}
 	if m.OutcomeMessage != "" {
-		body = append(body, StyleSecondary.Render(m.OutcomeMessage))
+		for _, line := range strings.Split(ansi.Wrap(m.OutcomeMessage, inner, ""), "\n") {
+			body = append(body, StyleSecondary.Render(line))
+		}
 	}
 	if m.ThoughtTrace != "" {
 		body = append(body, ends(StyleMuted.Render(m.ThoughtTrace), StyleMuted.Render("[t] Steps"), inner))

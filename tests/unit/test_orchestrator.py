@@ -149,6 +149,53 @@ def test_orchestrator_natural_language_read_turn(sqlite_adapter: SqliteEngineAda
     assert result.step_results[0]["rows"][0]["username"] == "alice"
 
 
+@pytest.mark.parametrize("expected_column", ["username", "email"])
+def test_model_read_checks_columns_even_when_empty(
+    sqlite_adapter: SqliteEngineAdapter, expected_column: str
+) -> None:
+    provider = ScriptedProvider()
+    provider.queue_response(
+        json.dumps(
+            {
+                "purpose": "List users with ID 999",
+                "category": "read",
+                "targets": [{"name": "users", "kind": "table"}],
+                "postconditions": [
+                    {
+                        "type": "result_shape",
+                        "parameters": {"expected_columns": [expected_column], "min_rows": 1},
+                    }
+                ],
+            }
+        )
+    )
+    provider.queue_response(
+        json.dumps(
+            {
+                "sql": "SELECT username FROM users WHERE id = :user_id;",
+                "parameters": {"user_id": 999},
+                "expected_kind": "select",
+                "intended_resources": [{"name": "users", "kind": "table"}],
+                "explanation": "Find the requested username.",
+            }
+        )
+    )
+    orchestrator = SessionOrchestrator(
+        gateway=ExecutionGateway(sqlite_adapter),
+        default_provider=provider,
+    )
+
+    result = orchestrator.execute_turn("Which username belongs to user 999?")
+
+    if expected_column == "email":
+        assert result.outcome == "Failed"
+        assert "Expected columns" in result.summary
+    else:
+        assert result.outcome == "Success"
+        assert result.step_results[0]["rows"] == []
+        assert result.step_results[0]["columns"] == ["username"]
+
+
 def test_orchestrator_policy_denial_halts_turn(sqlite_adapter: SqliteEngineAdapter) -> None:
     """Policy denial halts turn in failed state without execution."""
     gateway = ExecutionGateway(sqlite_adapter, mode="ask-on-mutation")

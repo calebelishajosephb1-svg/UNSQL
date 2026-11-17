@@ -125,7 +125,8 @@ For example, "show the libraries that have open requests, the most borrowed book
 and the books that are overdue" has three outputs: eligible libraries, most-borrowed books,
 and overdue books. Compute eligibility in each query that needs it. An intermediate
 calculation used as a filter does not need its own output unless requested.
-For reads use result_shape; never invent an exact row count. For mutations use typed postcondition
+For reads use result_shape with expected_columns. An empty result can still have the correct
+columns. Do not guess the number of matching rows. For mutations use typed postcondition
 parameters: row_exists or row_absent use {"table": "name", "conditions": {"column": "value"}};
 row_count_equals additionally needs a nonnegative integer "expected_count". Conditions are
 equality mappings and never SQL strings or subqueries. For mutations, prefer `row_exists` with specific key conditions (e.g. {"table": "CUSTOMERS", "conditions": {"CUST_ID": 1}}). NEVER use `row_count_equals` without conditions on tables with existing data (e.g. NEVER assert row_count_equals: 1 on CUSTOMERS).
@@ -807,8 +808,12 @@ class SingleStepPlanner:
             for pc in postconditions:
                 if pc.type == "result_shape":
                     if step_prop.category == "read":
-                        if "expected_columns" in pc.parameters:
-                            pc = Postcondition(type="result_shape", parameters={"min_rows": 1})
+                        # A model cannot derive result cardinality from a schema snapshot.
+                        columns = pc.parameters.get("expected_columns")
+                        pc = Postcondition(
+                            type="result_shape",
+                            parameters={"expected_columns": columns} if columns is not None else {},
+                        )
                     else:
                         clean_params = dict(pc.parameters)
                         clean_params.pop("min_rows", None)

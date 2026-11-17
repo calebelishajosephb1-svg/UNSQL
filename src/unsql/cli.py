@@ -12,6 +12,7 @@ import argparse
 import io
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -451,7 +452,7 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
     ctx = ConnectionContext(
         connection_id=ConnectionID.generate().value,
         engine="sqlite",
-        server_version="3.45.0",
+        server_version=sqlite3.sqlite_version,
         database_name=target_db,
         schema_name="main",
         role_name="default",
