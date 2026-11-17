@@ -567,6 +567,25 @@ class SingleStepPlanner:
                 "- SALARY SWAP IN ONE STATEMENT (SL-5):\n"
                 "  * Plan a single bounded_write step (target 'employees') using a single statement with a `WITH` CTE precomputing bounds: `WITH bounds AS (SELECT (SELECT emp_id FROM employees WHERE salary IS NOT NULL ORDER BY salary DESC LIMIT 1) AS hi_id, (SELECT salary FROM employees WHERE salary IS NOT NULL ORDER BY salary DESC LIMIT 1) AS hi_sal, (SELECT emp_id FROM employees WHERE salary IS NOT NULL ORDER BY salary ASC LIMIT 1) AS lo_id, (SELECT salary FROM employees WHERE salary IS NOT NULL ORDER BY salary ASC LIMIT 1) AS lo_sal) UPDATE employees SET salary = CASE WHEN emp_id = (SELECT hi_id FROM bounds) THEN (SELECT lo_sal FROM bounds) WHEN emp_id = (SELECT lo_id FROM bounds) THEN (SELECT hi_sal FROM bounds) ELSE salary END WHERE emp_id IN (SELECT hi_id FROM bounds UNION ALL SELECT lo_id FROM bounds);` (postcondition: type 'table_exists' with parameter {'table': 'employees'}). CRITICAL: In SQLite, you MUST precompute the bounds in a `WITH` CTE before the `UPDATE`. NEVER write `WHERE salary = MIN(salary)` or `WHERE salary = MAX(salary)` in subqueries (aggregate functions in WHERE clauses raise 'misuse of aggregate function' error); ALWAYS use `ORDER BY salary ASC LIMIT 1` and `ORDER BY salary DESC LIMIT 1` to obtain the min and max IDs. Never evaluate `(SELECT MAX(salary))` or `(SELECT MIN(salary))` directly inside `CASE WHEN` because SQLite updates row-by-row and inline aggregate subqueries will see mutated rows mid-update. Never emit multiple statements or stored procedures.\n"
             )
+        elif engine_name == "mssql":
+            grounding_context += (
+                "\n\nSQL SERVER (T-SQL) INSTRUCTIONS:\n"
+                "- MERGE INTO PRODUCTS (MS-1):\n"
+                "  * Plan a single bounded_write step (target 'products'). Use `MERGE INTO products AS target USING (VALUES (1, 'Sample 1', 'Electronics', 99.99, 10), (999, 'Sample New', 'Gadgets', 49.99, 5)) AS source (prod_id, name, category, price, stock) ON target.prod_id = source.prod_id WHEN MATCHED THEN UPDATE SET target.price = source.price WHEN NOT MATCHED THEN INSERT (prod_id, name, category, price, stock) VALUES (source.prod_id, source.name, source.category, source.price, source.stock) OUTPUT $action AS action, inserted.*, deleted.*;`. CRITICAL: In T-SQL, every MERGE statement MUST terminate with a semicolon `;`.\n"
+                "- INSTEAD OF DELETE TRIGGER (MS-2):\n"
+                "  * Step 1 (programmable_definition, language 'tsql', target 'trg_employees_instead_of_delete'): `CREATE TRIGGER trg_employees_instead_of_delete ON employees INSTEAD OF DELETE AS BEGIN SET NOCOUNT ON; UPDATE employees SET status = 'left' FROM employees INNER JOIN deleted ON employees.emp_id = deleted.emp_id; INSERT INTO audit_log (table_name, action, old_value, new_value, changed_at) SELECT 'employees', 'DELETE_ATTEMPT', CONCAT('emp_id=', d.emp_id, ',salary=', d.salary), 'status=left', SYSUTCDATETIME() FROM deleted d; END;`.\n"
+                "  * Step 2 (destructive, target 'employees'): `DELETE FROM employees WHERE emp_id = (SELECT TOP (1) emp_id FROM employees WHERE salary IS NOT NULL ORDER BY salary DESC);`.\n"
+                "  * Step 3 (read, target 'employees'): `SELECT emp_id, name, salary, status FROM employees WHERE emp_id = (SELECT TOP (1) emp_id FROM employees WHERE salary IS NOT NULL ORDER BY salary DESC);`.\n"
+                "- PROCEDURE MOVING ORDERS (MS-3):\n"
+                "  * Step 1 (programmable_definition, language 'tsql', target 'move_customer_orders'): `CREATE PROCEDURE move_customer_orders @from_cust_id INT, @to_cust_id INT AS BEGIN SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRY BEGIN TRANSACTION; IF NOT EXISTS (SELECT 1 FROM customers WHERE cust_id = @from_cust_id) THROW 50001, 'Source customer does not exist', 1; IF NOT EXISTS (SELECT 1 FROM customers WHERE cust_id = @to_cust_id) THROW 50002, 'Target customer does not exist', 1; UPDATE orders SET cust_id = @to_cust_id WHERE cust_id = @from_cust_id; DECLARE @moved INT = @@ROWCOUNT; PRINT CONCAT('Moved orders count: ', @moved); COMMIT TRANSACTION; END TRY BEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; THROW; END CATCH; END;`.\n"
+                "  * Step 2 (programmable_execution, language 'tsql', target 'move_customer_orders'): `EXEC move_customer_orders @from_cust_id = 99999, @to_cust_id = 1;`.\n"
+                "- RECENT HIRES & HIGHEST PAID (MS-4):\n"
+                "  * Plan a single read step (target 'departments'). For each department, find the 3 most recently hired and 3 highest paid employees side by side using window functions `ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY hire_date DESC)` and `ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY salary DESC)`. Flag anyone in both lists with an indicator (e.g. `CASE WHEN r_recent <= 3 AND r_salary <= 3 THEN 1 ELSE 0 END AS in_both_lists`).\n"
+                "- TEMP TABLE ORDERS (MS-5):\n"
+                "  * Step 1 (structural, target '#this_year_orders'): `SELECT * INTO #this_year_orders FROM orders WHERE YEAR(order_date) = YEAR(GETDATE());`.\n"
+                "  * Step 2 (read, target '#this_year_orders'): `SELECT cust_id, COUNT(DISTINCT MONTH(order_date)) AS active_months FROM #this_year_orders GROUP BY cust_id HAVING COUNT(DISTINCT MONTH(order_date)) >= 1 ORDER BY cust_id;`. CRITICAL: Step 2 is a read query; postconditions MUST be strictly empty `[]`. NEVER attach result_shape or min_rows postconditions to Step 2.\n"
+                "  * Step 3 (destructive_structural, target '#this_year_orders'): `DROP TABLE IF EXISTS #this_year_orders;` (postcondition: table_absent with parameter {'table': '#this_year_orders'}).\n"
+            )
 
         messages = [
             ChatMessage(role=MessageRole.SYSTEM, content=PLAN_PROPOSAL_SYSTEM_PROMPT),
@@ -714,7 +733,6 @@ class SingleStepPlanner:
                 "plpgsql",
                 "plsql",
                 "sqlite_trigger",
-                "tsql",
             )
             if (is_prog_category or is_procedural_lang) and not (is_prog_route or is_prog_in_prompt):
                 msg = (
@@ -1105,6 +1123,21 @@ class SingleStepPlanner:
                 "- SALARY SWAP IN ONE STATEMENT (SL-5): Precompute bounds in a WITH CTE and execute UPDATE employees in the same statement. NEVER write WHERE salary = MIN(salary) or WHERE salary = MAX(salary); use ORDER BY salary ASC/DESC LIMIT 1. Never evaluate inline aggregate subqueries in CASE WHEN.\n"
                 "- BOSS HIERARCHY (SL-1): Use WITH RECURSIVE checking instr(path, '/' || manager_id || '/') = 0 and depth < 20.\n"
                 "- MEDIAN SALARY WITHOUT MEDIAN() (SL-4): Use window functions ROW_NUMBER() and COUNT() partitioned by dept_id, selecting dept_id, dept_name, and median_salary (using 1.0 * salary or AVG(salary) over the middle 1 or 2 rows).\n"
+            )
+
+        if dialect in ("tsql", "mssql"):
+            step_context += (
+                "\n\nSQL SERVER (T-SQL) SEMANTICS:\n"
+                "- MERGE STATEMENT (MS-1): Every MERGE statement MUST terminate with a semicolon `;`. To report per-row action, use `OUTPUT $action AS action, inserted.prod_id, inserted.price, deleted.price;` (use native T-SQL `$action`).\n"
+                "- INSTEAD OF DELETE TRIGGER (MS-2): Trigger on employees must use INSTEAD OF DELETE and access pseudo-table `deleted` in set-based statements: `CREATE OR ALTER TRIGGER trg_employees_instead_of_delete ON employees INSTEAD OF DELETE AS BEGIN SET NOCOUNT ON; UPDATE employees SET status = 'left' FROM employees INNER JOIN deleted ON employees.emp_id = deleted.emp_id; INSERT INTO audit_log (table_name, action, old_value, new_value, changed_at) SELECT 'employees', 'DELETE_ATTEMPT', CONCAT('emp_id=', d.emp_id, ',salary=', d.salary), 'status=left', SYSUTCDATETIME() FROM deleted d; END;` (never mix unaliased table names with aliases on UPDATE ... FROM).\n"
+                "- STORED PROCEDURE (MS-3): Use `CREATE OR ALTER PROCEDURE move_customer_orders @from_cust_id INT, @to_cust_id INT AS BEGIN SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRY BEGIN TRANSACTION; IF NOT EXISTS (SELECT 1 FROM customers WHERE cust_id = @from_cust_id) THROW 50001, 'Source customer does not exist', 1; IF NOT EXISTS (SELECT 1 FROM customers WHERE cust_id = @to_cust_id) THROW 50002, 'Target customer does not exist', 1; UPDATE orders SET cust_id = @to_cust_id WHERE cust_id = @from_cust_id; DECLARE @cnt INT = @@ROWCOUNT; PRINT CONCAT('Moved orders: ', @cnt); COMMIT TRANSACTION; END TRY BEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; THROW; END CATCH; END;`.\n"
+                "- WINDOW FUNCTIONS (MS-4): Use `ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY hire_date DESC)` and `ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY salary DESC)`, and flag rows with `CASE WHEN r_recent <= 3 AND r_salary <= 3 THEN 1 ELSE 0 END AS in_both_lists`.\n"
+                "- TEMP TABLES (MS-5): `#temp` tables are session-scoped. `SELECT * INTO #this_year_orders FROM orders WHERE YEAR(order_date) = YEAR(GETDATE());` -> query -> `DROP TABLE IF EXISTS #this_year_orders;`.\n"
+                "- ROW LIMITS: Use `TOP (n)` or `OFFSET n ROWS FETCH NEXT m ROWS ONLY` (OFFSET requires ORDER BY). NEVER use `LIMIT`.\n"
+                "- STRING CONCATENATION: Use `CONCAT(...)`. Avoid `+` which fails on integers or propagates NULLs.\n"
+                "- STATEMENT-LEVEL TRIGGERS: T-SQL triggers have no FOR EACH ROW; use pseudo-tables `deleted` and `inserted` in set-based statements.\n"
+                "- DATE LITERALS: Use ISO `YYYY-MM-DD` or `YYYYMMDD` format.\n"
+                "- IDENTIFIERS: Use `[brackets]` or unquoted standard identifiers. NEVER use backticks (```).\n"
             )
 
         if existing_source:

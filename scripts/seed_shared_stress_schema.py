@@ -219,6 +219,22 @@ def drop_existing_tables(adapter: EngineAdapter) -> None:
                     pass
         except Exception:
             pass
+    elif "mssql" in d:
+        try:
+            cur.execute("""
+                DECLARE @sql NVARCHAR(MAX) = N'';
+                SELECT @sql += N'DROP PROCEDURE [' + SCHEMA_NAME(schema_id) + N'].[' + name + N']; '
+                FROM sys.procedures;
+                IF LEN(@sql) > 0 EXEC sp_executesql @sql;
+            """)
+            cur.execute("""
+                DECLARE @sql NVARCHAR(MAX) = N'';
+                SELECT @sql += N'DROP TRIGGER [' + SCHEMA_NAME(schema_id) + N'].[' + name + N']; '
+                FROM sys.triggers WHERE parent_class = 0;
+                IF LEN(@sql) > 0 EXEC sp_executesql @sql;
+            """)
+        except Exception:
+            pass
 
     if hasattr(raw, "commit"):
         try:

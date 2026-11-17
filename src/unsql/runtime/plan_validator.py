@@ -17,7 +17,7 @@ from unsql.runtime.dag import PlanDAG, PlanValidationError
 from unsql.runtime.grounding import GroundingSnapshot
 from unsql.sql import is_system_catalog_object
 
-_IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?$")
+_IDENTIFIER_PATTERN = re.compile(r"^#{0,2}[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?$")
 MAX_IDENTIFIER_LENGTH: int = 128
 
 
@@ -76,7 +76,7 @@ class PlanValidator:
                 target_base = clean_target.split(".")[-1]
                 target_pkg = clean_target.split(".")[0]
                 if (
-                    step.category in {"structural", "programmable_definition"}
+                    step.category in {"structural", "destructive_structural", "programmable_definition"}
                     or any(kw in step.purpose.lower() for kw in ("create ", "copy ", "into "))
                 ):
                     available_objects.add(target.name)
@@ -90,6 +90,7 @@ class PlanValidator:
                     and not is_system_catalog_object(clean_target)
                     and not is_system_catalog_object(target_base)
                     and not is_system_catalog_object(target_pkg)
+                    and not clean_target.startswith("#")
                 ):
                     msg = (
                         f"Plan target '{target.name}' of step '{step.step_id}' "

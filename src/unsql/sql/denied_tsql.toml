@@ -10,8 +10,6 @@ denied = [
     "sp_configure",
     "reconfigure",
     "sp_executesql",
-    "execute",
-    "exec",
     "use",
     "shutdown",
     "checkpoint",

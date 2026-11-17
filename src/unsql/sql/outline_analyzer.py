@@ -710,6 +710,8 @@ class OutlineAnalyzer:
             return self._analyze_db2(sql)
         if norm_dialect in ("snowflake",):
             return self._analyze_snowflake(sql)
+        if norm_dialect in ("mssql", "sqlserver", "tsql"):
+            return self._analyze_tsql(sql)
 
         return ProgrammableOutline(
             engine=dialect,
@@ -1328,4 +1330,117 @@ class OutlineAnalyzer:
             embedded_statements=embedded_stmts,
             analysis_confidence=confidence,
             findings=findings,
+        )
+
+    def _analyze_tsql(self, sql: str) -> ProgrammableOutline:
+        """Analyze Microsoft SQL Server (T-SQL) trigger, procedure, or function (D-119, D-120)."""
+        denied = load_denied_constructs("tsql")
+        kind = "unknown"
+        name: str | None = None
+        language = "tsql"
+        trigger_table: str | None = None
+        trigger_timing: str | None = "after"
+        trigger_events: list[str] = []
+        trigger_for_each_row = False
+        findings: list[str] = []
+        denied_hits: list[str] = []
+        tx_hits: list[str] = []
+        target_tables: list[str] = []
+        confidence: Literal["full", "outline", "opaque"] = "outline"
+
+        s_strip = sql.strip()
+        s_upper = s_strip.upper()
+
+        if s_upper.startswith(("EXEC ", "EXEC\t", "EXEC\n", "EXECUTE ", "EXECUTE\t", "EXECUTE\n")):
+            kind = "call"
+            language = "tsql"
+            call_m = re.match(r"^EXEC(?:UTE)?\s+([a-zA-Z0-9_\[\]\.]+)", s_strip, re.IGNORECASE)
+            if call_m:
+                name = call_m.group(1).split(".")[-1].strip("[]\"' ")
+        else:
+            # Match CREATE OR ALTER or CREATE TRIGGER / PROCEDURE / FUNCTION
+            pattern = re.compile(
+                r"CREATE(?:\s+OR\s+(?:ALTER|REPLACE))?\s+(TRIGGER|PROCEDURE|PROC|FUNCTION)\s+(?:[^\s\.\(]+\.)?([^\s\.\(\;]+)",
+                re.IGNORECASE,
+            )
+            m = pattern.search(sql)
+            if m:
+                raw_kind = m.group(1).lower()
+                kind = "procedure" if raw_kind == "proc" else raw_kind
+                name = m.group(2).strip("[]\"' ")
+                if kind == "trigger":
+                    trg_m = re.search(
+                        r"\bON\s+(?:[^\s\.]+\.)?([^\s\(\[\]]+|[\[][^\]]+[\]])\s+(?:WITH\s+[^\s]+\s+)?(AFTER|FOR|INSTEAD\s+OF)\s+([A-Za-z,\s]+?)\s+AS\b",
+                        sql,
+                        re.IGNORECASE,
+                    )
+                    if trg_m:
+                        trigger_table = trg_m.group(1).strip("[]\"' ")
+                        timing_str = trg_m.group(2).upper()
+                        trigger_timing = "instead_of" if "INSTEAD" in timing_str else "after"
+                        ev_str = trg_m.group(3).lower()
+                        trigger_events = [ev.strip() for ev in re.split(r"[,\s]+", ev_str) if ev.strip() in ("insert", "update", "delete")]
+                    else:
+                        trg_m2 = re.search(r"\bON\s+(?:[^\s\.]+\.)?([^\s\(\[\]]+|[\[][^\]]+[\]])", sql, re.IGNORECASE)
+                        if trg_m2:
+                            trigger_table = trg_m2.group(1).strip("[]\"' ")
+                        if "INSTEAD OF" in s_upper:
+                            trigger_timing = "instead_of"
+                        for ev in ("insert", "update", "delete"):
+                            if ev.upper() in s_upper:
+                                trigger_events.append(ev)
+            else:
+                if re.search(r"^\s*(?:BEGIN|DECLARE)\b", s_strip, re.IGNORECASE):
+                    kind = "anonymous_block"
+                else:
+                    confidence = "opaque"
+                    findings.append("unparseable_tsql_programmable_header")
+
+        sql_lower = sql.lower()
+        for df in denied.denied_functions:
+            if re.search(rf"\b{re.escape(df)}\s*\(", sql_lower) or re.search(rf"\b{re.escape(df)}\b", sql_lower):
+                denied_hits.append(df)
+                findings.append(f"denied_function:{df}")
+        for dc in denied.denied_commands:
+            if dc not in ("exec", "execute") and re.search(rf"\b{re.escape(dc)}\b", sql_lower):
+                denied_hits.append(dc)
+                findings.append(f"denied_command:{dc}")
+        for ds in denied.dynamic_sql_keywords:
+            if ds == "sp_executesql" and re.search(r"\bsp_executesql\b", sql_lower):
+                denied_hits.append(ds)
+                findings.append(f"denied_dynamic_sql:{ds}")
+            elif ds in ("exec", "execute") and re.search(r"^\s*EXEC(?:UTE)?\s*\(", s_strip, re.IGNORECASE):
+                denied_hits.append("dynamic_exec")
+                findings.append("denied_dynamic_sql:dynamic_exec")
+
+        # Extract target tables in procedure/routine body
+        for tm in re.finditer(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO)\s+([a-zA-Z0-9_\[\]]+)", sql, re.IGNORECASE):
+            tbl = tm.group(1).strip("[]\"' ")
+            if tbl.lower() not in ("select", "set", "where", "on", "values", "output", "inserted", "deleted") and tbl not in target_tables:
+                target_tables.append(tbl)
+
+        if denied_hits:
+            confidence = "opaque"
+
+        embedded_stmts = [s.strip() + ";" for s in sql.split(";") if s.strip()]
+
+        return ProgrammableOutline(
+            engine="mssql",
+            kind=kind,
+            name=name,
+            language=language,
+            security_definer=False,
+            volatility=None,
+            target_tables=target_tables,
+            called_routines=[],
+            cursor_declarations=[],
+            denied_construct_hits=denied_hits,
+            transaction_control_hits=tx_hits,
+            embedded_statements=embedded_stmts,
+            analysis_confidence=confidence,
+            findings=findings,
+            trigger_timing=trigger_timing,
+            trigger_events=trigger_events,
+            trigger_table=trigger_table,
+            trigger_for_each_row=trigger_for_each_row,
         )

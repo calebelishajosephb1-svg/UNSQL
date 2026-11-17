@@ -29,8 +29,8 @@ from unsql.engines.base import EngineAdapter
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import ParsedStatement, parse_statement
 
-_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_QUALIFIED_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$")
+_IDENTIFIER_PATTERN = re.compile(r"^#{0,2}[A-Za-z_][A-Za-z0-9_]*$")
+_QUALIFIED_IDENTIFIER_PATTERN = re.compile(r"^#{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$")
 
 
 def _validate_identifier(name: str, *, allow_qualified: bool = False) -> str:
@@ -513,8 +513,13 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 )
                 continue
             _validate_identifier(table_name)
-            snap = get_snapshot()
-            exists = any(t.name.lower() == table_name.lower() for t in snap.tables)
+            if engine == "mssql" and table_name.startswith("#"):
+                q = f"SELECT OBJECT_ID('tempdb..{table_name}') AS obj_id;"
+                res = _execute_verification_read(adapter, q, {}, step_id=step_id)
+                exists = bool(res.status == "ok" and res.rows and res.rows[0].get("obj_id") is not None)
+            else:
+                snap = get_snapshot()
+                exists = any(t.name.lower() == table_name.lower() for t in snap.tables)
             if not exists:
                 failures.append(
                     PostconditionFailure(pc, f"Table {table_name!r} does not exist in schema")
@@ -534,8 +539,13 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 )
                 continue
             _validate_identifier(table_name)
-            snap = get_snapshot()
-            exists = any(t.name.lower() == table_name.lower() for t in snap.tables)
+            if engine == "mssql" and table_name.startswith("#"):
+                q = f"SELECT OBJECT_ID('tempdb..{table_name}') AS obj_id;"
+                res = _execute_verification_read(adapter, q, {}, step_id=step_id)
+                exists = bool(res.status == "ok" and res.rows and res.rows[0].get("obj_id") is not None)
+            else:
+                snap = get_snapshot()
+                exists = any(t.name.lower() == table_name.lower() for t in snap.tables)
             if exists:
                 failures.append(
                     PostconditionFailure(pc, f"Table {table_name!r} unexpectedly exists in schema")

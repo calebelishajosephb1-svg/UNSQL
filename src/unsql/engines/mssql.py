@@ -32,11 +32,13 @@ except ImportError:
 from unsql.domain.contracts import (
     ConnectionContext,
     ExecutionResult,
+    RoutineMetadata,
     SchemaSnapshot,
     TableColumn,
     TableConstraint,
     TableIndex,
     TableMetadata,
+    TriggerMetadata,
     VerificationResult,
     ViewMetadata,
 )
@@ -316,7 +318,7 @@ class MSSQLEngineAdapter(EngineAdapter):
 
         try:
             conn_str = self.config.to_odbc_connection_string()
-            self._conn = pyodbc.connect(conn_str, autocommit=False)
+            self._conn = pyodbc.connect(conn_str, autocommit=True)
             self._in_transaction = False
 
             # Session tagging (D-130)
@@ -327,7 +329,6 @@ class MSSQLEngineAdapter(EngineAdapter):
                         "EXEC sp_set_session_context @key=N'unsql_session', @value=?;",
                         [str(self.context.connection_id)],
                     )
-                    self._conn.commit()
                     cur.close()
         except Exception as exc:
             raise map_mssql_error(exc) from exc
@@ -371,12 +372,16 @@ class MSSQLEngineAdapter(EngineAdapter):
 
     def begin(self, *, read_only: bool = False, immediate: bool = False) -> None:
         """Begin transaction."""
+        if self._conn is not None:
+            self._conn.autocommit = False
         self._in_transaction = True
 
     def commit(self) -> None:
         """Commit active transaction."""
         try:
             self.conn.commit()
+            if self._conn is not None:
+                self._conn.autocommit = True
             self._in_transaction = False
         except Exception as exc:
             raise map_mssql_error(exc) from exc
@@ -385,6 +390,8 @@ class MSSQLEngineAdapter(EngineAdapter):
         """Roll back active transaction."""
         try:
             self.conn.rollback()
+            if self._conn is not None:
+                self._conn.autocommit = True
             self._in_transaction = False
         except Exception as exc:
             raise map_mssql_error(exc) from exc
@@ -748,11 +755,88 @@ class MSSQLEngineAdapter(EngineAdapter):
                     )
                 )
 
+            # 3. Triggers in configured schema
+            cur.execute(
+                """
+                SELECT tr.name,
+                       OBJECT_NAME(tr.parent_id) AS table_name,
+                       CASE WHEN tr.is_instead_of_trigger = 1 THEN 'instead_of' ELSE 'after' END AS timing,
+                       OBJECTPROPERTY(tr.object_id, 'ExecIsInsertTrigger') AS is_insert,
+                       OBJECTPROPERTY(tr.object_id, 'ExecIsUpdateTrigger') AS is_update,
+                       OBJECTPROPERTY(tr.object_id, 'ExecIsDeleteTrigger') AS is_delete,
+                       OBJECT_DEFINITION(tr.object_id) AS trigger_def
+                FROM sys.triggers tr
+                JOIN sys.tables t ON tr.parent_id = t.object_id
+                JOIN sys.schemas s ON t.schema_id = s.schema_id
+                WHERE s.name = ?
+                ORDER BY tr.name;
+                """,
+                [schema_name],
+            )
+            triggers: list[TriggerMetadata] = []
+            for tr_row in cur.fetchall():
+                tr_name = tr_row[0]
+                tr_tbl = tr_row[1] or ""
+                tr_timing = tr_row[2]
+                events: list[Literal["insert", "update", "delete"]] = []
+                if tr_row[3] == 1:
+                    events.append("insert")
+                if tr_row[4] == 1:
+                    events.append("update")
+                if tr_row[5] == 1:
+                    events.append("delete")
+                tr_def = tr_row[6] or ""
+                tr_sh = compute_sha256(tr_def)
+                tr_fp = compute_sha256(f"{schema_name}.{tr_name}:{tr_sh}")
+                triggers.append(
+                    TriggerMetadata(
+                        name=tr_name,
+                        table_name=tr_tbl,
+                        timing=tr_timing,  # type: ignore[arg-type]
+                        events=events,
+                        source_hash=tr_sh,
+                        object_fingerprint=tr_fp,
+                    )
+                )
+
+            # 4. Routines (procedures & functions) in configured schema
+            cur.execute(
+                """
+                SELECT o.name,
+                       CASE WHEN o.type IN ('P', 'PC') THEN 'procedure' ELSE 'function' END AS kind,
+                       OBJECT_DEFINITION(o.object_id) AS routine_def
+                FROM sys.objects o
+                JOIN sys.schemas s ON o.schema_id = s.schema_id
+                WHERE s.name = ? AND o.type IN ('P', 'PC', 'FN', 'IF', 'TF')
+                ORDER BY o.name;
+                """,
+                [schema_name],
+            )
+            routines: list[RoutineMetadata] = []
+            for r_row in cur.fetchall():
+                r_name = r_row[0]
+                r_kind = r_row[1]
+                r_def = r_row[2] or ""
+                r_sh = compute_sha256(r_def)
+                r_fp = compute_sha256(f"{schema_name}.{r_name}:{r_sh}")
+                routines.append(
+                    RoutineMetadata(
+                        name=r_name,
+                        kind=r_kind,  # type: ignore[arg-type]
+                        language="tsql",
+                        compile_status="valid",
+                        source_hash=r_sh,
+                        object_fingerprint=r_fp,
+                    )
+                )
+
             # Deterministic composite fingerprint
             sig_parts = [
                 f"{self.context.connection_id}:{schema_name}:",
                 "tables:" + ";".join(f"{t.name}:{t.object_fingerprint}" for t in tables),
                 "views:" + ";".join(f"{v.name}:{v.object_fingerprint}" for v in views),
+                "triggers:" + ";".join(f"{t.name}:{t.object_fingerprint}" for t in triggers),
+                "routines:" + ";".join(f"{r.name}:{r.object_fingerprint}" for r in routines),
             ]
             composite_fp = compute_sha256("|".join(sig_parts))
             now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -763,8 +847,8 @@ class MSSQLEngineAdapter(EngineAdapter):
                 schema_fingerprint=composite_fp,
                 tables=tables,
                 views=views,
-                triggers=[],
-                routines=[],
+                triggers=triggers,
+                routines=routines,
                 sequences=[],
                 types=[],
                 materialized_views=[],

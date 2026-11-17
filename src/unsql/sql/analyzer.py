@@ -151,6 +151,12 @@ def _extract_table_name(tbl: exp.Table | None, dialect: str = "") -> str | None:
         name = raw_str
     if name:
         name = name.strip("\"'`[]")
+        if hasattr(tbl.this, "args") and tbl.this.args.get("temporary"):
+            sql_rep = tbl.sql(dialect="tsql") if dialect in ("tsql", "mssql", "sqlserver") else tbl.sql()
+            if sql_rep.startswith("##") and not name.startswith("##"):
+                name = f"##{name}"
+            elif sql_rep.startswith("#") and not name.startswith("#"):
+                name = f"#{name}"
         if dialect == "oracle" and not quoted:
             name = name.upper()
     return name.strip() if name else None
@@ -232,7 +238,7 @@ def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0
     if upper.startswith(("TRANSFORM ", "TRANSFORM\t", "TRANSFORM\n")):
         return "select"
     if not upper.startswith("SELECT") and re.search(
-        r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper
+        r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper
     ):
         return "programmable_definition"
     if upper.startswith(("CALL ", "CALL\t", "DO ", "DO\t", "EXEC ", "EXEC\t")):
@@ -999,7 +1005,7 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
     # Wire OutlineAnalyzer for programmable definitions or executions (D-119, D-120, D-125)
     is_procedural = kind in ("programmable_definition", "programmable_execution") or bool(
         re.search(
-            r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",
+            r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",
             raw_sql,
             re.IGNORECASE,
         )

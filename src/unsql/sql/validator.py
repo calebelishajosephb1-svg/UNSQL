@@ -86,6 +86,12 @@ def _extract_resources(statement: AnalyzedStatement | ParsedStatement | str) -> 
         db = str(tbl.db).strip("\"'`[]").lower() if tbl.db else ""
         name = tbl.name or (str(tbl.this) if tbl.this else "")
         cleaned = name.strip("\"'`[]").lower()
+        if hasattr(tbl.this, "args") and tbl.this.args.get("temporary"):
+            sql_rep = tbl.sql(dialect="tsql")
+            if sql_rep.startswith("##") and not cleaned.startswith("##"):
+                cleaned = f"##{cleaned}"
+            elif sql_rep.startswith("#") and not cleaned.startswith("#"):
+                cleaned = f"#{cleaned}"
         full_name = f"{db}.{cleaned}".strip(".") if db else cleaned
         if full_name and is_system_catalog_object(full_name):
             continue
@@ -459,6 +465,8 @@ def validate_schema_references(
     # Check existence of each referenced table/view
     for res_name in resources:
         if res_name.lower() in cte_names:
+            continue
+        if res_name.startswith("#"):
             continue
         if (
             isinstance(statement, AnalyzedStatement)
