@@ -109,6 +109,7 @@ class ClarificationResponseFrame(BaseModel):
     request_id: str
     question_id: str
     answer: str
+    answers: dict[str, str] | None = None
 
 
 class CancelFrame(BaseModel):
@@ -201,6 +202,9 @@ class CoreHelloAckFrame(BaseModel):
     database_name: str
     mode: str
     access_level: str
+    engine: str = ""
+    engine_version: str = ""
+    database_user: str = ""
 
 
 class EventFrame(BaseModel):
@@ -238,6 +242,17 @@ class ApprovalRequestFrame(BaseModel):
     expected_confirmation_text: str | None = None
 
 
+class ClarificationQuestion(BaseModel):
+    """One required selection with an optional operator-supplied answer."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    question_id: str
+    title: str
+    options: dict[str, str]
+    custom_allowed: bool = True
+
+
 class ClarificationRequestFrame(BaseModel):
     """Core issuance of a clarifying question."""
 
@@ -250,6 +265,8 @@ class ClarificationRequestFrame(BaseModel):
     turn_id: str
     question_text: str
     options: list[str] | None = None
+    input_type: Literal["text", "positive_number"] | None = None
+    questions: list[ClarificationQuestion] | None = None
 
 
 class StatusFrame(BaseModel):
@@ -267,6 +284,9 @@ class StatusFrame(BaseModel):
     active_model: str
     active_turn_id: str | None = None
     step_summary: str | None = None
+    engine: str = ""
+    engine_version: str = ""
+    database_user: str = ""
 
 
 class ErrorFrame(BaseModel):
@@ -387,4 +407,13 @@ def parse_core_frame(line: str | bytes) -> CoreFrame:
 def serialize_frame(frame: BaseModel) -> str:
     """Serialize any ClientFrame or CoreFrame to a single newline-delimited JSON line."""
     data = frame.model_dump(mode="json")
+    optional: set[str] = set()
+    if isinstance(frame, (CoreHelloAckFrame, StatusFrame)):
+        optional = {"engine", "engine_version", "database_user"}
+    elif isinstance(frame, ClarificationRequestFrame):
+        optional = {"input_type", "questions"}
+    elif isinstance(frame, ClarificationResponseFrame):
+        optional = {"answers"}
+    for name in optional - frame.model_fields_set:
+        data.pop(name, None)
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False) + "\n"

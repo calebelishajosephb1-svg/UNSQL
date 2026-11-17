@@ -6,17 +6,22 @@ and policy-gated execution across all UNSQL frontends without duplicating busine
 
 from __future__ import annotations
 
+import contextlib
+import re
 import shlex
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from unsql.config.loader import get_default_user_data_dir
 from unsql.domain.contracts import Actor, Plan, TurnResult
+from unsql.domain.errors import ConfigurationError
 from unsql.policy.managed import load_managed_policy
 from unsql.providers.adapters import resolve_provider_for_model
 from unsql.runtime.cancellation import CancellationToken
 from unsql.runtime.commands import CommandResult
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
+from unsql.runtime.grounding import GroundingManager
 from unsql.runtime.orchestrator import SessionOrchestrator
 from unsql.workflow.modes import (
     TwoAxisStatus,
@@ -36,6 +41,9 @@ from unsql.workflow.sessions import (
     list_audit_sessions,
 )
 from unsql.workflow.unsql_md import init_unsql_md
+
+if TYPE_CHECKING:
+    from unsql.engines.base import EngineAdapter
 
 
 class AppService:
@@ -75,6 +83,9 @@ class AppService:
         )
         provider = getattr(self.orchestrator, "default_provider", None)
         self.model_name: str = getattr(provider, "model_name", "unconfigured")
+        self.connection_profiles: dict[str, Callable[[], EngineAdapter]] = {}
+        self.database_connected = True
+        self.last_turn: TurnResult | None = None
 
     def get_model(self) -> str:
         """Return the active AI model name."""
@@ -89,11 +100,21 @@ class AppService:
         self.model_name = resolved.model_name
         return True
 
-    def get_connection_info(self) -> dict[str, Any]:
+    def get_connection_info(self, *, include_tables: bool = True) -> dict[str, Any]:
         """Return safe, credential-free connection details for UI presentation."""
+        if not self.database_connected:
+            return {
+                "engine": "",
+                "database": "(none)",
+                "connection_id": "",
+                "read_only": True,
+                "version": "",
+                "user": "",
+                "tables": [],
+            }
         adapter = self.gateway.adapter
         ctx = getattr(adapter, "context", None)
-        engine_name = getattr(adapter, "engine_name", type(adapter).__name__)
+        engine_name = getattr(ctx, "engine", type(adapter).__name__)
         raw_db = getattr(
             ctx,
             "database_name",
@@ -108,23 +129,62 @@ class AppService:
             db_str = "database"
         conn_id = getattr(self.gateway, "connection_id", "con_default")
 
-        try:
-            snapshot = adapter.introspect()
-            tables = sorted(t.name for t in snapshot.tables)
-        except Exception:
-            tables = []
+        tables = []
+        if include_tables:
+            with contextlib.suppress(Exception):
+                snapshot = adapter.introspect()
+                tables = sorted(t.name for t in snapshot.tables)
 
+        connection = getattr(adapter, "raw_connection", None)
+        version = getattr(connection, "version", None) if engine_name == "oracle" else None
         return {
             "engine": engine_name,
             "database": db_str,
             "connection_id": conn_id,
             "read_only": bool(getattr(ctx, "read_only", False)),
+            "version": str(version or getattr(ctx, "server_version", "")),
+            "user": str(getattr(ctx, "role_name", "")),
             "tables": tables,
         }
 
+    def activate_profile(self, alias: str) -> CommandResult:
+        """Resolve a configured alias by connecting before changing the active target."""
+        active = self.get_connection_info(include_tables=False)
+        factory = self.connection_profiles.get(alias)
+        if factory is None:
+            same = alias in {active["connection_id"], active["database"]}
+            return CommandResult(
+                success=same,
+                output=f"Already connected to {active['database']}."
+                if same
+                else f"Profile {alias!r} is unavailable. "
+                "Use /connections to review configured profiles.",
+                command_name="/use",
+            )
+        try:
+            candidate = factory()
+        except Exception as exc:
+            safe_message = (
+                getattr(exc, "message", "") if isinstance(exc, ConfigurationError) else ""
+            )
+            return CommandResult(
+                success=False,
+                output=safe_message
+                or "Could not authenticate to that profile. Check its local credential reference.",
+                command_name="/use",
+            )
+        self.gateway.activate_adapter(candidate)
+        self.database_connected = True
+        self.orchestrator.grounding_manager = GroundingManager()
+        self.orchestrator.command_handler.paging.close()
+        self.last_turn = None
+        return CommandResult(
+            success=True, output=f"Connected to profile {alias}.", command_name="/use"
+        )
+
     def get_status(self) -> TwoAxisStatus:
         """Compute live two-axis status line facts (D-115)."""
-        read_only_conn = bool(self.gateway.context.read_only)
+        read_only_conn = not self.database_connected or self.gateway.context.read_only
         return self.mode_manager.compute_two_axis_status(
             read_only_connection=read_only_conn,
         )
@@ -156,17 +216,90 @@ class AppService:
             "/model": self._handle_model_command,
             "/conn": self._handle_conn_command,
             "/connection": self._handle_conn_command,
-            "/export": self._handle_export_command,
-            "/to_csv": self._handle_export_command,
+            "/connections": self._handle_connections_command,
+            "/use": self._handle_use_command,
+            "/disconnect": self._handle_disconnect_command,
+            "/audit": self._handle_audit_command,
+            "/undo": self._handle_undo_command,
         }
+        if not self.database_connected and cmd not in {
+            "/disconnect",
+            "/connections",
+            "/use",
+            "/help",
+            ".help",
+            "/mode",
+            "/model",
+            "/plan",
+            "/report",
+            "/audit",
+            "/sessions",
+            "/session",
+            "/init",
+        }:
+            return CommandResult(
+                success=False,
+                output="Connect to a profile before using the database.",
+                command_name=cmd,
+            )
         if cmd in handlers:
             return handlers[cmd](args)
+        if cmd in {"/export", "/to_csv", "/to-csv"}:
+            return self._handle_export_command(clean[len(cmd) :].lstrip())
 
         # Delegate to orchestrator command handler
         return self.orchestrator.command_handler.handle(
             command_line,
             adapter=self.gateway.adapter,
             grounding=None,
+        )
+
+    def _handle_connections_command(self, _args: list[str]) -> CommandResult:
+        current = self.get_connection_info(include_tables=False)
+        aliases = (
+            "\n".join(sorted(self.connection_profiles)) or "No additional profiles configured."
+        )
+        return CommandResult(
+            success=True,
+            output=(
+                f"Active: {current['engine']} / {current['database']} / {current['user']}\n\n"
+                f"{aliases}"
+            ),
+            command_name="/connections",
+        )
+
+    def _handle_use_command(self, args: list[str]) -> CommandResult:
+        if len(args) == 1:
+            return self.activate_profile(args[0])
+        return CommandResult(success=False, output="Usage: /use <profile>", command_name="/use")
+
+    def _handle_disconnect_command(self, _args: list[str]) -> CommandResult:
+        if self.database_connected:
+            self.gateway.adapter.disconnect()
+            self.database_connected = False
+            self.orchestrator.command_handler.paging.close()
+            self.last_turn = None
+        return CommandResult(
+            success=True, output="Database disconnected.", command_name="/disconnect"
+        )
+
+    def _handle_audit_command(self, _args: list[str]) -> CommandResult:
+        try:
+            transcript = self.get_session_transcript(self.gateway.session_id)
+        except FileNotFoundError:
+            return CommandResult(
+                success=False,
+                output="No audit events exist for this session yet.",
+                command_name="/audit",
+            )
+        return CommandResult(success=True, output=transcript, command_name="/audit")
+
+    def _handle_undo_command(self, _args: list[str]) -> CommandResult:
+        # Only a durable, revalidated reversal may enter the gateway as a new plan.
+        return CommandResult(
+            success=False,
+            output="No verified reversal is available for this session. No changes were made.",
+            command_name="/undo",
         )
 
     def _handle_mode_command(self, args: list[str]) -> CommandResult:
@@ -205,6 +338,18 @@ class AppService:
 
     def _handle_plan_command(self, args: list[str]) -> CommandResult:
         if not args:
+            if self.last_turn and self.last_turn.plan_id:
+                steps = "\n".join(
+                    f"  {index}. {step.get('status', 'unknown')}"
+                    for index, step in enumerate(self.last_turn.step_results, 1)
+                )
+                return CommandResult(
+                    success=True,
+                    output=(
+                        f"Plan {self.last_turn.plan_id}\n{self.last_turn.summary}\n\nSteps\n{steps}"
+                    ),
+                    command_name="/plan",
+                )
             return CommandResult(
                 success=True,
                 output="Plan commands: /plan show <plan_id> | /plan list",
@@ -420,12 +565,14 @@ class AppService:
     ) -> TurnResult:
         """Execute a full conversational turn through the orchestrator under active mode."""
         effective_mode = self.mode_manager.get_effective_policy_mode()
-        return self.orchestrator.execute_turn(
+        turn = self.orchestrator.execute_turn(
             user_prompt,
             mode=effective_mode,
             cancellation_token=cancellation_token,
             turn_id=turn_id,
         )
+        self.last_turn = turn
+        return turn
 
     def save_plan(
         self,
@@ -453,6 +600,17 @@ class AppService:
 
     def _handle_report_command(self, args: list[str]) -> CommandResult:
         if not args:
+            if self.last_turn and self.gateway.audit_writer is not None:
+                path = self.generate_turn_report(
+                    self.last_turn.turn_id,
+                    self.gateway.session_id,
+                    data_dir=self.user_data_dir,
+                )
+                return CommandResult(
+                    success=True,
+                    output=path.read_text(encoding="utf-8"),
+                    command_name="/report",
+                )
             return CommandResult(
                 success=False,
                 output="Usage: /report <turn_id | path_to_report.md>",
@@ -597,9 +755,9 @@ class AppService:
             command_name="/connection",
         )
 
-    def _handle_export_command(self, args: list[str]) -> CommandResult:
+    def _handle_export_command(self, command_args: str) -> CommandResult:
         """Handle /export and /to_csv commands with safe result streaming (D-42, D-99)."""
-        if not args:
+        if not command_args:
             return CommandResult(
                 success=True,
                 output=(
@@ -609,16 +767,12 @@ class AppService:
                 command_name="/export",
             )
 
-        # 1. Parse optional filename and query
-        min_args_for_filename = 2
-        first_token = args[0].lower()
-        has_file_ext = first_token.endswith(".csv") or first_token.endswith(".json")
-        if len(args) >= min_args_for_filename and has_file_ext:
-            out_filename = args[0]
-            sql = " ".join(args[1:]).strip()
-        else:
-            out_filename = "export.csv"
-            sql = " ".join(args).strip()
+        # Decode the optional path without tokenizing or rewriting the SQL text.
+        path_token = re.match(r"""(?:"[^"]+"|'[^']+'|[^\s]+)(?:\s+|$)""", command_args)
+        filename = path_token[0].strip().strip("\"'") if path_token else ""
+        out_filename, sql = "export.csv", command_args
+        if path_token and filename.lower().endswith((".csv", ".json")):
+            out_filename, sql = filename, command_args[path_token.end() :]
 
         if not sql:
             return CommandResult(

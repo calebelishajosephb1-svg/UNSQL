@@ -16,6 +16,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -72,7 +73,7 @@ def _safe_export_bridge(  # noqa: PLR0913
         export_format=fmt,
         path_policy=policy,
         actor=actor,
-        overwrite_approved=True,
+        overwrite_approved=False,
     )
 
 
@@ -250,13 +251,18 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         from unsql.engines.oracle import OracleEngineAdapter, parse_oracle_dsn  # noqa: PLC0415
 
         cfg = parse_oracle_dsn(target_db)
+        if cfg["service_name"].upper() in {"FREE", "CDB$ROOT"}:
+            raise ConfigurationError(
+                "Connect to an Oracle pluggable database service such as FREEPDB1.",
+                error_code=ErrorCode.CONFIG_INVALID,
+            )
         ctx = ConnectionContext(
             connection_id=ConnectionID.generate().value,
             engine="oracle",
             server_version="23.0.0",
-            database_name=target_db,
+            database_name=cfg["service_name"],
             schema_name=cfg.get("user", "default").upper(),
-            role_name="default",
+            role_name=cfg["user"].upper(),
             read_only=False,
             policy_set_id="pol_default",
             capabilities=ConnectionCapabilities(
@@ -268,7 +274,7 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
             ),
             secret_references={},
         )
-        adapter = OracleEngineAdapter(ctx)
+        adapter = OracleEngineAdapter(ctx, config=cfg)
         adapter.connect()
         return adapter
 
@@ -491,13 +497,17 @@ def _open_app_service(
             orchestrator = SessionOrchestrator(
                 gateway=gateway, actor=actor, default_provider=provider, session_id=session_id
             )
-            yield AppService(
+            service = AppService(
                 gateway=gateway,
                 orchestrator=orchestrator,
                 mode_manager=WorkflowModeManager(initial_mode=mode, managed_policy=managed),
                 actor=actor,
                 exporter_fn=_safe_export_bridge,
             )
+            try:
+                yield service
+            finally:
+                service.gateway.adapter.disconnect()
     finally:
         adapter.disconnect()
 
@@ -633,6 +643,22 @@ def _handle_ui_server(
     db_path = parsed.database_path or os.getenv("UNSQL_DB")
     actor = Actor(kind="operator", id="ui:operator")
     with _open_app_service(db_path, parsed.mode, actor) as app_service:
+        definitions = json.loads(os.getenv("UNSQL_CONNECTION_PROFILES", "{}"))
+        if not isinstance(definitions, dict) or not all(
+            isinstance(alias, str) and isinstance(variable, str) and variable.isidentifier()
+            for alias, variable in definitions.items()
+        ):
+            raise ConfigurationError(
+                "UNSQL_CONNECTION_PROFILES expects profile names mapped to "
+                "environment variable names.",
+                error_code=ErrorCode.CONFIG_INVALID,
+            )
+        for alias, variable in definitions.items():
+            app_service.connection_profiles[alias] = partial(_open_connection_profile, variable)
+        if db_path not in (None, ":memory:"):
+            app_service.connection_profiles.setdefault(
+                "startup", partial(_create_default_adapter, db_path)
+            )
         return run_ui_server(
             app_service,
             stdin=stdin,
@@ -640,6 +666,17 @@ def _handle_ui_server(
             stderr=stderr,
             session_id=parsed.session_id,
         )
+
+
+def _open_connection_profile(variable: str) -> EngineAdapter:
+    target = os.getenv(variable)
+    if not target:
+        raise ConfigurationError(
+            f"Set {variable} locally to a connection locator with a credential reference, "
+            "then retry.",
+            error_code=ErrorCode.CONFIG_INVALID,
+        )
+    return _create_default_adapter(target)
 
 
 def _handle_ui(

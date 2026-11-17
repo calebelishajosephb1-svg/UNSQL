@@ -191,6 +191,7 @@ func TestGoldenFramesRestrainedAesthetic(t *testing.T) {
 
 	// 3. In-flight running turn frame
 	m3 := New(mockSess)
+	m3.Stage = StageWorkstation
 	m3.State = StateInFlight
 	m3.InFlightTurn = true
 	m3.ActiveTurnID = "turn_01HZX000000000000000000003"

@@ -54,15 +54,17 @@ def _summarize_session_events(
                     "STEP_FAILED",
                 }:
                     curr_state = str(state)
+            if e.event_type == "turn.completed":
+                curr_state = e.payload.get("outcome", curr_state)
             turns[e.turn_id] = curr_state
 
     outcome_counts: dict[str, int] = {}
     for state in turns.values():
-        if state == "TURN_SUCCEEDED":
+        if state in {"TURN_SUCCEEDED", "Success"}:
             outcome_counts["succeeded"] = outcome_counts.get("succeeded", 0) + 1
-        elif state in {"TURN_FAILED", "STEP_FAILED"}:
+        elif state in {"TURN_FAILED", "STEP_FAILED", "Failed"}:
             outcome_counts["failed"] = outcome_counts.get("failed", 0) + 1
-        elif state == "CANCELLED":
+        elif state in {"CANCELLED", "Cancelled"}:
             outcome_counts["cancelled"] = outcome_counts.get("cancelled", 0) + 1
         else:
             outcome_counts["other"] = outcome_counts.get("other", 0) + 1
@@ -124,8 +126,10 @@ def _format_turn_transcript(
                 "STEP_FAILED",
             }:
                 terminal_state = str(state)
-        elif e.event_type == "sql.proposed":
-            sql = e.payload.get("sql", "")
+        elif e.event_type == "turn.completed":
+            terminal_state = str(e.payload.get("outcome", "UNKNOWN"))
+        elif e.event_type in {"sql.proposed", "exec.intent"}:
+            sql = e.payload.get("sql") or e.payload.get("raw_sql")
             if sql:
                 statements.append(sql.strip())
 

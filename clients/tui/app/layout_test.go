@@ -199,9 +199,9 @@ func TestSeparatorRulesPacket1013a(t *testing.T) {
 		},
 	}
 	v1 := m.View().Content
-	sep := strings.Repeat("─", 56)
+	sep := strings.Repeat("─", m.Width-2*workspaceMargin(m.Width))
 	occurrences := strings.Count(v1, sep)
-	if occurrences < 2 {
+	if occurrences != 4 { // header, footer and two response rules
 		t.Fatalf("expected hairline separators around AI response, got %d occurrences in:\n%s", occurrences, v1)
 	}
 
@@ -216,7 +216,7 @@ func TestSeparatorRulesPacket1013a(t *testing.T) {
 		},
 	}
 	v2 := m.View().Content
-	if !strings.Contains(v2, "[CLARIFY] Which primary key column would you like to assign?") {
+	if !strings.Contains(strings.Join(strings.Fields(v2), " "), "[CLARIFY] Which primary key column would you like to assign?") {
 		t.Fatalf("missing clarify content in view:\n%s", v2)
 	}
 }
@@ -282,7 +282,7 @@ func TestTeatestLayoutGoldenFrames(t *testing.T) {
 	mWide.Width = 120
 	mWide.Height = 40
 	vWide := mWide.View().Content
-	if !strings.Contains(vWide, strings.Repeat("─", 118)) {
-		t.Fatalf("wide view border didn't span 120 columns:\n%s", vWide)
+	if !strings.Contains(vWide, strings.Repeat("─", mWide.Width-2*workspaceMargin(mWide.Width))) {
+		t.Fatalf("wide view divider exceeded the workspace margins:\n%s", vWide)
 	}
 }

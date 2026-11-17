@@ -10,27 +10,27 @@ import (
 
 var (
 	// Canvas & Surface Layers (HOMESCREEN.md §2, EXECUTION.md §2)
-	BgTerminal  = lipgloss.Color("#0A0C10") // Deep obsidian dark canvas
-	BgContainer = lipgloss.Color("#161616") // Filled card surface (Prompt & Input)
-	BgOverlay   = lipgloss.Color("#1A1D24") // Modal inspector & popover surface
-	BgHighlight = lipgloss.Color("#FFB088") // OpenCode warm peach selection highlight
-	BgSubtle    = lipgloss.Color("#21262D") // Subtle pill background
+	BgTerminal  = lipgloss.Color("#000000")
+	BgContainer = lipgloss.Color("#080D16")
+	BgOverlay   = lipgloss.Color("#080D16")
+	BgHighlight = lipgloss.Color("#102440")
+	BgSubtle    = lipgloss.Color("#25364C")
 
 	// Typographic Hierarchy Ramps
-	FgPrimary   = lipgloss.Color("#F0F6FC") // Crisp off-white (headings, values, active SQL)
-	FgSecondary = lipgloss.Color("#8B949E") // Muted steel (subtitles, column headers)
-	FgMuted     = lipgloss.Color("#484F58") // Dim slate (line numbers, rules, shortcuts)
-	FgDark      = lipgloss.Color("#0A0C10") // High-contrast dark ink on peach/amber pills
+	FgPrimary   = lipgloss.Color("#F0F4FC")
+	FgSecondary = lipgloss.Color("#A9B7CC")
+	FgMuted     = lipgloss.Color("#8195AE")
+	FgDark      = lipgloss.Color("#070E19")
 
 	// Dynamic Mode Accents & Spines (▌)
-	ColorPlan  = lipgloss.Color("#F59E0B") // Warm Amber / Gold (Safe, Read-Only Analysis)
-	ColorBuild = lipgloss.Color("#58A6FF") // Electric Cornflower Blue (Mutations & DDL)
+	ColorPlan  = lipgloss.Color("#79AFFF")
+	ColorBuild = lipgloss.Color("#9AD4F2")
 
 	// Semantic Status Glyphs
-	ColorSuccess = lipgloss.Color("#3FB950") // Emerald Mint (● active, IPC ready, commits)
-	ColorWarning = lipgloss.Color("#D29922") // Warm Amber (▲ pending, max effort badge)
-	ColorNeutral = lipgloss.Color("#8B949E") // Muted Steel (○ completed, inactive)
-	ColorDanger  = lipgloss.Color("#F85149") // Coral Red (destructive challenge gates, errors)
+	ColorSuccess = lipgloss.Color("#8BD0A9")
+	ColorWarning = lipgloss.Color("#F2C179")
+	ColorNeutral = lipgloss.Color("#A9B7CC")
+	ColorDanger  = lipgloss.Color("#F4A6AD")
 
 	// SQL Syntax Highlighting Ramp
 	SqlKeyword    = lipgloss.Color("#79C0FF") // Electric Cyan (SELECT, FROM, JOIN, ON, WHERE)
@@ -53,7 +53,7 @@ var (
 	StyleWarningBold   = lipgloss.NewStyle().Foreground(ColorWarning).Bold(true)
 	StyleDanger        = lipgloss.NewStyle().Foreground(ColorDanger)
 	StyleDangerBold    = lipgloss.NewStyle().Foreground(ColorDanger).Bold(true)
-	StylePeachPill     = lipgloss.NewStyle().Foreground(FgDark).Background(BgHighlight).Bold(true)
+	StylePeachPill     = lipgloss.NewStyle().Foreground(ColorPlan).Background(BgHighlight).Bold(true)
 
 	// Card Surface Styles (#161616)
 	StyleCardBg      = lipgloss.NewStyle().Background(BgContainer)
@@ -230,7 +230,7 @@ func RenderInputCard(cardWidth int, mode, activeModel, inputValue, placeholder s
 	}
 	modelName := activeModel
 	if modelName == "" || modelName == "(default)" {
-		modelName = "nvidia/nemotron-3-ultra"
+		modelName = "Model unconfigured"
 	}
 	effortLabel := "max"
 
@@ -274,10 +274,10 @@ func RenderBottomStatusBar(width int, dbName, userName, accessLevel string) stri
 		width = 30
 	}
 	if dbName == "" || dbName == "(none)" {
-		dbName = "ecommerce_prod"
+		dbName = "none"
 	}
 	if userName == "" {
-		userName = "unsql_admin"
+		userName = "—"
 	}
 
 	leftStyled := fmt.Sprintf(" %s %s %s %s %s",

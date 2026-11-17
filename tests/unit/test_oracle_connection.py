@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from tests.samples import sample
 import os
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 import pytest
+
+from tests.samples import sample
 
 try:
     import oracledb
@@ -60,13 +62,14 @@ def make_oracle_context(
     read_only: bool = False,
     secret_references: dict[str, str] | None = None,
 ) -> ConnectionContext:
+    username = str(parse_oracle_dsn(dsn, secret_references=secret_references)["user"])
     return ConnectionContext(
         connection_id="con_01ARZ3NDEKTSV4RRFFQ69G5FAV",
         engine="oracle",
         server_version="23.26",
         database_name=dsn,
-        schema_name="unsql_test",
-        role_name="unsql_test",
+        schema_name=username,
+        role_name=username,
         read_only=read_only,
         policy_set_id="pol_default",
         capabilities=ConnectionCapabilities(
@@ -90,9 +93,9 @@ def test_parse_oracle_dsn_easy_connect() -> None:
 
 
 def test_parse_oracle_dsn_url_format() -> None:
-    parsed = parse_oracle_dsn("oracle://my_user:{redacted}@remote-host:1522/XEPDB1")
+    parsed = parse_oracle_dsn(f"oracle://my_user:{quote(sample('punctuation', 5), safe='')}@remote-host:1522/XEPDB1")
     assert parsed["user"] == "my_user"
-    assert parsed["password"] == sample("punctuation", 2)  # noqa: S105
+    assert parsed["password"] == sample("punctuation", 5)  # noqa: S105
     assert parsed["host"] == "remote-host"
     assert parsed["port"] == 1522
     assert parsed["service_name"] == "XEPDB1"

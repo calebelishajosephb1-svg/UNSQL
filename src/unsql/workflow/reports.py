@@ -35,9 +35,9 @@ def _process_step_event(
     step.events.append(e)
     step_id = e.step_id or ""
 
-    if e.event_type == "sql.proposed":
-        step.proposed_sql = e.payload.get("sql")
-    elif e.event_type == "policy.evaluated":
+    if e.event_type in {"sql.proposed", "exec.intent"}:
+        step.proposed_sql = e.payload.get("sql") or e.payload.get("raw_sql")
+    elif e.event_type in {"policy.evaluated", "policy.decision"}:
         step.risk_class = e.payload.get("risk_class")
         step.policy_effect = e.payload.get("effect")
         step.policy_reason = e.payload.get("reason")
@@ -49,15 +49,18 @@ def _process_step_event(
         step.approval_granted = False
         reason = e.payload.get("reason", "denied")
         ctx.approvals[step_id] = f"Denied: {reason}"
-    elif e.event_type == "execution.completed":
+    elif e.event_type == "approval.resolved":
+        step.approval_granted = bool(e.payload.get("approved"))
+        ctx.approvals[step_id] = "Approved" if step.approval_granted else "Denied"
+    elif e.event_type in {"execution.completed", "exec.outcome"}:
         step.executed = True
         status = e.payload.get("status", "ok")
         rows = e.payload.get("rows_affected", 0)
-        dur = e.payload.get("duration_ms", 0.0)
+        dur = e.payload.get("duration_ms", e.payload.get("execution_time_ms", 0.0))
         step.outcome = str(status)
         ctx.executions[step_id] = f"Status: {status} | Rows affected: {rows} | Duration: {dur}ms"
-    elif e.event_type == "verification.completed":
-        verified = e.payload.get("verified", True)
+    elif e.event_type in {"verification.completed", "exec.verification"}:
+        verified = e.payload.get("verified", e.payload.get("passed", False))
         ctx.verifications[step_id] = "Verified successfully" if verified else "Verification failed"
     elif e.event_type == "undo.recorded":
         avail = e.payload.get("undo_available", False)
@@ -91,10 +94,14 @@ def render_turn_report_markdown(
 
         if e.event_type == "turn.started":
             user_prompt = e.payload.get("user_prompt", user_prompt)
+        elif e.event_type == "plan.proposed":
+            plan_info = f"Plan {e.plan_id} with {e.payload.get('step_count', 0)} step(s)"
         elif e.event_type == "plan.created":
             step_count = e.payload.get("step_count", 0)
             atomicity = e.payload.get("atomicity", "per_step")
             plan_info = f"Plan with {step_count} step(s) (atomicity: {atomicity})"
+        elif e.event_type == "turn.completed":
+            terminal_state = str(e.payload.get("outcome", "UNKNOWN"))
         elif e.event_type == "machine.state":
             state = e.payload.get("to")
             if state in {

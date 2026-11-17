@@ -35,10 +35,15 @@ func FindCoreCommand() (string, []string, error) {
 
 	// 1. Explicit UNSQL_CORE environment override
 	if envCore := strings.TrimSpace(os.Getenv("UNSQL_CORE")); envCore != "" {
-		parts := strings.Fields(envCore)
-		if len(parts) > 0 {
-			exe = parts[0]
-			args = parts[1:]
+		if info, err := os.Stat(envCore); err == nil && !info.IsDir() {
+			exe = envCore
+			args = []string{"ui-server"}
+		} else {
+			parts := strings.Fields(envCore)
+			if len(parts) > 0 {
+				exe = parts[0]
+				args = parts[1:]
+			}
 		}
 	} else if p, err := exec.LookPath("unsql"); err == nil {
 		exe = p
@@ -60,10 +65,6 @@ func FindCoreCommand() (string, []string, error) {
 		args = []string{"-m", "unsql.cli", "ui-server"}
 	} else {
 		return "", nil, errors.New("failed to find unsql core executable (set UNSQL_CORE or ensure unsql/uv/python is on PATH)")
-	}
-
-	if db := strings.TrimSpace(os.Getenv("UNSQL_DB")); db != "" {
-		args = append(args, "--db", db)
 	}
 
 	return exe, args, nil

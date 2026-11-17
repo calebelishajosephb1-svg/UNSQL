@@ -88,6 +88,17 @@ class SessionOrchestrator:
         step_id: str | None = None,
     ) -> None:
         """Publish a typed domain event onto the EventBus if configured."""
+        audit = self.gateway.audit_writer
+        if audit is not None and event_type in {"plan.proposed", "turn.completed"}:
+            fields = ("outcome",) if event_type == "turn.completed" else ("step_count",)
+            audit.append(
+                event_type,
+                {field: payload[field] for field in fields if field in payload},
+                correlation_id=turn_id or self.session_id,
+                actor=self.actor,
+                turn_id=turn_id,
+                plan_id=plan_id,
+            )
         if self.event_bus is None:
             return
         evt = Event(

@@ -129,8 +129,14 @@ func TestStatePreservingModelSwitch(t *testing.T) {
 		t.Fatal("expected model picker to close after selection")
 	}
 
-	// STATE PRESERVATION CHECKS:
-	// Active model changed:
+	if model.ActiveModel != "nvidia/nemotron-3-ultra-550b-a55b" {
+		t.Fatalf("unacknowledged model change appeared active: %s", model.ActiveModel)
+	}
+	model.handleCoreFrame(&protocol.StatusFrame{
+		DatabaseName: model.DatabaseName, ConnectionID: model.ConnectionID,
+		Mode: model.Mode, AccessLevel: model.AccessLevel, ActiveModel: switchFrame.Model,
+	})
+	// The acknowledged model changes while database and workspace state persist.
 	if model.ActiveModel != "stepfun-ai/step-5-preview" {
 		t.Fatalf("expected ActiveModel stepfun-ai/step-5-preview, got %s", model.ActiveModel)
 	}
@@ -147,7 +153,7 @@ func TestStatePreservingModelSwitch(t *testing.T) {
 	if len(model.ActivePlan) != 1 || model.ActivePlan[0].Description != "Existing plan step" {
 		t.Fatalf("plan state corrupted: %+v", model.ActivePlan)
 	}
-	if len(model.Cards) < 2 || model.Cards[0].Summary != "Existing history item" {
+	if len(model.Cards) != 1 || model.Cards[0].Summary != "Existing history item" {
 		t.Fatalf("history cards corrupted: %+v", model.Cards)
 	}
 }

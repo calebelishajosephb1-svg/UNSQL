@@ -94,6 +94,21 @@
           "title": "Answer",
           "type": "string"
         },
+        "answers": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Answers"
+        },
         "frame_id": {
           "title": "Frame Id",
           "type": "string"

@@ -2,10 +2,28 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
 )
+
+func displayCell(cell any) string {
+	if cell == nil {
+		return "NULL"
+	}
+	var text strings.Builder
+	for _, r := range fmt.Sprint(cell) {
+		if unicode.IsControl(r) {
+			escaped := strconv.QuoteRuneToASCII(r)
+			text.WriteString(escaped[1 : len(escaped)-1])
+		} else {
+			text.WriteRune(r)
+		}
+	}
+	return text.String()
+}
 
 // GridModel manages the 2D windowed tabular result view (Packet 10.10, EXECUTION.md).
 type GridModel struct {

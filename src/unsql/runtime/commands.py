@@ -33,6 +33,9 @@ from unsql.domain.contracts import (
 from unsql.domain.errors import ErrorCode, PolicyError
 from unsql.engines.base import EngineAdapter
 from unsql.runtime.grounding import GroundingSnapshot
+from unsql.sql.analyzer import analyze_statement
+from unsql.sql.parser import parse_statement
+from unsql.sql.validator import ensure_valid_for_execution
 
 
 def compute_sha256(text: str) -> str:
@@ -421,7 +424,7 @@ class CommandHandler:
         if cmd_lower == "/errors":
             return self._handle_errors(cmd)
         if cmd_lower == "/explain":
-            return self._handle_explain(adapter, args, cmd)
+            return self._handle_explain(adapter, raw[len(cmd) :].strip(), cmd, snapshot)
         if cmd_lower == "/more":
             return CommandResult(success=True, output=self.paging.next_page(), command_name=cmd)
         if cmd_lower == "/prev":
@@ -441,6 +444,12 @@ class CommandHandler:
         if cmd_lower == ".quit":
             return CommandResult(success=True, output="Session ended.", command_name=cmd)
         if cmd_lower == "/trust-function":
+            if adapter.context.engine == "oracle":
+                return CommandResult(
+                    success=False,
+                    output="Pinning Oracle functions is unavailable under the current policy.",
+                    command_name=cmd,
+                )
             return CommandResult(
                 success=True,
                 output=(
@@ -733,16 +742,16 @@ class CommandHandler:
                 command_name=cmd,
             )
         target = args[0].strip().lower()
-        dialect = (
-            adapter.context.capabilities.write_observation and adapter.context.engine
-        ) or "sqlite"
+        dialect = adapter.context.engine
 
         source_code: str | None = None
         obj_kind = "object"
         raw_conn = getattr(adapter, "raw_connection", None)
 
         if raw_conn is not None:
-            if dialect == "sqlite":
+            if dialect == "oracle":
+                obj_kind, source_code = self._oracle_source(raw_conn, target.upper())
+            elif dialect == "sqlite":
                 with contextlib.suppress(Exception):
                     cur = raw_conn.cursor()
                     cur.execute(
@@ -810,6 +819,23 @@ class CommandHandler:
         )
         return CommandResult(success=True, output=out, command_name=cmd, args=args)
 
+    @staticmethod
+    def _oracle_source(connection: Any, name: str) -> tuple[str, str | None]:
+        with connection.cursor() as cur:
+            cur.execute("SELECT text FROM user_views WHERE view_name = :name", {"name": name})
+            row = cur.fetchone()
+            if row:
+                return "view query", row[0]
+            cur.execute(
+                "SELECT type, text FROM user_source WHERE name = :name ORDER BY type, line",
+                {"name": name},
+            )
+            rows = cur.fetchall()
+        kinds = {kind for kind, _ in rows}
+        if len(kinds) != 1:
+            return "object", None
+        return kinds.pop().lower(), "".join(line for _, line in rows if line is not None)
+
     def _handle_errors(self, cmd: str) -> CommandResult:
         err = self.error_tracker.get_last_error()
         if not err:
@@ -837,50 +863,49 @@ class CommandHandler:
 
         return CommandResult(success=True, output="\n".join(lines), command_name=cmd)
 
-    def _handle_explain(self, adapter: EngineAdapter, args: list[str], cmd: str) -> CommandResult:
-        if not args:
+    def _handle_explain(
+        self, adapter: EngineAdapter, stmt: str, cmd: str, snapshot: SchemaSnapshot
+    ) -> CommandResult:
+        if not stmt:
             return CommandResult(
                 success=False,
                 output="Usage: /explain <query> (e.g. /explain SELECT * FROM accounts)",
                 command_name=cmd,
             )
-        stmt = " ".join(args).strip()
-        dialect = (
-            adapter.context.capabilities.write_observation and adapter.context.engine
-        ) or "sqlite"
-        raw_conn = getattr(adapter, "raw_connection", None)
-        if raw_conn is None:
+        explain = getattr(adapter, "explain", None)
+        if not callable(explain):
             return CommandResult(
                 success=False,
-                output="Cannot explain query: No active database connection.",
+                output=f"Estimated plans are unavailable for {adapter.context.engine}.",
                 command_name=cmd,
-                args=args,
             )
 
         try:
+            dialect = adapter.context.engine
+            parsed = parse_statement(stmt, dialect=dialect)
+            analyzed = analyze_statement(parsed, schema_snapshot=snapshot, dialect=dialect)
+            if analyzed.risk_class != "read":
+                return CommandResult(
+                    success=False,
+                    output="Explain requires a single read-only query.",
+                    command_name=cmd,
+                )
+            ensure_valid_for_execution(analyzed, snapshot, parsed_statement=parsed)
+            result = explain(stmt)
             if dialect == "sqlite":
-                cur = raw_conn.cursor()
-                cur.execute(f"EXPLAIN QUERY PLAN {stmt};")
-                rows = cur.fetchall()
-                cur.close()
-                lines = [f"{r[0]} | {r[1]} | {r[2]} | {r[3]}" for r in rows]
-                out = "EXPLAIN QUERY PLAN:\nid | parent | notused | detail\n" + "\n".join(lines)
-                return CommandResult(success=True, output=out, command_name=cmd, args=args)
-
-            # PostgreSQL
-            with raw_conn.cursor() as cur:
-                cur.execute(f"EXPLAIN {stmt};")
-                rows = cur.fetchall()
-                lines = [str(r.get("QUERY PLAN") if isinstance(r, dict) else r[0]) for r in rows]
-                out = "EXPLAIN:\n" + "\n".join(lines)
-                return CommandResult(success=True, output=out, command_name=cmd, args=args)
+                details = "\n".join(" | ".join(line.split("|", 3)) for line in result)
+                output = f"EXPLAIN QUERY PLAN:\nid | parent | notused | detail\n{details}"
+            elif dialect == "postgres" and isinstance(result, list):
+                output = "EXPLAIN:\n" + "\n".join(str(line) for line in result)
+            else:
+                output = "Estimated plan\n" + str(result)
+            return CommandResult(success=True, output=output, command_name=cmd)
         except Exception as ex:
             self.error_tracker.record_error(str(ex), sql=stmt)
             return CommandResult(
                 success=False,
                 output=f"EXPLAIN failed: {ex}",
                 command_name=cmd,
-                args=args,
             )
 
     def _get_help(self) -> str:

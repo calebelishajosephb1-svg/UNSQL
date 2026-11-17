@@ -98,6 +98,15 @@ type CoreDisconnectedMsg struct {
 	Err error
 }
 
+type coreSendErrorMsg struct{ err error }
+
+func sendFrame(sess session.Session, frame protocol.ClientFrame) tea.Msg {
+	if err := sess.Send(frame); err != nil {
+		return coreSendErrorMsg{err: err}
+	}
+	return nil
+}
+
 // Model is the Bubble Tea model managing client state without blocking I/O.
 type Model struct {
 	Sess session.Session
@@ -110,6 +119,7 @@ type Model struct {
 	DatabaseName  string
 	DatabaseUser  string
 	EngineName    string
+	EngineVersion string
 	Mode          string // Two-axis: Workflow axis ("plan" vs "build")
 	AccessLevel   string // Two-axis: Safety axis ("read-only (policy)" vs "unrestricted")
 	ActiveModel   string
@@ -117,6 +127,7 @@ type Model struct {
 	// Turn and in-flight tracking
 	InFlightTurn          bool
 	ActiveTurnID          string
+	ActiveRequestID       string
 	CancellationRequested bool
 	CtrlCPressedOnce      bool
 
@@ -130,11 +141,13 @@ type Model struct {
 	ActivePlan                     []PlanStep
 	PendingApproval                *ApprovalState
 	ActiveModelPicker              *ModelPickerState
+	ActiveProfilePicker            *ModelPickerState
 	ActiveConnectionForm           *ConnectionFormState
 	ActiveExportDialog             *ExportDialogState
 	ActiveClarification            *ClarificationState
 	PendingClarificationQuestionID string
 	CommandPopoverIndex            int
+	CommandPanel                   *commandPanel
 
 	// Text input component
 	Input textinput.Model
@@ -161,9 +174,9 @@ type Model struct {
 func New(sess session.Session) Model {
 	ti := textinput.New()
 	ti.Prompt = ""
-	ti.Placeholder = "Ask anything or run SQL... \"Show top customers\""
+	ti.Placeholder = "Type a request or SQL…"
 	ti.Focus()
-	ti.CharLimit = 2000
+	ti.CharLimit = 16000
 	ti.SetWidth(70)
 
 	return Model{
@@ -172,12 +185,10 @@ func New(sess session.Session) Model {
 		Stage:        StageHome,
 		Focus:        FocusInput,
 		Grid:         NewGridModel(nil, nil, "plan"),
-		DatabaseName: "ecommerce_prod",
-		DatabaseUser: "unsql_admin",
-		EngineName:   "postgres",
+		DatabaseName: "none",
 		Mode:         "plan",
 		AccessLevel:  "read-only (policy)",
-		ActiveModel:  "nvidia/nemotron-3-ultra",
+		ActiveModel:  "unconfigured",
 		Input:        ti,
 		SelectedCard: -1,
 		Width:        92,
@@ -203,8 +214,7 @@ func sendClientHelloCmd(sess session.Session) tea.Cmd {
 			ClientName:    "unsql-tui",
 			ClientVersion: "0.2.0",
 		}
-		_ = sess.Send(hello)
-		return nil
+		return sendFrame(sess, hello)
 	}
 }
 
@@ -217,8 +227,7 @@ func sendSubmitCmd(sess session.Session, requestID string, prompt string) tea.Cm
 			RequestID:     requestID,
 			Prompt:        prompt,
 		}
-		_ = sess.Send(frame)
-		return nil
+		return sendFrame(sess, frame)
 	}
 }
 
@@ -230,8 +239,7 @@ func sendCancelCmd(sess session.Session, requestID string) tea.Cmd {
 			Type:          "cancel",
 			RequestID:     requestID,
 		}
-		_ = sess.Send(cancel)
-		return nil
+		return sendFrame(sess, cancel)
 	}
 }
 
@@ -243,8 +251,7 @@ func sendCommandCmd(sess session.Session, commandLine string) tea.Cmd {
 			Type:          "command",
 			CommandLine:   commandLine,
 		}
-		_ = sess.Send(cmdFrame)
-		return nil
+		return sendFrame(sess, cmdFrame)
 	}
 }
 
@@ -258,8 +265,7 @@ func sendClarificationResponseCmd(sess session.Session, requestID, questionID, a
 			QuestionID:    questionID,
 			Answer:        answer,
 		}
-		_ = sess.Send(frame)
-		return nil
+		return sendFrame(sess, frame)
 	}
 }
 
@@ -295,6 +301,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyPressMsg:
+		if m.CommandPanel != nil {
+			switch msg.String() {
+			case "esc", "q", "enter":
+				m.CommandPanel = nil
+			case "up":
+				m.CommandPanel.offset = max(0, m.CommandPanel.offset-1)
+			case "down":
+				m.CommandPanel.offset++
+			case "pgup":
+				m.CommandPanel.offset = max(0, m.CommandPanel.offset-8)
+			case "pgdown":
+				m.CommandPanel.offset += 8
+			}
+			return m, nil
+		}
 		// 1. Model Picker Modal
 		if m.ActiveModelPicker != nil {
 			if msg.String() == "ctrl+c" {
@@ -303,16 +324,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			selectedModel, closed, cmd := m.ActiveModelPicker.Update(msg)
 			if selectedModel != "" {
-				m.ActiveModel = selectedModel
-				if m.Stage == StageWorkstation || len(m.Cards) > 0 {
-					m.Cards = append(m.Cards, Card{
-						ID:      generateID("crd"),
-						Type:    CardEvent,
-						Header:  "[MODEL SWITCHED]",
-						Summary: fmt.Sprintf("Active model switched to %s (connection and session state preserved)", selectedModel),
-					})
-					m.SelectedCard = len(m.Cards) - 1
-				}
 				m.ActiveModelPicker = nil
 				return m, sendSwitchModelCmd(m.Sess, selectedModel)
 			}
@@ -323,7 +334,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 
-		// 2. Database Connection Setup Modal
+		if m.ActiveProfilePicker != nil {
+			if msg.String() == "ctrl+c" {
+				m.Done = true
+				return m, tea.Quit
+			}
+			profile, closed, cmd := m.ActiveProfilePicker.Update(msg)
+			if closed {
+				m.ActiveProfilePicker = nil
+			}
+			if profile != "" {
+				m.InFlightTurn = true
+				return m, sendSwitchConnectionCmd(m.Sess, profile)
+			}
+			return m, cmd
+		}
+
+		// Legacy cores accepted the connection form by profile alias.
 		if m.ActiveConnectionForm != nil {
 			if msg.String() == "ctrl+c" {
 				m.Done = true
@@ -331,19 +358,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			cfg, closed, cmd := m.ActiveConnectionForm.Update(msg)
 			if cfg != nil {
-				m.EngineName = cfg.Engine
-				m.DatabaseName = cfg.Database
-				if m.Stage == StageWorkstation || len(m.Cards) > 0 {
-					m.Cards = append(m.Cards, Card{
-						ID:      generateID("crd"),
-						Type:    CardEvent,
-						Header:  "[CONNECTION SWITCHED]",
-						Summary: fmt.Sprintf("Connecting to %s (%s)", cfg.Database, cfg.Engine),
-					})
-					m.SelectedCard = len(m.Cards) - 1
-				}
 				m.ActiveConnectionForm = nil
-				return m, sendSwitchConnectionCmd(m.Sess, cfg.ConnectionID)
+				return m, sendSwitchConnectionCmd(m.Sess, cfg.Database)
 			}
 			if closed {
 				m.ActiveConnectionForm = nil
@@ -361,18 +377,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			req, closed, cmd := m.ActiveExportDialog.Update(msg)
 			if req != nil {
 				m.ActiveExportDialog = nil
-				m.Stage = StageWorkstation
-				cmdStr := fmt.Sprintf("/export %s %s", req.Filename, req.Query)
-				m.Cards = append(m.Cards, Card{
-					ID:      generateID("crd"),
-					Type:    CardUserInput,
-					Header:  "> " + cmdStr,
-					Summary: fmt.Sprintf("Exporting query to %s", req.Filename),
-				})
-				m.SelectedCard = len(m.Cards) - 1
-				m.InFlightTurn = true
-				m.ActiveTurnID = generateID("turn")
-				m.OutcomeMessage = ""
+				cmdStr := fmt.Sprintf("/export %q %s", req.Filename, req.Query)
 				return m, sendCommandCmd(m.Sess, cmdStr)
 			}
 			if closed {
@@ -388,10 +393,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.Done = true
 				return m, tea.Quit
 			}
+			if len(m.ActiveClarification.Group) > 0 {
+				clarification := m.ActiveClarification
+				commit, cancel, cmd := clarification.updateGroup(msg)
+				if cancel {
+					m.ActiveClarification = nil
+					return m, sendCancelCmd(m.Sess, m.requestID())
+				}
+				if commit {
+					m.ActiveClarification = nil
+					return m, func() tea.Msg {
+						return sendFrame(m.Sess, &protocol.ClarificationResponseFrame{
+							SchemaVersion: protocol.ProtocolVersion, FrameID: generateID("frm"),
+							Type: "clarification_response", RequestID: m.requestID(),
+							QuestionID: clarification.QuestionID, Answers: clarification.Answers,
+						})
+					}
+				}
+				return m, cmd
+			}
 			chosen, closed, cmd := m.ActiveClarification.Update(msg)
 			if chosen != "" {
 				questionID := m.ActiveClarification.QuestionID
-				turnID := m.ActiveClarification.TurnID
+				requestID := m.ActiveRequestID
+				if requestID == "" {
+					requestID = m.ActiveClarification.TurnID
+				}
 				m.Cards = append(m.Cards, Card{
 					ID:      generateID("crd"),
 					Type:    CardUserInput,
@@ -400,11 +427,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				})
 				m.SelectedCard = len(m.Cards) - 1
 				m.ActiveClarification = nil
-				return m, sendClarificationResponseCmd(m.Sess, turnID, questionID, chosen)
+				return m, sendClarificationResponseCmd(m.Sess, requestID, questionID, chosen)
 			}
 			if closed {
 				m.ActiveClarification = nil
-				return m, nil
+				return m, sendCancelCmd(m.Sess, m.requestID())
 			}
 			return m, cmd
 		}
@@ -438,7 +465,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.PendingApproval = nil
 				m.State = StateInFlight
 
-				return m, sendApprovalResponseCmd(m.Sess, m.ActiveTurnID, challengeID, approved, typed)
+				return m, sendApprovalResponseCmd(m.Sess, m.requestID(), challengeID, approved, typed)
 			}
 			return m, cmd
 		}
@@ -446,6 +473,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// 6. Focus Engine: Record Inspector Modal (EXECUTION.md §5.1)
 		if m.Focus == FocusInspector {
 			switch msg.String() {
+			case "c":
+				return m, tea.SetClipboard(m.LastSQL)
 			case "esc", "q":
 				m.Focus = FocusTable
 				return m, nil
@@ -465,6 +494,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// 7. Focus Engine: 2D Data Grid Navigation (EXECUTION.md §5.1, §5.2)
 		if m.Focus == FocusTable {
 			switch msg.String() {
+			case "c":
+				return m, tea.SetClipboard(m.LastSQL)
 			case "esc", "i":
 				m.Focus = FocusInput
 				m.Grid.HasFocus = false
@@ -545,18 +576,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.Input.CursorEnd()
 						return m, nil
 					}
+				case "esc":
+					m.Input.Reset()
+					return m, nil
 				}
 			}
 		}
 
 		keyStr := msg.String()
 		switch keyStr {
+		case "ctrl+y":
+			if m.LastSQL != "" && m.Stage == StageWorkstation {
+				return m, tea.SetClipboard(m.LastSQL)
+			}
 		case "ctrl+m":
 			m.ActiveModelPicker = NewModelPickerState(nil)
 			return m, nil
 
 		case "ctrl+o":
-			m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
+			if !m.InFlightTurn {
+				m.InFlightTurn = true
+				return m, sendCommandCmd(m.Sess, "/connect")
+			}
 			return m, nil
 
 		case "ctrl+e":
@@ -578,7 +619,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.InFlightTurn {
 				m.CancellationRequested = true
 				m.OutcomeMessage = "[cancellation requested — press ctrl+c again to quit]"
-				return m, sendCancelCmd(m.Sess, m.ActiveTurnID)
+				return m, sendCancelCmd(m.Sess, m.requestID())
 			}
 			m.OutcomeMessage = "[press ctrl+c again or q to quit]"
 			return m, nil
@@ -610,7 +651,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// If user typed a slash prefix and selected a command from popover without args
 				if strings.HasPrefix(inputVal, "/") && !strings.Contains(inputVal, " ") {
 					matched := FilterSlashCommands(inputVal)
-					if len(matched) > 0 && m.CommandPopoverIndex > 0 && m.CommandPopoverIndex < len(matched) {
+					if !isSlashAlias(inputVal) && len(matched) > 0 && m.CommandPopoverIndex < len(matched) &&
+						(m.CommandPopoverIndex > 0 || matched[0].Command != inputVal) {
 						inputVal = matched[m.CommandPopoverIndex].Command
 					}
 				}
@@ -627,9 +669,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.Cards = nil
 					m.ActivePlan = nil
 					m.Grid = NewGridModel(nil, nil, m.Mode)
+					m.Focus = FocusInput
 					m.LastPrompt = ""
 					m.LastSQL = ""
 					m.OutcomeMessage = ""
+					m.LastOutcome = ""
 					return m, nil
 				}
 
@@ -640,8 +684,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, tea.Quit
 
 				case bare == "connect":
-					m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
-					return m, nil
+					m.InFlightTurn = true
+					return m, sendCommandCmd(m.Sess, "/connect")
 
 				case bare == "model" || bare == "models":
 					m.ActiveModelPicker = NewModelPickerState(nil)
@@ -650,17 +694,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case bare == "export" || bare == "to_csv" || bare == "to-csv":
 					m.ActiveExportDialog = NewExportDialogState(m.getLastSelectQuery(), "export.csv")
 					return m, nil
-				}
-
-				// Transition to Stage 2: Post-Query Workstation
-				m.Stage = StageWorkstation
-				m.LastPrompt = inputVal
-
-				cleanUpper := strings.ToUpper(inputVal)
-				if strings.HasPrefix(cleanUpper, "SELECT") || strings.HasPrefix(cleanUpper, "WITH") ||
-					strings.HasPrefix(cleanUpper, "INSERT") || strings.HasPrefix(cleanUpper, "UPDATE") ||
-					strings.HasPrefix(cleanUpper, "DELETE") || strings.HasPrefix(cleanUpper, "CREATE") {
-					m.LastSQL = inputVal
 				}
 
 				switch {
@@ -677,28 +710,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.SelectedCard = len(m.Cards) - 1
 					return m, sendCommandCmd(m.Sess, inputVal)
 
-				case bare == "disconnect":
-					m.Cards = append(m.Cards, Card{
-						ID:      generateID("crd"),
-						Type:    CardEvent,
-						Header:  "[DISCONNECT]",
-						Summary: "Disconnected active connection. Database set to (none).",
-					})
-					m.DatabaseName = "(none)"
-					m.ConnectionID = ""
-					m.SelectedCard = len(m.Cards) - 1
-					m.OutcomeMessage = "anything else?"
-					return m, sendCommandCmd(m.Sess, "/disconnect")
-
 				case strings.HasPrefix(bare, "set apikey") || strings.HasPrefix(bare, "set api-key"):
-					m.Cards = append(m.Cards, Card{
-						ID:      generateID("crd"),
-						Type:    CardEvent,
-						Header:  "[RESERVED: SET APIKEY]",
-						Summary: "API keys are configured via environment variables or keyring references (D-33). Raw secrets are never accepted in the client. Use Ctrl+M or /model to select models.",
-					})
-					m.SelectedCard = len(m.Cards) - 1
-					m.OutcomeMessage = "anything else?"
+					m.CommandPanel = &commandPanel{
+						command: "Provider credentials",
+						output:  "Set a provider environment variable or keyring reference locally, then use /model.",
+						ok:      true,
+					}
 					return m, nil
 
 				case bare == "list":
@@ -743,6 +760,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 
 				// If command starts with '/' or '.', send as CommandFrame with zero client business logic (D-128, Packet 10.11)
+				if bare == "disconnect" {
+					inputVal = "/disconnect"
+				}
 				if strings.HasPrefix(inputVal, "/") || strings.HasPrefix(inputVal, ".") {
 					m.InFlightTurn = true
 					m.ActiveTurnID = generateID("turn")
@@ -761,8 +781,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, sendCommandCmd(m.Sess, inputVal)
 				}
 
+				m.Stage = StageWorkstation
+				m.LastPrompt = inputVal
+				m.LastSQL = ""
+				m.Grid = NewGridModel(nil, nil, m.Mode)
+				m.ActivePlan = nil
+				m.ThoughtTrace = ""
+				m.ThoughtDetails = nil
+				m.Focus = FocusInput
 				m.InFlightTurn = true
-				m.ActiveTurnID = generateID("turn")
+				m.ActiveRequestID = generateID("req")
+				m.ActiveTurnID = m.ActiveRequestID
 				m.OutcomeMessage = ""
 				m.CtrlCPressedOnce = false
 				m.CancellationRequested = false
@@ -775,7 +804,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				})
 				m.SelectedCard = len(m.Cards) - 1
 
-				return m, sendSubmitCmd(m.Sess, m.ActiveTurnID, inputVal)
+				return m, sendSubmitCmd(m.Sess, m.ActiveRequestID, inputVal)
 			}
 
 			// If input is empty and a card is selected, toggle expansion
@@ -886,6 +915,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleCoreFrame(msg.Frame)
 		return m, waitForFrameCmd(m.Sess.Incoming())
 
+	case coreSendErrorMsg:
+		m.InFlightTurn = false
+		m.ActiveTurnID = ""
+		m.ActiveRequestID = ""
+		m.State = StateDisconnected
+		m.OutcomeMessage = "[DISCONNECTED] Could not send request to the core."
+		return m, nil
+
 	case CoreDisconnectedMsg:
 		m.State = StateDisconnected
 		if m.InFlightTurn {
@@ -933,14 +970,23 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		m.Mode = f.Mode
 		m.Grid.WorkflowMode = f.Mode
 		m.AccessLevel = f.AccessLevel
+		m.EngineName, m.EngineVersion, m.DatabaseUser = f.Engine, f.EngineVersion, f.DatabaseUser
 
 	case *protocol.StatusFrame:
+		if m.ConnectionID != "" && m.ConnectionID != f.ConnectionID {
+			m.Grid = NewGridModel(nil, nil, f.Mode)
+			m.LastSQL = ""
+			m.ActivePlan = nil
+		}
 		m.ConnectionID = f.ConnectionID
 		m.DatabaseName = f.DatabaseName
 		m.Mode = f.Mode
 		m.Grid.WorkflowMode = f.Mode
 		m.AccessLevel = f.AccessLevel
 		m.ActiveModel = f.ActiveModel
+		if f.Engine != "" || f.DatabaseName == "(none)" {
+			m.EngineName, m.EngineVersion, m.DatabaseUser = f.Engine, f.EngineVersion, f.DatabaseUser
+		}
 
 		if f.ActiveTurnID != nil && *f.ActiveTurnID != "" {
 			m.InFlightTurn = true
@@ -958,7 +1004,7 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 			}
 		}
 
-		if f.StepSummary != nil && *f.StepSummary != "" {
+		if f.StepSummary != nil && *f.StepSummary != "" && m.Stage == StageWorkstation && m.InFlightTurn {
 			summaryText := *f.StepSummary
 			m.Cards = append(m.Cards, Card{
 				ID:      generateID("crd"),
@@ -966,10 +1012,6 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 				Header:  "[STATUS]",
 				Summary: summaryText,
 			})
-			if strings.Contains(summaryText, "Turn finished") {
-				m.OutcomeMessage = "anything else?"
-				m.InFlightTurn = false
-			}
 		}
 
 	case *protocol.EventFrame:
@@ -993,7 +1035,7 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 
 	case *protocol.ClarificationRequestFrame:
 		m.Stage = StageWorkstation
-		if len(f.Options) > 0 {
+		if len(f.Options) > 0 || f.InputType != nil || len(f.Questions) > 0 {
 			m.ActiveClarification = NewClarificationState(f)
 		} else {
 			m.PendingClarificationQuestionID = f.QuestionID
@@ -1007,11 +1049,14 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		})
 
 	case *protocol.ErrorFrame:
-		m.Stage = StageWorkstation
 		m.LastOutcome = OutcomeFailed
 		m.OutcomeMessage = fmt.Sprintf("[FAILED] %s", f.Message)
 		m.InFlightTurn = false
 		m.ActiveTurnID = ""
+		m.ActiveRequestID = ""
+		if m.HandshakeDone && m.State != StateDisconnected {
+			m.State = StateConnected
+		}
 		m.Cards = append(m.Cards, Card{
 			ID:      generateID("crd"),
 			Type:    CardEvent,
@@ -1022,6 +1067,10 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 }
 
 func (m *Model) processEventFrame(f *protocol.EventFrame) {
+	if requestID, _ := f.Payload["request_id"].(string); requestID != "" &&
+		requestID != m.ActiveRequestID {
+		return
+	}
 	if sqlStr, ok := f.Payload["sql"].(string); ok && sqlStr != "" {
 		m.LastSQL = sqlStr
 	} else if stmtStr, ok := f.Payload["statement_sql"].(string); ok && stmtStr != "" {
@@ -1029,6 +1078,32 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 	}
 
 	switch f.EventType {
+	case "profile_result":
+		success, _ := f.Payload["success"].(bool)
+		summary, _ := f.Payload["summary"].(string)
+		if !success {
+			m.CommandPanel = &commandPanel{command: "Connection unavailable", output: summary}
+		}
+	case "turn_result":
+		outcome, _ := f.Payload["outcome"].(string)
+		summary, _ := f.Payload["summary"].(string)
+		m.InFlightTurn = false
+		m.ActiveTurnID = ""
+		m.ActiveRequestID = ""
+		m.State = StateConnected
+		m.LastOutcome = outcome
+		m.OutcomeMessage = "[" + strings.ToUpper(outcome) + "] " + summary
+		m.CancellationRequested = false
+		m.CtrlCPressedOnce = false
+
+	case "turn.routed", "schema.grounded", "exec.intent", "exec.outcome", "plan.generated":
+		label := map[string]string{
+			"turn.routed": "Request routed", "schema.grounded": "Schema grounded",
+			"exec.intent": "Execution requested", "exec.outcome": "Execution returned",
+			"plan.generated": "Plan generated",
+		}[f.EventType]
+		m.ThoughtTrace = label
+		m.ThoughtDetails = append(m.ThoughtDetails, label)
 	case "plan_generated":
 		summary, _ := f.Payload["summary"].(string)
 		var steps []PlanStep
@@ -1124,7 +1199,7 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 				if rowSlice, ok := r.([]any); ok {
 					var row []string
 					for _, cell := range rowSlice {
-						row = append(row, fmt.Sprintf("%v", cell))
+						row = append(row, displayCell(cell))
 					}
 					rows = append(rows, row)
 				}
@@ -1198,11 +1273,25 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 		cmd, _ := f.Payload["command"].(string)
 		success, _ := f.Payload["success"].(bool)
 		output, _ := f.Payload["output"].(string)
+		if cmd == "/connect" {
+			m.InFlightTurn = false
+			if profiles, ok := f.Payload["profiles"].([]any); ok {
+				var names []string
+				for _, profile := range profiles {
+					if name, ok := profile.(string); ok {
+						names = append(names, name)
+					}
+				}
+				m.ActiveProfilePicker = newPicker(names, "DATABASE CONNECTIONS", "Filter profiles…")
+			} else {
+				m.ActiveConnectionForm = NewConnectionFormState(m.EngineName, m.DatabaseName)
+			}
+			return
+		}
 		header := fmt.Sprintf("[OK: %s]", cmd)
 		if !success {
 			header = fmt.Sprintf("[FAILED: %s]", cmd)
 		}
-		m.Stage = StageWorkstation
 		m.Cards = append(m.Cards, Card{
 			ID:      generateID("crd"),
 			Type:    CardEvent,
@@ -1210,9 +1299,10 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Summary: output,
 			Details: output,
 		})
+		m.CommandPanel = &commandPanel{command: cmd, output: output, ok: success}
 		m.InFlightTurn = false
 		m.ActiveTurnID = ""
-		m.OutcomeMessage = "anything else?"
+		m.ActiveRequestID = ""
 
 	case "turn_completed":
 		m.InFlightTurn = false
@@ -1247,6 +1337,13 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Summary: fmt.Sprintf("%v", f.Payload),
 		})
 	}
+}
+
+func (m Model) requestID() string {
+	if m.ActiveRequestID != "" {
+		return m.ActiveRequestID
+	}
+	return m.ActiveTurnID
 }
 
 // getLastSelectQuery scans card history backwards to find the most recent SELECT query.

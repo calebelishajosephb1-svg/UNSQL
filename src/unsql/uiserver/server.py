@@ -12,12 +12,16 @@ Implements:
 from __future__ import annotations
 
 import io
+import re
+import shlex
 import sys
 import threading
 from dataclasses import dataclass
-from typing import TextIO
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal, TextIO
 
 from unsql.domain.contracts import AuditEvent, TurnResult
+from unsql.domain.errors import UnsqlError
 from unsql.domain.ids import TurnID, generate_id
 from unsql.domain.redaction import Redactor
 from unsql.events.bus import Event
@@ -28,6 +32,8 @@ from unsql.uiserver.protocol import (
     ApprovalRequestFrame,
     ApprovalResponseFrame,
     CancelFrame,
+    ClarificationQuestion,
+    ClarificationRequestFrame,
     ClarificationResponseFrame,
     ClientFrame,
     ClientHelloFrame,
@@ -46,6 +52,20 @@ from unsql.uiserver.protocol import (
 )
 from unsql.workflow.app_service import AppService
 
+MAX_CLARIFICATION_LENGTH = 2000
+MONTHLY_AMOUNT = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?")
+TABLE_LIST = re.compile(
+    r"\b(?:create|creat|make)\s+(?:(?:[2-9]|two|three|four|five)\s+)?"
+    r"(?:tables?\s+)?([a-z_][a-z0-9_]*(?:(?:\s*,\s*|\s+and\s+)"
+    r"[a-z_][a-z0-9_]*){1,4})\b",
+    re.IGNORECASE,
+)
+SCHEMA_FIELDS = {
+    "chain": ("chain_id, name, headquarters_city", "founded_year, operating_region"),
+    "restaurant": ("restaurant_id, chain_id, name, city", "opened_on, seat_capacity"),
+    "employees": ("employee_id, restaurant_id, name, monthly_pay", "hired_on, job_title"),
+}
+
 
 @dataclass
 class _PendingChallenge:
@@ -53,6 +73,13 @@ class _PendingChallenge:
     request: ApprovalRequest
     event: threading.Event
     response: ApprovalResponse | None = None
+
+
+@dataclass
+class _PendingQuestion:
+    frame: ClarificationRequestFrame
+    event: threading.Event
+    answer: str | dict[str, str] | None = None
 
 
 class UIServer:
@@ -77,13 +104,16 @@ class UIServer:
 
         self._stdout_lock = threading.Lock()
         self._pending_challenge: _PendingChallenge | None = None
+        self._pending_question: _PendingQuestion | None = None
         self._active_cancellation_token: CancellationToken | None = None
         self._active_turn_id: str | None = None
+        self._active_request_id: str | None = None
         self._worker_thread: threading.Thread | None = None
         self._running = False
         bus = self.app_service.orchestrator.event_bus
         self._redactor = bus.redactor if bus is not None else Redactor()
         self._handshake_completed = False
+        self._extended_client = False
 
         # Configure approval callback on gateway's broker
         self._setup_approval_broker()
@@ -106,10 +136,14 @@ class UIServer:
 
     def _send_frame(self, frame: CoreFrame) -> None:
         """Scrub sensitive values and write a single protocol frame to stdout."""
-        payload = frame.model_dump(mode="json")
-        line = serialize_frame(
-            type(frame).model_validate(self._scrub_frame_values(payload))
-        )
+        legacy_fields: set[str] = set()
+        if not self._extended_client:
+            if isinstance(frame, (CoreHelloAckFrame, StatusFrame)):
+                legacy_fields = {"engine", "engine_version", "database_user"}
+            elif isinstance(frame, ClarificationRequestFrame):
+                legacy_fields = {"input_type", "questions"}
+        payload = frame.model_dump(mode="json", exclude=legacy_fields)
+        line = serialize_frame(type(frame).model_validate(self._scrub_frame_values(payload)))
         with self._stdout_lock:
             self.stdout.write(line)
             self.stdout.flush()
@@ -145,7 +179,9 @@ class UIServer:
                 event_type="query_result",
                 payload={
                     "turn_id": turn_result.turn_id,
+                    "request_id": self._active_request_id,
                     "step_id": step["step_id"],
+                    "sql": step.get("sql", ""),
                     "columns": self._redactor.redact(columns),
                     "rows": [[row.get(column) for column in columns] for row in rows],
                     "truncated": step.get("truncated", False),
@@ -163,7 +199,7 @@ class UIServer:
     def _send_status(self, *, step_summary: str | None = None) -> None:
         """Emit current status frame."""
         two_axis = self.app_service.get_status()
-        conn_info = self.app_service.get_connection_info()
+        conn_info = self.app_service.get_connection_info(include_tables=False)
 
         frame = StatusFrame(
             frame_id=generate_id("frm_"),
@@ -174,6 +210,9 @@ class UIServer:
             active_model=self.app_service.get_model(),
             active_turn_id=self._active_turn_id,
             step_summary=step_summary,
+            engine=conn_info["engine"],
+            engine_version=conn_info["version"],
+            database_user=conn_info["user"],
         )
         self._send_frame(frame)
 
@@ -191,6 +230,7 @@ class UIServer:
                 "turn_id": turn_id,
                 "step_id": step_id,
                 **payload,
+                "request_id": self._active_request_id,
             },
         )
         self._send_frame(frame)
@@ -212,7 +252,9 @@ class UIServer:
         undo_reason = None if undo_available else "Destructive operations cannot be rolled back"
         verification_plan = f"Verify state of {', '.join(req.target_resources)}"
         if req.target_row_count is not None:
-            verification_plan += f". Target preview: {req.target_row_count:,} rows visible before approval"
+            verification_plan += (
+                f". Target preview: {req.target_row_count:,} rows visible before approval"
+            )
 
         # Emit ApprovalRequestFrame to client
         frame = ApprovalRequestFrame(
@@ -279,8 +321,10 @@ class UIServer:
 
     def _handle_hello(self, frame: ClientHelloFrame) -> None:
         """Handle client handshake."""
+        version = re.match(r"^(\d{1,4})\.(\d{1,4})(?:\.|$)", frame.client_version)
+        self._extended_client = bool(version and tuple(map(int, version.groups())) >= (0, 2))
         two_axis = self.app_service.get_status()
-        conn_info = self.app_service.get_connection_info()
+        conn_info = self.app_service.get_connection_info(include_tables=False)
 
         ack = CoreHelloAckFrame(
             frame_id=generate_id("frm_"),
@@ -290,6 +334,9 @@ class UIServer:
             database_name=conn_info.get("database", "default"),
             mode=two_axis.workflow_mode,
             access_level=f"{two_axis.access} ({two_axis.access_enforced_by})",
+            engine=conn_info["engine"],
+            engine_version=conn_info["version"],
+            database_user=conn_info["user"],
         )
         self._handshake_completed = True
         self._send_frame(ack)
@@ -297,6 +344,13 @@ class UIServer:
 
     def _handle_submit_request(self, frame: SubmitRequestFrame) -> None:
         """Handle client prompt or direct query submission."""
+        if not self.app_service.database_connected:
+            self._send_error(
+                "database_disconnected",
+                "Connect to a profile before running a query.",
+                recoverable=True,
+            )
+            return
         if self._worker_thread is not None and self._worker_thread.is_alive():
             self._send_error(
                 "busy",
@@ -309,6 +363,7 @@ class UIServer:
         self._active_cancellation_token = token
         turn_id = TurnID.generate().value
         self._active_turn_id = turn_id
+        self._active_request_id = frame.request_id
 
         self._send_status(step_summary=f"Executing: {frame.prompt}")
 
@@ -321,19 +376,36 @@ class UIServer:
                     cmd_res = self.app_service.execute_command(clean)
                     outcome = "Success" if cmd_res.success else "Failed"
                     summary = cmd_res.output
-                else:
+                elif (prepared := self._prepare_request(clean, turn_id)) is not None:
                     turn_res = self.app_service.execute_turn(
-                        clean, cancellation_token=token, turn_id=turn_id
+                        prepared, cancellation_token=token, turn_id=turn_id
                     )
                     outcome = turn_res.outcome
                     summary = turn_res.summary
                     self._send_query_results(turn_res)
+                else:
+                    outcome = "Cancelled"
+                    summary = "The request stopped before generating SQL."
             except Exception as exc:
                 outcome = "Failed"
-                summary = str(exc)
-                self._send_error("execution_error", summary, recoverable=True)
+                summary = (
+                    str(exc) if isinstance(exc, UnsqlError) else "The request could not complete."
+                )
             finally:
+                self._send_frame(
+                    EventFrame(
+                        frame_id=generate_id("frm_"),
+                        event_type="turn_result",
+                        payload={
+                            "request_id": frame.request_id,
+                            "turn_id": turn_id,
+                            "summary": summary,
+                            "outcome": outcome,
+                        },
+                    )
+                )
                 self._active_turn_id = None
+                self._active_request_id = None
                 self._active_cancellation_token = None
                 self._send_status(step_summary=f"Turn finished ({outcome}): {summary}")
 
@@ -343,6 +415,143 @@ class UIServer:
             daemon=True,
         )
         self._worker_thread.start()
+
+    def _ask(
+        self,
+        turn_id: str,
+        text: str,
+        *,
+        options: list[str] | None = None,
+        input_type: Literal["text", "positive_number"] | None = None,
+    ) -> str | None:
+        frame = ClarificationRequestFrame(
+            frame_id=generate_id("frm_"),
+            question_id=generate_id("qst_"),
+            turn_id=turn_id,
+            question_text=text,
+            options=options,
+            input_type=input_type,
+        )
+        answer = self._await_answer(frame)
+        return answer if isinstance(answer, str) else None
+
+    def _await_answer(self, frame: ClarificationRequestFrame) -> str | dict[str, str] | None:
+        token = self._active_cancellation_token
+        if token is None or token.is_cancelled:
+            return None
+        pending = _PendingQuestion(frame, threading.Event())
+        self._pending_question = pending
+        if token.is_cancelled:
+            self._pending_question = None
+            return None
+        self._send_frame(frame)
+        pending.event.wait()
+        return None if token.is_cancelled else pending.answer
+
+    def _prepare_request(self, prompt: str, turn_id: str) -> str | None:
+        """Resolve equal-to-user choices before sending a natural-language plan request."""
+        # The router confirms this is NL so SQL literals containing these words stay untouched.
+        decision = self.app_service.orchestrator.router.route(
+            prompt, dialect=self.app_service.gateway.context.engine
+        )
+        if decision.is_sql:
+            return prompt
+        switch = re.match(
+            r"(?i)^(?:ok[,\s]+)?(?:switch|swtich|shift|connect)\s+(?:to\s+)?([\w-]+)"
+            r"(?:\s*[,;.]?\s*(?:and\s+)?(.*))?$",
+            prompt,
+        )
+        if switch:
+            target, followup = switch.groups()
+            result = self.app_service.activate_profile(target)
+            self._send_frame(
+                EventFrame(
+                    frame_id=generate_id("frm_"),
+                    event_type="profile_result",
+                    payload={
+                        "summary": result.output,
+                        "success": result.success,
+                        "request_id": self._active_request_id,
+                    },
+                )
+            )
+            if not result.success or not followup:
+                return None
+            self._send_status()
+            prompt = followup
+        return self._clarify_intent(prompt, turn_id)
+
+    def _clarify_intent(self, prompt: str, turn_id: str) -> str | None:
+        folded = prompt.casefold()
+        tables = TABLE_LIST.search(prompt)
+        if tables and re.search(r"\b(?:fields?|columns?|attributes?|collumns?)\b", folded):
+            asks = re.search(
+                r"\b(?:ask|let me pick|let me choose|give me (?:field )?choices)\b", folded
+            )
+            delegates = re.search(r"\b(?:you choose|choose them yourself|decide for me)\b", folded)
+            if asks and not delegates:
+                return self._ask_schema_fields(prompt, turn_id, tables[1])
+        if re.search(r"\b(?:underpaid|under paid)\b", folded) and not re.search(
+            r"\b(?:median|grade floor|[0-9]{2,})\b", folded
+        ):
+            answer = self._ask(
+                turn_id,
+                "What counts as underpaid?",
+                options=[
+                    "Depot median monthly pay",
+                    "Employee grade floor",
+                    "Enter a monthly INR threshold",
+                ],
+            )
+            if answer is None:
+                return None
+            if answer == "Enter a monthly INR threshold":
+                threshold = self._ask(
+                    turn_id, "Monthly INR threshold (strictly below)", input_type="positive_number"
+                )
+                if threshold is None:
+                    return None
+                answer = f"strictly below {threshold} INR in monthly base pay"
+            return f"{prompt}\nOperator definition of underpaid: {answer}."
+        return prompt
+
+    def _ask_schema_fields(self, prompt: str, turn_id: str, names: str) -> str | None:
+        tables = dict.fromkeys(re.split(r"\s*,\s*|\s+and\s+", names.casefold()))
+        questions = []
+        for table in tables:
+            core, extra = SCHEMA_FIELDS.get(table, (f"{table}_id, name", "status, created_on"))
+            questions.append(
+                ClarificationQuestion(
+                    question_id=table,
+                    title=f"Fields for {table}",
+                    options={"Core fields": core, "Detailed fields": f"{core}, {extra}"},
+                )
+            )
+        if self._extended_client:
+            answers = self._await_answer(
+                ClarificationRequestFrame(
+                    frame_id=generate_id("frm_"),
+                    question_id=generate_id("qst_"),
+                    turn_id=turn_id,
+                    question_text="Choose the attributes for each proposed table.",
+                    questions=questions,
+                )
+            )
+        else:
+            answers = {}
+            for question in questions:
+                choice = self._ask(turn_id, question.title, options=list(question.options.values()))
+                if choice is None:
+                    return None
+                answers[question.question_id] = choice
+        if not isinstance(answers, dict):
+            return None
+        selected = []
+        for question in questions:
+            choice = answers[question.question_id]
+            selected.append(f"- {question.question_id}: {question.options.get(choice, choice)}")
+        selected_fields = "\n".join(selected)
+        return f"{prompt}\n\nOperator-selected table attributes:\n{selected_fields}"
 
     def _handle_approval_response(self, frame: ApprovalResponseFrame) -> None:
         """Handle client response to an approval challenge (INV-07, D-168)."""
@@ -356,7 +565,9 @@ class UIServer:
             return
 
         # Challenge ID check: must match exactly
-        if frame.challenge_id != pending.challenge_id:
+        if frame.challenge_id != pending.challenge_id or (
+            self._active_request_id is not None and frame.request_id != self._active_request_id
+        ):
             # Forged challenge ID fails closed immediately!
             self._pending_challenge = None
             pending.response = ApprovalResponse(
@@ -413,13 +624,59 @@ class UIServer:
         pending.event.set()
 
     def _handle_clarification_response(self, frame: ClarificationResponseFrame) -> None:
-        """Handle clarification answer."""
-        self._send_status(step_summary=f"Received clarification for {frame.question_id}")
+        """Accept a single typed response for the active request and question."""
+        pending = self._pending_question
+        if (
+            pending is None
+            or frame.request_id != self._active_request_id
+            or frame.question_id != pending.frame.question_id
+        ):
+            return
+        if pending.frame.questions is not None:
+            answers = frame.answers or {}
+            questions = {q.question_id: q for q in pending.frame.questions}
+            if set(answers) != set(questions) or any(
+                not value.strip()
+                or len(value) > MAX_CLARIFICATION_LENGTH
+                or (value not in questions[key].options and not questions[key].custom_allowed)
+                for key, value in answers.items()
+            ):
+                self._send_frame(pending.frame)
+                return
+            self._pending_question = None
+            pending.answer = answers
+            pending.event.set()
+            return
+        answer = frame.answer.strip()
+        if (
+            not answer
+            or len(answer) > MAX_CLARIFICATION_LENGTH
+            or (pending.frame.options is not None and answer not in pending.frame.options)
+        ):
+            self._send_frame(pending.frame)
+            return
+        if pending.frame.input_type == "positive_number":
+            try:
+                if not MONTHLY_AMOUNT.fullmatch(answer):
+                    raise InvalidOperation
+                amount = Decimal(answer)
+                if not amount.is_finite() or not Decimal(0) < amount <= Decimal(10**12):
+                    raise InvalidOperation
+                answer = format(amount, "f")
+            except InvalidOperation:
+                self._send_frame(pending.frame)
+                return
+        self._pending_question = None
+        pending.answer = answer
+        pending.event.set()
 
     def _handle_cancel(self, frame: CancelFrame) -> None:
         """Handle client cancellation request."""
+        if self._active_request_id is not None and frame.request_id != self._active_request_id:
+            return
         if self._active_cancellation_token is not None:
             self._active_cancellation_token.cancel()
+        self._wake_question()
 
         if self._pending_challenge is not None:
             pending = self._pending_challenge
@@ -435,24 +692,38 @@ class UIServer:
 
     def _handle_command(self, frame: CommandFrame) -> None:
         """Execute slash or dot command."""
-        res = self.app_service.execute_command(frame.command_line)
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            self._send_error("busy", "Wait for the current request or cancel it.", recoverable=True)
+            return
+        try:
+            self._execute_command(frame.command_line)
+        except Exception:
+            self._send_error("command_failed", "The command could not complete.", recoverable=True)
+
+    def _execute_command(self, command_line: str) -> None:
+        choose_profile = command_line.strip().lower() == "/connect"
+        res = self.app_service.execute_command("/connections" if choose_profile else command_line)
+        payload: dict[str, Any] = {
+            "command": command_line,
+            "success": res.success,
+            "output": res.output,
+        }
+        if choose_profile:
+            payload["profiles"] = sorted(self.app_service.connection_profiles)
         event_frame = EventFrame(
             frame_id=generate_id("frm_"),
             event_type="command_result",
-            payload={
-                "command": frame.command_line,
-                "success": res.success,
-                "output": res.output,
-            },
+            payload=payload,
         )
         self._send_frame(event_frame)
-        self._send_status(step_summary=f"Command executed: {frame.command_line}")
+        self._send_status()
 
     def _handle_switch_model(self, frame: SwitchModelFrame) -> None:
         """Handle AI model switch preserving state."""
         if not self.app_service.set_model(frame.model):
             self._send_error(
-                "model_unconfigured", "The selected model has no configured provider credentials.",
+                "model_unconfigured",
+                "The selected model has no configured provider credentials.",
                 recoverable=True,
             )
             self._send_status()
@@ -461,7 +732,17 @@ class UIServer:
 
     def _handle_switch_connection(self, frame: SwitchConnectionFrame) -> None:
         """Handle connection switch."""
-        self._send_status(step_summary=f"Switched connection to {frame.connection_id}")
+        self._handle_command(
+            CommandFrame(
+                frame_id=frame.frame_id, command_line=f"/use {shlex.quote(frame.connection_id)}"
+            )
+        )
+
+    def _wake_question(self) -> None:
+        pending = self._pending_question
+        self._pending_question = None
+        if pending is not None:
+            pending.event.set()
 
     def run(self) -> int:
         """Run the blocking stdio event loop until EOF or unrecoverable error."""
@@ -505,6 +786,7 @@ class UIServer:
         """Handle client EOF under unknown-outcome invariants (D-168)."""
         if self._active_cancellation_token is not None:
             self._active_cancellation_token.cancel()
+        self._wake_question()
 
         if self._pending_challenge is not None:
             pending = self._pending_challenge

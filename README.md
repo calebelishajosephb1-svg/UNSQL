@@ -252,6 +252,8 @@ go build -trimpath -o ..\..\dist\unsql-tui.exe .
 
 Run the client with `dist\unsql-tui.exe`; it starts the Python core itself (`unsql ui-server`). Windows binaries are unsigned because code-signing certificates cost money (D-167), so Windows may show a SmartScreen warning. Build from source or check the published SHA-256 checksum instead.
 
+Pass `--color` for the blue-accent workspace. `/connect` opens the saved profile picker. Set `UNSQL_CONNECTION_PROFILES` to a JSON object mapping profile names to environment variable names, such as `{"oracle-local":"UNSQL_DB"}`. The core resolves the configured locator and its credential reference when you select the profile. Set `UNSQL_DATA_DIR` to keep audit logs, reports and exports in a separate directory for a test run.
+
 Select a model in the TUI, or set `UNSQL_MODEL` in the launching shell for headless natural-language requests. SQL and local commands work without a model.
 
 ### Agent skills for the terminal client (owner-installed, optional)

@@ -160,6 +160,14 @@ class ExecutionGateway:
         """Set baseline schema snapshot for pre-execution drift checking (D-75)."""
         self._baseline_snapshot = snapshot
 
+    def activate_adapter(self, adapter: EngineAdapter) -> None:
+        """Activate an already connected profile at the boundary between turns."""
+        adapter.enforce_tickets = True
+        previous = self._adapter
+        self._adapter = adapter
+        self._baseline_snapshot = None
+        previous.disconnect()
+
     def _record_audit(  # noqa: PLR0913
         self,
         event_type: str,

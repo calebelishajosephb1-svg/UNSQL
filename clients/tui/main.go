@@ -7,6 +7,7 @@ import (
 	"os"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"unsql/tui/app"
 	"unsql/tui/session"
 )
@@ -20,6 +21,7 @@ var (
 func main() {
 	versionFlag := flag.Bool("version", false, "Print client version and exit")
 	dbFlag := flag.String("db", "", "Path to SQLite database or database DSN")
+	colorFlag := flag.Bool("color", false, "Use the blue-accent workspace theme")
 	flag.Parse()
 
 	if *versionFlag {
@@ -44,7 +46,11 @@ func main() {
 	}()
 
 	m := app.New(sess)
-	p := tea.NewProgram(m)
+	var options []tea.ProgramOption
+	if !*colorFlag {
+		options = append(options, tea.WithColorProfile(colorprofile.ASCII))
+	}
+	p := tea.NewProgram(m, options...)
 
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)

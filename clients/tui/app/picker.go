@@ -33,6 +33,7 @@ type ModelPickerState struct {
 	SelectedIndex   int
 	ScrollOffset    int
 	VisibleRows     int // Must be 7 rows per Packet 10.13(d)
+	Title           string
 }
 
 // NewModelPickerState creates an initialized model picker.
@@ -41,25 +42,30 @@ func NewModelPickerState(models []string) *ModelPickerState {
 		models = DefaultRankedModels
 	}
 
+	return newPicker(models, "MODEL SELECTOR", "Type to search models…")
+}
+
+func newPicker(items []string, title, placeholder string) *ModelPickerState {
 	ti := textinput.New()
 	ti.Prompt = ""
-	ti.Placeholder = "Type to search models..."
+	ti.Placeholder = placeholder
 	ti.CharLimit = 50
 	ti.SetWidth(30)
 	ti.Focus()
 
-	indices := make([]int, len(models))
-	for i := range models {
+	indices := make([]int, len(items))
+	for i := range items {
 		indices[i] = i
 	}
 
 	return &ModelPickerState{
-		AllModels:       models,
+		AllModels:       items,
 		FilterInput:     ti,
 		FilteredIndices: indices,
 		SelectedIndex:   0,
 		ScrollOffset:    0,
 		VisibleRows:     7, // Exactly 7 rows per Packet 10.13(d)
+		Title:           title,
 	}
 }
 
@@ -133,7 +139,7 @@ func (p *ModelPickerState) Render(width int) string {
 	}
 	innerW := boxWidth - 2
 
-	headerLeft := "┌─ MODEL SELECTOR "
+	headerLeft := "┌─ " + p.Title + " "
 	headerRight := " [Esc] Cancel ─┐"
 	midFill := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
 	if midFill < 1 {
@@ -156,7 +162,11 @@ func (p *ModelPickerState) Render(width int) string {
 
 	totalFiltered := len(p.FilteredIndices)
 	if totalFiltered == 0 {
-		lines = append(lines, boxLine("  "+StyleMuted.Render("(no models matching filter)")))
+		emptyText := "(no models matching filter)"
+		if p.Title == "DATABASE CONNECTIONS" {
+			emptyText = "No matching profiles. Configure UNSQL_CONNECTION_PROFILES locally."
+		}
+		lines = append(lines, boxLine("  "+StyleMuted.Render(emptyText)))
 		for i := 1; i < p.VisibleRows; i++ {
 			lines = append(lines, boxLine(""))
 		}
@@ -214,8 +224,7 @@ func sendSwitchModelCmd(sess session.Session, modelID string) tea.Cmd {
 			Provider:      provider,
 			Model:         modelID,
 		}
-		_ = sess.Send(frame)
-		return nil
+		return sendFrame(sess, frame)
 	}
 }
 
@@ -404,8 +413,7 @@ func sendSwitchConnectionCmd(sess session.Session, connectionID string) tea.Cmd 
 			Type:          "switch_connection",
 			ConnectionID:  connectionID,
 		}
-		_ = sess.Send(frame)
-		return nil
+		return sendFrame(sess, frame)
 	}
 }
 

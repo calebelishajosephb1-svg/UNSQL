@@ -155,12 +155,13 @@ class OracleEngineAdapter(EngineAdapter):
         context: ConnectionContext,
         *,
         enforce_tickets: bool = False,
+        config: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(context, ORACLE_CAPABILITIES, enforce_tickets=enforce_tickets)
         self._conn: oracledb.Connection | None = None
         self._in_transaction: bool = False
         self._savepoint_stack: list[str] = []
-        self._parsed_config: dict[str, Any] | None = None
+        self._parsed_config = config
 
     @property
     def raw_connection(self) -> oracledb.Connection | None:
@@ -661,6 +662,8 @@ class OracleEngineAdapter(EngineAdapter):
             "SELECT table_name, column_name, data_type, nullable, data_default "
             "FROM all_tab_columns "
             "WHERE owner = :owner "
+            "  AND table_name IN (SELECT table_name FROM all_tables WHERE owner = :owner) "
+            "  AND table_name NOT IN (SELECT mview_name FROM all_mviews WHERE owner = :owner) "
             "ORDER BY table_name, column_id",
             owner=owner,
         )

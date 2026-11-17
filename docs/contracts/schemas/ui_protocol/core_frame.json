@@ -110,6 +110,39 @@
       "title": "ApprovalRequestFrame",
       "type": "object"
     },
+    "ClarificationQuestion": {
+      "additionalProperties": false,
+      "description": "One required selection with an optional operator-supplied answer.",
+      "properties": {
+        "custom_allowed": {
+          "default": true,
+          "title": "Custom Allowed",
+          "type": "boolean"
+        },
+        "options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "object"
+        },
+        "question_id": {
+          "title": "Question Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question_id",
+        "title",
+        "options"
+      ],
+      "title": "ClarificationQuestion",
+      "type": "object"
+    },
     "ClarificationRequestFrame": {
       "additionalProperties": false,
       "description": "Core issuance of a clarifying question.",
@@ -117,6 +150,22 @@
         "frame_id": {
           "title": "Frame Id",
           "type": "string"
+        },
+        "input_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "text",
+                "positive_number"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Type"
         },
         "options": {
           "anyOf": [
@@ -140,6 +189,21 @@
         "question_text": {
           "title": "Question Text",
           "type": "string"
+        },
+        "questions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ClarificationQuestion"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Questions"
         },
         "schema_version": {
           "const": "1.0",
@@ -181,6 +245,21 @@
         },
         "database_name": {
           "title": "Database Name",
+          "type": "string"
+        },
+        "database_user": {
+          "default": "",
+          "title": "Database User",
+          "type": "string"
+        },
+        "engine": {
+          "default": "",
+          "title": "Engine",
+          "type": "string"
+        },
+        "engine_version": {
+          "default": "",
+          "title": "Engine Version",
           "type": "string"
         },
         "frame_id": {
@@ -334,6 +413,21 @@
         },
         "database_name": {
           "title": "Database Name",
+          "type": "string"
+        },
+        "database_user": {
+          "default": "",
+          "title": "Database User",
+          "type": "string"
+        },
+        "engine": {
+          "default": "",
+          "title": "Engine",
+          "type": "string"
+        },
+        "engine_version": {
+          "default": "",
+          "title": "Engine Version",
           "type": "string"
         },
         "frame_id": {

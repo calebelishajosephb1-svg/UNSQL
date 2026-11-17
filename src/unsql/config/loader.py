@@ -75,6 +75,8 @@ def get_default_user_config_dir() -> Path:
 
 def get_default_user_data_dir() -> Path:
     """Return default user data directory (D-135, D-137, D-138)."""
+    if override := os.getenv("UNSQL_DATA_DIR"):
+        return Path(override).expanduser().resolve()
     return Path(platformdirs.user_data_dir("unsql", appauthor=False))
 
 

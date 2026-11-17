@@ -58,6 +58,9 @@ type CoreHelloAckFrame struct {
 	SessionID     string `json:"session_id"`
 	ConnectionID  string `json:"connection_id"`
 	DatabaseName  string `json:"database_name"`
+	Engine        string `json:"engine,omitempty"`
+	EngineVersion string `json:"engine_version,omitempty"`
+	DatabaseUser  string `json:"database_user,omitempty"`
 	Mode          string `json:"mode"`
 	AccessLevel   string `json:"access_level"`
 }
@@ -95,22 +98,22 @@ func (f *EventFrame) Validate() error {
 
 // ApprovalRequestFrame is sent by the core when an action requires user approval.
 type ApprovalRequestFrame struct {
-	SchemaVersion              string         `json:"schema_version"`
-	FrameID                    string         `json:"frame_id"`
-	Type                       string         `json:"type"`
-	ChallengeID                string         `json:"challenge_id"`
-	TurnID                     string         `json:"turn_id"`
-	StepID                     string         `json:"step_id"`
-	StatementFingerprint       string         `json:"statement_fingerprint"`
-	StatementSQL               string         `json:"statement_sql"`
-	RiskClass                  string         `json:"risk_class"`
-	Targets                    []string       `json:"targets"`
-	MaskedParameters           map[string]any `json:"masked_parameters"`
-	UndoAvailable              bool           `json:"undo_available"`
-	UndoReason                 *string        `json:"undo_reason"`
-	VerificationPlan           string         `json:"verification_plan"`
-	RequiresTypedConfirmation  bool           `json:"requires_typed_confirmation"`
-	ExpectedConfirmationText   *string        `json:"expected_confirmation_text"`
+	SchemaVersion             string         `json:"schema_version"`
+	FrameID                   string         `json:"frame_id"`
+	Type                      string         `json:"type"`
+	ChallengeID               string         `json:"challenge_id"`
+	TurnID                    string         `json:"turn_id"`
+	StepID                    string         `json:"step_id"`
+	StatementFingerprint      string         `json:"statement_fingerprint"`
+	StatementSQL              string         `json:"statement_sql"`
+	RiskClass                 string         `json:"risk_class"`
+	Targets                   []string       `json:"targets"`
+	MaskedParameters          map[string]any `json:"masked_parameters"`
+	UndoAvailable             bool           `json:"undo_available"`
+	UndoReason                *string        `json:"undo_reason"`
+	VerificationPlan          string         `json:"verification_plan"`
+	RequiresTypedConfirmation bool           `json:"requires_typed_confirmation"`
+	ExpectedConfirmationText  *string        `json:"expected_confirmation_text"`
 }
 
 func (f *ApprovalRequestFrame) GetSchemaVersion() string { return f.SchemaVersion }
@@ -126,13 +129,22 @@ func (f *ApprovalRequestFrame) Validate() error {
 
 // ClarificationRequestFrame is sent by the core when conversational clarification is needed.
 type ClarificationRequestFrame struct {
-	SchemaVersion string   `json:"schema_version"`
-	FrameID       string   `json:"frame_id"`
-	Type          string   `json:"type"`
-	QuestionID    string   `json:"question_id"`
-	TurnID        string   `json:"turn_id"`
-	QuestionText  string   `json:"question_text"`
-	Options       []string `json:"options"`
+	SchemaVersion string                  `json:"schema_version"`
+	FrameID       string                  `json:"frame_id"`
+	Type          string                  `json:"type"`
+	QuestionID    string                  `json:"question_id"`
+	TurnID        string                  `json:"turn_id"`
+	QuestionText  string                  `json:"question_text"`
+	Options       []string                `json:"options"`
+	InputType     *string                 `json:"input_type,omitempty"`
+	Questions     []ClarificationQuestion `json:"questions,omitempty"`
+}
+
+type ClarificationQuestion struct {
+	QuestionID    string            `json:"question_id"`
+	Title         string            `json:"title"`
+	Options       map[string]string `json:"options"`
+	CustomAllowed bool              `json:"custom_allowed"`
 }
 
 func (f *ClarificationRequestFrame) GetSchemaVersion() string { return f.SchemaVersion }
@@ -155,6 +167,9 @@ type StatusFrame struct {
 	AccessLevel   string  `json:"access_level"`
 	ConnectionID  string  `json:"connection_id"`
 	DatabaseName  string  `json:"database_name"`
+	Engine        string  `json:"engine,omitempty"`
+	EngineVersion string  `json:"engine_version,omitempty"`
+	DatabaseUser  string  `json:"database_user,omitempty"`
 	ActiveModel   string  `json:"active_model"`
 	ActiveTurnID  *string `json:"active_turn_id"`
 	StepSummary   *string `json:"step_summary"`
@@ -165,7 +180,8 @@ func (f *StatusFrame) GetFrameID() string       { return f.FrameID }
 func (f *StatusFrame) GetType() string          { return f.Type }
 func (f *StatusFrame) isCoreFrame()             {}
 func (f *StatusFrame) Validate() error {
-	if f.FrameID == "" || f.Mode == "" || f.AccessLevel == "" || f.ConnectionID == "" || f.DatabaseName == "" || f.ActiveModel == "" {
+	if f.FrameID == "" || f.Mode == "" || f.AccessLevel == "" || f.DatabaseName == "" || f.ActiveModel == "" ||
+		(f.ConnectionID == "" && f.DatabaseName != "(none)") {
 		return errors.New("missing required fields in status")
 	}
 	return nil
@@ -260,12 +276,13 @@ func (f *ApprovalResponseFrame) Validate() error {
 
 // ClarificationResponseFrame responds to a ClarificationRequestFrame.
 type ClarificationResponseFrame struct {
-	SchemaVersion string `json:"schema_version"`
-	FrameID       string `json:"frame_id"`
-	Type          string `json:"type"`
-	RequestID     string `json:"request_id"`
-	QuestionID    string `json:"question_id"`
-	Answer        string `json:"answer"`
+	SchemaVersion string            `json:"schema_version"`
+	FrameID       string            `json:"frame_id"`
+	Type          string            `json:"type"`
+	RequestID     string            `json:"request_id"`
+	QuestionID    string            `json:"question_id"`
+	Answer        string            `json:"answer"`
+	Answers       map[string]string `json:"answers,omitempty"`
 }
 
 func (f *ClarificationResponseFrame) GetSchemaVersion() string { return f.SchemaVersion }
@@ -273,7 +290,7 @@ func (f *ClarificationResponseFrame) GetFrameID() string       { return f.FrameI
 func (f *ClarificationResponseFrame) GetType() string          { return f.Type }
 func (f *ClarificationResponseFrame) isClientFrame()           {}
 func (f *ClarificationResponseFrame) Validate() error {
-	if f.FrameID == "" || f.RequestID == "" || f.QuestionID == "" || f.Answer == "" {
+	if f.FrameID == "" || f.RequestID == "" || f.QuestionID == "" || f.Answer == "" && len(f.Answers) == 0 {
 		return errors.New("missing required fields in clarification_response")
 	}
 	return nil
@@ -419,6 +436,7 @@ func ParseCoreFrame(data []byte) (CoreFrame, error) {
 
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
+	dec.UseNumber()
 	if err := dec.Decode(target); err != nil {
 		return nil, fmt.Errorf("frame validation failure: %w", err)
 	}

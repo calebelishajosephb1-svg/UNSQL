@@ -31,10 +31,10 @@ func TestAcceptanceItemA_SeparatorRules(t *testing.T) {
 		},
 	}
 	viewRegular := m.View().Content
-	separator := strings.Repeat("─", 56)
+	separator := strings.Repeat("─", m.Width-2*workspaceMargin(m.Width))
 
 	sepCountRegular := strings.Count(viewRegular, separator)
-	if sepCountRegular < 2 {
+	if sepCountRegular != 4 { // header, footer and two response rules
 		t.Fatalf("expected hairline separators before and after regular AI response, got %d:\n%s", sepCountRegular, viewRegular)
 	}
 
@@ -50,7 +50,7 @@ func TestAcceptanceItemA_SeparatorRules(t *testing.T) {
 	}
 	viewClarify := m.View().Content
 	sepCountClarify := strings.Count(viewClarify, separator)
-	if sepCountClarify >= sepCountRegular {
+	if sepCountClarify != sepCountRegular-1 {
 		t.Fatalf("clarifying response must omit trailing separator line per Packet 10.13(a); got regular=%d clarify=%d", sepCountRegular, sepCountClarify)
 	}
 
