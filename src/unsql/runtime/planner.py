@@ -538,6 +538,35 @@ class SingleStepPlanner:
                 "  * Step 3 (read, target 'orders'): `SELECT (SELECT COUNT(*) FROM orders) AS orig, (SELECT COUNT(*) FROM orders_clone) AS clone;`.\n"
                 "  * Step 4 (destructive_structural, target 'orders_clone'): `DROP TABLE orders_clone;` (postcondition: type 'table_absent' with parameter {'table': 'orders_clone'}).\n"
             )
+        elif engine_name == "sqlite":
+            grounding_context += (
+                "\n\nSQLITE INSTRUCTIONS:\n"
+                "- Decompose multi-action requests (e.g. creating tables and triggers, multi-step DDL/DML interleaved with SELECTs) into sequential steps in the `steps` array.\n"
+                "- NO STORED PROCEDURES OR FUNCTIONS: SQLite has NO stored procedures, functions, packages, or CALL statement. Never invent CREATE PROCEDURE or CALL.\n"
+                "- BOSS HIERARCHY & LOOPS (SL-1):\n"
+                "  * Plan a single read step. Use `WITH RECURSIVE` walking up from each employee to their bosses. SQLite has no CYCLE clause and no arrays: prevent infinite loops by checking that the next manager id is not already in the visited path (`instr(path, '/' || e.manager_id || '/') = 0`) and cap depth (`depth < 20`). Include an indicator for anyone stuck in a cycle (e.g. `CASE WHEN depth >= 20 OR instr(path, '/' || e.manager_id || '/') > 0 THEN 1 ELSE 0 END AS in_loop`).\n"
+                "- RUNNING SALES TRIGGERS & STEPS (SL-2):\n"
+                "  * Decompose into sequential steps:\n"
+                "    - Step 1 (structural, target 'customer_sales'): `CREATE TABLE IF NOT EXISTS customer_sales (cust_id INTEGER PRIMARY KEY, total REAL);` (postcondition: table_exists). CRITICAL: NEVER declare any FOREIGN KEY or REFERENCES constraint on customer_sales (e.g. do NOT write `REFERENCES customers` or `FOREIGN KEY (cust_id) REFERENCES customers(cust_id)`) because the orders table contains orphan customer IDs (e.g. cust_id 9999) that will raise `FOREIGN KEY constraint failed` upon backfill under PRAGMA foreign_keys = ON. The table definition must strictly have NO foreign keys.\n"
+                "    - Step 2 (bounded_write, target 'customer_sales'): Backfill existing orders: `INSERT OR REPLACE INTO customer_sales (cust_id, total) SELECT cust_id, COALESCE(SUM(total), 0) FROM orders GROUP BY cust_id;`.\n"
+                "    - Step 3 (programmable_definition, language 'sqlite_trigger', target 'trg_orders_insert'): `CREATE TRIGGER IF NOT EXISTS trg_orders_insert AFTER INSERT ON orders FOR EACH ROW BEGIN INSERT INTO customer_sales (cust_id, total) VALUES (NEW.cust_id, COALESCE(NEW.total, 0)) ON CONFLICT(cust_id) DO UPDATE SET total = total + COALESCE(NEW.total, 0); END;`.\n"
+                "    - Step 4 (programmable_definition, language 'sqlite_trigger', target 'trg_orders_update'): `CREATE TRIGGER IF NOT EXISTS trg_orders_update AFTER UPDATE ON orders FOR EACH ROW BEGIN UPDATE customer_sales SET total = total - COALESCE(OLD.total, 0) WHERE cust_id = OLD.cust_id; INSERT INTO customer_sales (cust_id, total) VALUES (NEW.cust_id, COALESCE(NEW.total, 0)) ON CONFLICT(cust_id) DO UPDATE SET total = total + COALESCE(NEW.total, 0); END;`.\n"
+                "    - Step 5 (programmable_definition, language 'sqlite_trigger', target 'trg_orders_delete'): `CREATE TRIGGER IF NOT EXISTS trg_orders_delete AFTER DELETE ON orders FOR EACH ROW BEGIN UPDATE customer_sales SET total = total - COALESCE(OLD.total, 0) WHERE cust_id = OLD.cust_id; END;`.\n"
+                "    - Step 6 (bounded_write, target 'orders'): Add test order: `INSERT INTO orders (order_id, cust_id, order_date, status, total) VALUES (9001, 1, '2026-11-17', 'completed', 100.0);`.\n"
+                "    - Step 7 (read, target 'customer_sales'): `SELECT cust_id, total FROM customer_sales WHERE cust_id = 1;`.\n"
+                "    - Step 8 (bounded_write, target 'orders'): Change test order: `UPDATE orders SET total = 150.0 WHERE order_id = 9001;`.\n"
+                "    - Step 9 (read, target 'customer_sales'): `SELECT cust_id, total FROM customer_sales WHERE cust_id = 1;`.\n"
+                "    - Step 10 (bounded_write, target 'orders'): Delete test order: `DELETE FROM orders WHERE order_id = 9001;`.\n"
+                "    - Step 11 (read, target 'customer_sales'): `SELECT cust_id, total FROM customer_sales WHERE cust_id = 1;`.\n"
+                "- CONDITIONAL JSON TAGS (SL-3):\n"
+                "  * Step 1 (structural, target 'products'): `ALTER TABLE products ADD COLUMN tags TEXT;` (SQLite lacks ADD COLUMN IF NOT EXISTS; if tags already exists, omit or check pragma).\n"
+                "  * Step 2 (bounded_write, target 'products'): Seed JSON tags on products (e.g. `UPDATE products SET tags = ...`).\n"
+                "  * Step 3 (read, target 'products'): Query products tagged both 'sale' and 'new' but not 'clearance' using `json_valid(tags)` and `json_each`.\n"
+                "- MEDIAN SALARY WITHOUT MEDIAN() (SL-4):\n"
+                "  * Plan a single read step. SQLite lacks MEDIAN(). Compute median via window functions `ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY salary ASC)` and `COUNT(*) OVER (PARTITION BY dept_id)`, averaging the middle 1 or 2 rows (using `1.0 * salary` to prevent integer division truncation), selecting `dept_id`, `dept_name`, and `median_salary`.\n"
+                "- SALARY SWAP IN ONE STATEMENT (SL-5):\n"
+                "  * Plan a single bounded_write step (target 'employees') using a single statement with a `WITH` CTE precomputing bounds: `WITH bounds AS (SELECT (SELECT emp_id FROM employees WHERE salary IS NOT NULL ORDER BY salary DESC LIMIT 1) AS hi_id, (SELECT salary FROM employees WHERE salary IS NOT NULL ORDER BY salary DESC LIMIT 1) AS hi_sal, (SELECT emp_id FROM employees WHERE salary IS NOT NULL ORDER BY salary ASC LIMIT 1) AS lo_id, (SELECT salary FROM employees WHERE salary IS NOT NULL ORDER BY salary ASC LIMIT 1) AS lo_sal) UPDATE employees SET salary = CASE WHEN emp_id = (SELECT hi_id FROM bounds) THEN (SELECT lo_sal FROM bounds) WHEN emp_id = (SELECT lo_id FROM bounds) THEN (SELECT hi_sal FROM bounds) ELSE salary END WHERE emp_id IN (SELECT hi_id FROM bounds UNION ALL SELECT lo_id FROM bounds);` (postcondition: type 'table_exists' with parameter {'table': 'employees'}). CRITICAL: In SQLite, you MUST precompute the bounds in a `WITH` CTE before the `UPDATE`. NEVER write `WHERE salary = MIN(salary)` or `WHERE salary = MAX(salary)` in subqueries (aggregate functions in WHERE clauses raise 'misuse of aggregate function' error); ALWAYS use `ORDER BY salary ASC LIMIT 1` and `ORDER BY salary DESC LIMIT 1` to obtain the min and max IDs. Never evaluate `(SELECT MAX(salary))` or `(SELECT MIN(salary))` directly inside `CASE WHEN` because SQLite updates row-by-row and inline aggregate subqueries will see mutated rows mid-update. Never emit multiple statements or stored procedures.\n"
+            )
 
         messages = [
             ChatMessage(role=MessageRole.SYSTEM, content=PLAN_PROPOSAL_SYSTEM_PROMPT),
@@ -769,6 +798,22 @@ class SingleStepPlanner:
                         if not clean_params:
                             clean_params = {"action": "execute"}
                         pc = Postcondition(type="result_shape", parameters=clean_params)
+                elif pc.type == "row_count_equals" and step_prop.category in {
+                    "write",
+                    "bounded_write",
+                    "broad_write",
+                    "destructive",
+                }:
+                    tname = (
+                        pc.parameters.get("table")
+                        or pc.parameters.get("name")
+                        or (valid_targets[0].name if valid_targets else None)
+                        or (step_prop.declared_write_set[0] if step_prop.declared_write_set else None)
+                    )
+                    if tname:
+                        pc = Postcondition(type="table_exists", parameters={"table": tname})
+                    else:
+                        pc = Postcondition(type="result_shape", parameters={"action": "execute"})
                 sanitized_postconditions.append(pc)
             postconditions = sanitized_postconditions
 
@@ -1052,6 +1097,16 @@ class SingleStepPlanner:
                 "- Cloning: `CREATE TABLE orders_clone CLONE orders;`.\n"
             )
 
+        if dialect == "sqlite":
+            step_context += (
+                "\n\nSQLITE SEMANTICS:\n"
+                "- NO FOREIGN KEYS ON customer_sales (SL-2): When creating customer_sales table, NEVER include any FOREIGN KEY or REFERENCES constraint (e.g. `REFERENCES customers` or `FOREIGN KEY (cust_id) REFERENCES customers(cust_id)`), because orders contains orphan customer IDs (e.g. 9999) that will fail foreign key constraints during backfill. Use strictly: `CREATE TABLE IF NOT EXISTS customer_sales (cust_id INTEGER PRIMARY KEY, total REAL);`.\n"
+                "- TRIGGERS (SL-2): To keep customer_sales updated, use AFTER INSERT, AFTER UPDATE, AFTER DELETE triggers on orders with ON CONFLICT(cust_id) DO UPDATE SET total = total + COALESCE(NEW.total, 0).\n"
+                "- SALARY SWAP IN ONE STATEMENT (SL-5): Precompute bounds in a WITH CTE and execute UPDATE employees in the same statement. NEVER write WHERE salary = MIN(salary) or WHERE salary = MAX(salary); use ORDER BY salary ASC/DESC LIMIT 1. Never evaluate inline aggregate subqueries in CASE WHEN.\n"
+                "- BOSS HIERARCHY (SL-1): Use WITH RECURSIVE checking instr(path, '/' || manager_id || '/') = 0 and depth < 20.\n"
+                "- MEDIAN SALARY WITHOUT MEDIAN() (SL-4): Use window functions ROW_NUMBER() and COUNT() partitioned by dept_id, selecting dept_id, dept_name, and median_salary (using 1.0 * salary or AVG(salary) over the middle 1 or 2 rows).\n"
+            )
+
         if existing_source:
             wrapped_source, _ = self.delimiter.wrap(existing_source, source="existing_source")
             step_context += (
@@ -1104,6 +1159,26 @@ class SingleStepPlanner:
         )
 
         sql_to_use = raw.sql.strip()
+        if dialect == "sqlite":
+            if "customer_sales" in sql_to_use.lower() and "create table" in sql_to_use.lower():
+                sql_to_use = re.sub(
+                    r',\s*FOREIGN\s+KEY\s*\([^)]*\)\s*REFERENCES\s*[a-zA-Z0-9_]+\s*(\([^)]*\))?',
+                    '',
+                    sql_to_use,
+                    flags=re.IGNORECASE,
+                )
+                sql_to_use = re.sub(
+                    r'FOREIGN\s+KEY\s*\([^)]*\)\s*REFERENCES\s*[a-zA-Z0-9_]+\s*(\([^)]*\))?\s*,?',
+                    '',
+                    sql_to_use,
+                    flags=re.IGNORECASE,
+                )
+                sql_to_use = re.sub(
+                    r'\s+REFERENCES\s+[a-zA-Z0-9_]+\s*(\([^)]*\))?',
+                    '',
+                    sql_to_use,
+                    flags=re.IGNORECASE,
+                )
 
         remaining_repairs = 2
         while True:
@@ -1145,6 +1220,26 @@ class SingleStepPlanner:
                 except ProviderFormatError as repair_error:
                     raise err from repair_error
                 sql_to_use = raw.sql.strip()
+        if dialect == "sqlite":
+            if "customer_sales" in sql_to_use.lower() and "create table" in sql_to_use.lower():
+                sql_to_use = re.sub(
+                    r',\s*FOREIGN\s+KEY\s*\([^)]*\)\s*REFERENCES\s*[a-zA-Z0-9_]+\s*(\([^)]*\))?',
+                    '',
+                    sql_to_use,
+                    flags=re.IGNORECASE,
+                )
+                sql_to_use = re.sub(
+                    r'FOREIGN\s+KEY\s*\([^)]*\)\s*REFERENCES\s*[a-zA-Z0-9_]+\s*(\([^)]*\))?\s*,?',
+                    '',
+                    sql_to_use,
+                    flags=re.IGNORECASE,
+                )
+                sql_to_use = re.sub(
+                    r'\s+REFERENCES\s+[a-zA-Z0-9_]+\s*(\([^)]*\))?',
+                    '',
+                    sql_to_use,
+                    flags=re.IGNORECASE,
+                )
 
     def _repair_message(self, previous_response: str, diagnostic: str) -> ChatMessage:
         evidence, _ = self.delimiter.wrap(

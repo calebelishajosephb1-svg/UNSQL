@@ -37,6 +37,7 @@ scalar = [
     "unlikely",
     "upper",
     "zeroblob",
+    "raise",
     # Date and time functions
     "date",
     "time",
