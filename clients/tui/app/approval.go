@@ -6,6 +6,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"unsql/tui/protocol"
 	"unsql/tui/session"
 )
@@ -34,9 +35,10 @@ type ApprovalState struct {
 // NewApprovalState initializes an approval challenge adhering strictly to non-coercive defaults.
 func NewApprovalState(f *protocol.ApprovalRequestFrame) *ApprovalState {
 	ti := textinput.New()
-	ti.Placeholder = "Type confirmation text to approve..."
+	ti.Prompt = ""
+	ti.Placeholder = "Type confirmation token to unlock approval..."
 	ti.CharLimit = 100
-	ti.SetWidth(40)
+	ti.SetWidth(44)
 
 	expected := ""
 	if f.ExpectedConfirmationText != nil {
@@ -64,7 +66,7 @@ func NewApprovalState(f *protocol.ApprovalRequestFrame) *ApprovalState {
 		VerificationPlan:          f.VerificationPlan,
 		RequiresTypedConfirmation: f.RequiresTypedConfirmation,
 		ExpectedConfirmationText:  expected,
-		Choice:                    "deny", // ALWAYS DEFAULT TO DENY (NON-COERCIVE)
+		Choice:                    "deny", // ALWAYS DEFAULT TO DENY (NON-COERCIVE, D-168)
 		TypedInput:                ti,
 	}
 }
@@ -75,7 +77,6 @@ func (a *ApprovalState) Update(msg tea.Msg) (*ApprovalResult, tea.Cmd) {
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "esc", "n", "N":
-			// Deny immediately (safe default)
 			return &ApprovalResult{
 				Approved: false,
 			}, nil
@@ -95,7 +96,6 @@ func (a *ApprovalState) Update(msg tea.Msg) (*ApprovalResult, tea.Cmd) {
 				}, nil
 			}
 
-			// User chose "approve"
 			if a.RequiresTypedConfirmation {
 				typed := strings.TrimSpace(a.TypedInput.Value())
 				if typed == "" {
@@ -112,14 +112,12 @@ func (a *ApprovalState) Update(msg tea.Msg) (*ApprovalResult, tea.Cmd) {
 				}, nil
 			}
 
-			// Non-destructive approval without typed confirmation
 			return &ApprovalResult{
 				Approved: true,
 			}, nil
 		}
 	}
 
-	// Forward other keystrokes to textinput if typed confirmation is required
 	if a.RequiresTypedConfirmation {
 		var cmd tea.Cmd
 		a.TypedInput, cmd = a.TypedInput.Update(msg)
@@ -135,60 +133,92 @@ type ApprovalResult struct {
 	TypedConfirmation *string
 }
 
-// Render renders the approval modal dialog adhering to restrained styling rules.
+// Render renders the operator approval gate modal using Lip Gloss v2 square borders and semantic risk styling.
 func (a *ApprovalState) Render(width int) string {
-	if width <= 0 {
-		width = 80
+	boxWidth := width
+	if boxWidth < 60 {
+		boxWidth = 60
+	}
+	if boxWidth > 88 {
+		boxWidth = 88
+	}
+	innerW := boxWidth - 2
+
+	headerLeft := "┌─ [APPROVAL REQUIRED - HUMAN OPERATOR GATE] "
+	headerRight := " [Esc/n] Deny ─┐"
+	midFill := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
+	if midFill < 1 {
+		midFill = 1
 	}
 
-	border := strings.Repeat("-", width-4)
-	var b strings.Builder
+	var lines []string
+	lines = append(lines, StyleDangerBold.Render(headerLeft)+StyleMuted.Render(strings.Repeat("─", midFill)+headerRight))
 
-	b.WriteString("+" + border + "+\n")
-	b.WriteString("| [APPROVAL REQUIRED - HUMAN OPERATOR GATE] \n")
-	b.WriteString("+" + border + "+\n")
+	boxLine := func(content string) string {
+		cw := lipgloss.Width(content)
+		pad := innerW - cw
+		if pad < 0 {
+			pad = 0
+		}
+		return StyleMuted.Render("│") + content + strings.Repeat(" ", pad) + StyleMuted.Render("│")
+	}
 
-	b.WriteString(fmt.Sprintf("  Action:    %s\n", a.StatementSQL))
-	b.WriteString(fmt.Sprintf("  Risk:      %s\n", strings.ToUpper(a.RiskClass)))
-	b.WriteString(fmt.Sprintf("  Targets:   %s\n", strings.Join(a.Targets, ", ")))
+	lines = append(lines, boxLine(""))
+	lines = append(lines, boxLine("  "+StylePrimaryBold.Render("Action:    "+a.StatementSQL)))
+
+	riskUpper := strings.ToUpper(a.RiskClass)
+	riskStyled := StyleWarningBold
+	if strings.Contains(riskUpper, "DESTRUCTIVE") || strings.Contains(riskUpper, "PRIVILEGED") {
+		riskStyled = StyleDangerBold
+	}
+	lines = append(lines, boxLine("  "+riskStyled.Render("Risk:      "+riskUpper)))
+	lines = append(lines, boxLine("  "+StyleSecondary.Render("Targets:   ")+StylePrimary.Render(strings.Join(a.Targets, ", "))))
 
 	if len(a.MaskedParameters) > 0 {
-		b.WriteString(fmt.Sprintf("  Params:    %v\n", a.MaskedParameters))
+		lines = append(lines, boxLine("  "+StyleSecondary.Render("Params:    ")+StylePrimary.Render(fmt.Sprintf("%v", a.MaskedParameters))))
 	}
 
 	if a.UndoAvailable {
-		b.WriteString("  Undo / Rollback: Available (transactional rollback)\n")
+		lines = append(lines, boxLine("  "+StyleSecondary.Render("Undo / Rollback: ")+StyleSuccess.Render("Available (transactional rollback)")))
 	} else {
 		reason := a.UndoReason
 		if reason == "" {
 			reason = "DDL / irreversible action"
 		}
-		b.WriteString(fmt.Sprintf("  Undo / Rollback: UNAVAILABLE (%s)\n", reason))
+		lines = append(lines, boxLine("  "+StyleSecondary.Render("Undo / Rollback: ")+StyleDanger.Render(fmt.Sprintf("UNAVAILABLE (%s)", reason))))
 	}
 
-	b.WriteString(fmt.Sprintf("  Verify:    %s\n", a.VerificationPlan))
+	lines = append(lines, boxLine("  "+StyleSecondary.Render("Verify:    ")+StylePrimary.Render(a.VerificationPlan)))
 
 	if a.RequiresTypedConfirmation {
-		b.WriteString("\n")
-		b.WriteString(fmt.Sprintf("  Confirmation Token Required: %q\n", a.ExpectedConfirmationText))
-		b.WriteString(fmt.Sprintf("  Type confirmation: %s\n", a.TypedInput.View()))
+		lines = append(lines, boxLine(""))
+		lines = append(lines, boxLine("  "+StyleWarningBold.Render(fmt.Sprintf("Confirmation Token Required: %q", a.ExpectedConfirmationText))))
+		lines = append(lines, boxLine("  "+StyleSecondary.Render("Type confirmation: ")+StylePrimaryBold.Render(a.TypedInput.View())))
 	}
 
 	if a.ErrorMessage != "" {
-		b.WriteString(fmt.Sprintf("\n  [!] %s\n", a.ErrorMessage))
+		lines = append(lines, boxLine(""))
+		lines = append(lines, boxLine("  "+StyleDangerBold.Render("[!] "+a.ErrorMessage)))
 	}
 
-	b.WriteString("\n  Choice: ")
+	lines = append(lines, boxLine(""))
 	if a.Choice == "deny" {
-		b.WriteString(">> [ DENY ] <<      [ Approve ]\n")
+		choiceLine := "  " + StyleSecondary.Render("Choice: ") +
+			StylePeachPill.Render(" >> [ DENY ] << ") + "      " +
+			StyleMuted.Render("[ Approve ]")
+		lines = append(lines, boxLine(choiceLine))
 	} else {
-		b.WriteString("   [ Deny ]      >> [ APPROVE ] <<\n")
+		choiceLine := "  " + StyleSecondary.Render("Choice: ") +
+			StyleMuted.Render("   [ Deny ]   ") + "      " +
+			StyleDangerBold.Render(">> [ APPROVE ] <<")
+		lines = append(lines, boxLine(choiceLine))
 	}
 
-	b.WriteString("\n  (tab/left/right: toggle choice | enter: confirm | esc/n: deny)\n")
-	b.WriteString("+" + border + "+\n")
+	lines = append(lines, boxLine(""))
+	lines = append(lines, boxLine("  "+StyleMuted.Render("(tab/left/right: toggle choice | enter: confirm | esc/n: deny)")))
+	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))
 
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
 func sendApprovalResponseCmd(sess session.Session, requestID, challengeID string, approved bool, typed *string) tea.Cmd {

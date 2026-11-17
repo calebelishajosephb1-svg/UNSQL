@@ -17,9 +17,10 @@ func TestAcceptanceItemA_SeparatorRules(t *testing.T) {
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected
+	m.Stage = StageWorkstation
 	m.Width = 60
 
-	// 1. Regular AI Response: must have separator before and after
+	// 1. Regular AI Response: must have hairline separator before and after
 	m.Cards = []Card{
 		{
 			ID:        "crd_ai_1",
@@ -30,13 +31,11 @@ func TestAcceptanceItemA_SeparatorRules(t *testing.T) {
 		},
 	}
 	viewRegular := m.View().Content
-	separator := strings.Repeat("-", 60)
+	separator := strings.Repeat("─", 56)
 
-	// Count occurrences of separator in view
 	sepCountRegular := strings.Count(viewRegular, separator)
-	// Base view has separator below status line and above input (2), plus before and after AI response (2) = 4
-	if sepCountRegular < 4 {
-		t.Fatalf("expected at least 4 separators for regular AI response (before and after), got %d:\n%s", sepCountRegular, viewRegular)
+	if sepCountRegular < 2 {
+		t.Fatalf("expected hairline separators before and after regular AI response, got %d:\n%s", sepCountRegular, viewRegular)
 	}
 
 	// 2. Clarifying question AI response: trailing separator omitted
@@ -51,7 +50,6 @@ func TestAcceptanceItemA_SeparatorRules(t *testing.T) {
 	}
 	viewClarify := m.View().Content
 	sepCountClarify := strings.Count(viewClarify, separator)
-	// Trailing separator omitted -> exactly 1 fewer separator
 	if sepCountClarify >= sepCountRegular {
 		t.Fatalf("clarifying response must omit trailing separator line per Packet 10.13(a); got regular=%d clarify=%d", sepCountRegular, sepCountClarify)
 	}
@@ -91,9 +89,9 @@ func TestAcceptanceItemB_ActionEndingPrompt(t *testing.T) {
 	if !strings.Contains(view, "anything else?") {
 		t.Fatalf("view missing 'anything else?' prompt ending:\n%s", view)
 	}
-	// Verify idle input prompt is active
-	if !strings.Contains(view, "> ") {
-		t.Fatalf("view missing idle prompt '> ':\n%s", view)
+	// Verify OpenCode left-spine idle input card is active
+	if !strings.Contains(view, "▌") {
+		t.Fatalf("view missing OpenCode left-spine prompt '▌':\n%s", view)
 	}
 
 	assertRestrainedAesthetic(t, "acceptance_10.13_b", view)
@@ -403,7 +401,7 @@ func TestAcceptanceItemH_SmokeTranscriptFromStartToFirstAnswer(t *testing.T) {
 		SchemaVersion: protocol.ProtocolVersion,
 		FrameID:       "frm_ack",
 		Type:          "hello_ack",
-		ServerVersion: "0.1.0",
+		ServerVersion: "0.2.0",
 		SessionID:     "ses_smoke_10_13",
 		ConnectionID:  "con_01HZX000000000000000000001",
 		DatabaseName:  "local_sqlite",

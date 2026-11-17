@@ -14,7 +14,7 @@ type GridModel struct {
 	ColOffset    int // Horizontal column window start (0-based)
 	RowOffset    int // Vertical row window start (0-based)
 	SelectedRow  int // Currently highlighted row cursor index (0-based)
-	VisibleRows  int // Number of rows to show per page (default 7)
+	VisibleRows  int // Number of rows to show per page (default 7 per EXECUTION.md)
 	VisibleCols  int // Number of columns visible in current viewport
 	HasFocus     bool
 	WorkflowMode string // "plan" vs "build"
@@ -22,13 +22,16 @@ type GridModel struct {
 
 // NewGridModel creates an initialized GridModel.
 func NewGridModel(columns []string, rows [][]string, mode string) GridModel {
+	if mode == "" {
+		mode = "plan"
+	}
 	return GridModel{
 		Columns:      columns,
 		Rows:         rows,
 		ColOffset:    0,
 		RowOffset:    0,
 		SelectedRow:  0,
-		VisibleRows:  7, // Standard 7 rows per EXECUTION.md
+		VisibleRows:  7, // Standard 7 visible rows per EXECUTION.md §3.1
 		VisibleCols:  6,
 		HasFocus:     false,
 		WorkflowMode: mode,
@@ -128,10 +131,12 @@ func (g GridModel) SelectedRowData() []string {
 	return nil
 }
 
-// Render returns the 2D windowed tabular view without vertical fences.
+// Render returns the 2D windowed tabular view using 3ch whitespace column separation,
+// strictly right-aligned numeric/currency columns, semantic status glyphs, and zero vertical fences.
+// Performs O(visible_rows * visible_cols) work so 100,000+ row sets render instantaneously.
 func (g *GridModel) Render(availWidth int) string {
 	if len(g.Columns) == 0 {
-		return StyleMuted.Render("(empty result set)\n")
+		return "  " + StyleMuted.Render("(empty result set)") + "\n"
 	}
 
 	totalCols := len(g.Columns)
@@ -162,8 +167,7 @@ func (g *GridModel) Render(availWidth int) string {
 	}
 	windowRows := g.Rows[g.RowOffset:endRow]
 
-	// Determine which columns fit in availWidth
-	// We first calculate column widths for all columns starting at ColOffset
+	// Determine which columns fit in availWidth starting at ColOffset
 	var fittedCols []int
 	currentW := 0
 	cursorPrefixLen := 2 // "  " or "▶ "
@@ -172,7 +176,6 @@ func (g *GridModel) Render(availWidth int) string {
 		colName := g.Columns[c]
 		colW := lipgloss.Width(colName)
 
-		// Check window rows for maximum width
 		for _, row := range windowRows {
 			if c < len(row) {
 				cw := lipgloss.Width(row[c])
@@ -181,19 +184,17 @@ func (g *GridModel) Render(availWidth int) string {
 				}
 			}
 		}
-
-		// Minimum column width 1
 		if colW < 1 {
 			colW = 1
 		}
 
 		addedW := colW
 		if len(fittedCols) > 0 {
-			addedW += 3 // 3ch whitespace gap between columns
+			addedW += 3 // 3ch whitespace gap between columns (EXECUTION.md §1.3)
 		}
 
-		if len(fittedCols) > 0 && currentW+cursorPrefixLen+addedW > availWidth && availWidth > 40 {
-			break // Doesn't fit in terminal width
+		if len(fittedCols) > 0 && availWidth > 40 && currentW+cursorPrefixLen+addedW > availWidth {
+			break
 		}
 
 		fittedCols = append(fittedCols, c)
@@ -205,9 +206,9 @@ func (g *GridModel) Render(availWidth int) string {
 	}
 	g.VisibleCols = len(fittedCols)
 
-	// Build column widths slice for visible columns
 	visColWidths := make([]int, len(fittedCols))
 	visIsNumeric := make([]bool, len(fittedCols))
+	visIsLeftAnchoredID := make([]bool, len(fittedCols))
 
 	for i, c := range fittedCols {
 		colW := lipgloss.Width(g.Columns[c])
@@ -223,16 +224,23 @@ func (g *GridModel) Render(availWidth int) string {
 			colW = 1
 		}
 		visColWidths[i] = colW
-		visIsNumeric[i] = isNumericColumn(g.Columns[c], g.Rows, c)
+		upperCol := strings.ToUpper(strings.TrimSpace(g.Columns[c]))
+		if upperCol == "ID" && i == 0 {
+			// Primary ID column is left-anchored per EXECUTION.md §4.5
+			visIsLeftAnchoredID[i] = true
+			visIsNumeric[i] = false
+		} else {
+			visIsNumeric[i] = isNumericColumn(g.Columns[c], windowRows, c)
+		}
 	}
 
 	var b strings.Builder
 
-	// 1. Header row
-	b.WriteString("  ") // Prefix indent
+	// 1. Header Row (Muted Steel FgSecondary, 3ch whitespace gaps)
+	b.WriteString("  ")
 	for i, c := range fittedCols {
 		if i > 0 {
-			b.WriteString("   ") // 3ch whitespace separator
+			b.WriteString("   ")
 		}
 		colName := g.Columns[c]
 		w := visColWidths[i]
@@ -242,18 +250,16 @@ func (g *GridModel) Render(availWidth int) string {
 		}
 
 		var formattedHeader string
-		if visIsNumeric[i] {
-			// Right-align numeric column header
+		if visIsNumeric[i] && !visIsLeftAnchoredID[i] {
 			formattedHeader = strings.Repeat(" ", pad) + colName
 		} else {
-			// Left-align text column header
 			formattedHeader = colName + strings.Repeat(" ", pad)
 		}
 		b.WriteString(StyleSecondaryBold.Render(formattedHeader))
 	}
 	b.WriteString("\n")
 
-	// 2. Hairline divider rule (matching table width)
+	// 2. Top Hairline Divider Rule (─)
 	tableContentWidth := 0
 	for i, w := range visColWidths {
 		if i > 0 {
@@ -261,14 +267,14 @@ func (g *GridModel) Render(availWidth int) string {
 		}
 		tableContentWidth += w
 	}
-	if tableContentWidth < 20 {
-		tableContentWidth = 20
+	if tableContentWidth < 24 {
+		tableContentWidth = 24
 	}
 	b.WriteString("  ")
 	b.WriteString(StyleMuted.Render(strings.Repeat("─", tableContentWidth)))
 	b.WriteString("\n")
 
-	// 3. Window body rows
+	// 3. Windowed Data Rows
 	cursorStyle := AccentStyle(g.WorkflowMode)
 
 	for rIdx, row := range windowRows {
@@ -283,7 +289,7 @@ func (g *GridModel) Render(availWidth int) string {
 
 		for i, c := range fittedCols {
 			if i > 0 {
-				b.WriteString("   ") // 3ch whitespace
+				b.WriteString("   ")
 			}
 			val := ""
 			if c < len(row) {
@@ -296,27 +302,23 @@ func (g *GridModel) Render(availWidth int) string {
 			}
 
 			var cellText string
-			if visIsNumeric[i] {
-				// Right-aligned numeric/currency
+			if visIsNumeric[i] && !visIsLeftAnchoredID[i] {
 				cellText = strings.Repeat(" ", pad) + val
 			} else {
-				// Left-aligned text
 				cellText = val + strings.Repeat(" ", pad)
 			}
 
-			// Format semantic status dots if present
-			formattedCell := formatStatusCell(cellText)
-			b.WriteString(formattedCell)
+			b.WriteString(formatStatusCell(cellText, isSelected, g.WorkflowMode))
 		}
 		b.WriteString("\n")
 	}
 
-	// 4. Hairline divider rule beneath data rows
+	// 4. Bottom Hairline Divider Rule (─)
 	b.WriteString("  ")
 	b.WriteString(StyleMuted.Render(strings.Repeat("─", tableContentWidth)))
 	b.WriteString("\n")
 
-	// 5. 2D Navigation Tracker
+	// 5. 2D Navigation Tracker (EXECUTION.md §4.6)
 	colStart := g.ColOffset + 1
 	colEnd := g.ColOffset + len(fittedCols)
 	rowStart := g.RowOffset + 1
@@ -347,47 +349,59 @@ func (g *GridModel) Render(availWidth int) string {
 	return b.String()
 }
 
-// formatStatusCell adds semantic glyph highlights to status indicators.
-func formatStatusCell(text string) string {
-	if strings.Contains(text, "●") {
+// formatStatusCell highlights semantic status indicators (● active, ○ completed, ▲ pending).
+func formatStatusCell(text string, isSelected bool, mode string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(text))
+	switch {
+	case strings.Contains(text, "●"):
 		return strings.Replace(text, "●", StyleSuccess.Render("●"), 1)
-	}
-	if strings.Contains(text, "▲") {
+	case strings.Contains(text, "▲"):
 		return strings.Replace(text, "▲", StyleWarning.Render("▲"), 1)
-	}
-	if strings.Contains(text, "○") {
+	case strings.Contains(text, "○"):
 		return strings.Replace(text, "○", StyleSecondary.Render("○"), 1)
+	case trimmed == "active":
+		return strings.Replace(text, "active", StyleSuccess.Render("●")+" "+StylePrimary.Render("active"), 1)
+	case trimmed == "pending":
+		return strings.Replace(text, "pending", StyleWarning.Render("▲")+" "+StylePrimary.Render("pending"), 1)
+	case trimmed == "completed":
+		return strings.Replace(text, "completed", StyleSecondary.Render("○")+" "+StyleSecondary.Render("completed"), 1)
+	}
+	if isSelected {
+		return StylePrimaryBold.Render(text)
 	}
 	return StylePrimary.Render(text)
 }
 
-// isNumericColumn detects whether a column contains numeric, integer, or currency values.
-func isNumericColumn(colName string, rows [][]string, colIdx int) bool {
+// isNumericColumn detects whether a column contains numeric, integer, or financial values.
+func isNumericColumn(colName string, sampleRows [][]string, colIdx int) bool {
 	upper := strings.ToUpper(strings.TrimSpace(colName))
 	switch upper {
-	case "ID", "TOTAL", "TAX", "DISCOUNT", "REVENUE", "PRICE", "AMOUNT",
+	case "TOTAL", "TAX", "DISCOUNT", "REVENUE", "PRICE", "AMOUNT",
 		"ITEMS", "ITEMS_COUNT", "COUNT", "QTY", "QUANTITY", "SALARY",
 		"COST", "BALANCE", "SUM", "AVG", "MIN", "MAX":
 		return true
+	case "ORDER #", "ORDER_NUM", "CREATED AT", "CREATED_AT", "FULFILLED_AT",
+		"STATUS", "CUSTOMER", "NAME", "EMAIL", "CITY", "COUNTRY", "CARRIER", "TRACKING_NO", "PAY_METHOD":
+		return false
 	}
 
 	numericHits := 0
-	sampleRows := 0
-	for i := 0; i < len(rows) && i < 15; i++ {
-		if colIdx < len(rows[i]) {
-			val := strings.TrimSpace(rows[i][colIdx])
+	checked := 0
+	for i := 0; i < len(sampleRows) && i < 15; i++ {
+		if colIdx < len(sampleRows[i]) {
+			val := strings.TrimSpace(sampleRows[i][colIdx])
 			if val != "" {
-				sampleRows++
+				checked++
 				if isNumericValue(val) {
 					numericHits++
 				}
 			}
 		}
 	}
-	return sampleRows > 0 && (float64(numericHits)/float64(sampleRows) >= 0.8)
+	return checked > 0 && (float64(numericHits)/float64(checked) >= 0.8)
 }
 
-// isNumericValue tests if a string value represents a number or currency amount.
+// isNumericValue tests if a string value represents a pure number or currency amount.
 func isNumericValue(val string) bool {
 	s := strings.TrimSpace(val)
 	if s == "" {
@@ -404,98 +418,113 @@ func isNumericValue(val string) bool {
 	if s == "" {
 		return false
 	}
-	var f float64
-	_, err := fmt.Sscanf(s, "%f", &f)
-	return err == nil
+	for _, r := range s {
+		if (r < '0' || r > '9') && r != '.' {
+			return false
+		}
+	}
+	return true
 }
 
-// RenderRecordInspector renders the 2-column key-value record detail card (EXECUTION.md §3.3).
+// RenderRecordInspector renders the centered 2-column Key-Value Record Inspector modal
+// on elevated surface #1A1D24 (EXECUTION.md §3.3).
 func RenderRecordInspector(columns []string, row []string, rowIndex, totalRows, width int) string {
 	boxWidth := width - 6
-	if boxWidth < 50 {
-		boxWidth = 50
+	if boxWidth < 56 {
+		boxWidth = 56
 	}
-	if boxWidth > 90 {
-		boxWidth = 90
+	if boxWidth > 88 {
+		boxWidth = 88
 	}
+	innerW := boxWidth - 2
 
 	headerLeft := fmt.Sprintf("┌─ Order Details: Row %d of %d ", rowIndex+1, totalRows)
 	headerRight := " [Esc] Close · [y] Copy ─┐"
 	midFill := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
-	if midFill < 2 {
-		midFill = 2
+	if midFill < 1 {
+		midFill = 1
 	}
+
+	overlayBg := lipgloss.NewStyle().Background(BgOverlay)
+	overlayKey := lipgloss.NewStyle().Foreground(FgSecondary).Background(BgOverlay)
+	overlayVal := lipgloss.NewStyle().Foreground(FgPrimary).Background(BgOverlay).Bold(true)
+	overlayHint := lipgloss.NewStyle().Foreground(FgMuted).Background(BgOverlay)
 
 	var b strings.Builder
 	b.WriteString(StyleMuted.Render(headerLeft + strings.Repeat("─", midFill) + headerRight))
 	b.WriteString("\n")
 
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", boxWidth-2))
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString("\n")
+	blankOverlayRow := StyleMuted.Render("│") + overlayBg.Render(strings.Repeat(" ", innerW)) + StyleMuted.Render("│\n")
+	b.WriteString(blankOverlayRow)
 
-	// Split columns into two balanced columns (left col and right col)
 	half := (len(columns) + 1) / 2
 	leftCols := columns[:half]
 	rightCols := columns[half:]
+	colHalfW := (innerW - 4) / 2
 
 	for i := 0; i < half; i++ {
-		leftKey := leftCols[i]
+		leftKey := leftCols[i] + ":"
 		leftVal := ""
 		if i < len(row) {
 			leftVal = row[i]
 		}
+		if len(leftVal) > colHalfW-16 && colHalfW > 18 {
+			leftVal = leftVal[:colHalfW-16]
+		}
+		leftKeyFormatted := fmt.Sprintf("%-15s ", leftKey)
+		leftPad := colHalfW - len(leftKeyFormatted) - lipgloss.Width(leftVal)
+		if leftPad < 1 {
+			leftPad = 1
+		}
+		leftCell := overlayBg.Render("  ") +
+			overlayKey.Render(leftKeyFormatted) +
+			overlayVal.Render(leftVal) +
+			overlayBg.Render(strings.Repeat(" ", leftPad))
 
-		rightKey := ""
-		rightVal := ""
+		rightCell := ""
+		rightRawW := 0
 		if i < len(rightCols) {
-			rightKey = rightCols[i]
+			rightKey := rightCols[i] + ":"
+			rightVal := ""
 			if half+i < len(row) {
 				rightVal = row[half+i]
 			}
+			if len(rightVal) > colHalfW-16 && colHalfW > 18 {
+				rightVal = rightVal[:colHalfW-16]
+			}
+			rightKeyFormatted := fmt.Sprintf("%-15s ", rightKey)
+			rightCell = overlayKey.Render(rightKeyFormatted) + overlayVal.Render(rightVal)
+			rightRawW = len(rightKeyFormatted) + lipgloss.Width(rightVal)
 		}
 
-		leftPair := fmt.Sprintf("  %-14s %s", StyleSecondary.Render(leftKey+":"), StylePrimary.Render(leftVal))
-		rightPair := ""
-		if rightKey != "" {
-			rightPair = fmt.Sprintf("%-16s %s", StyleSecondary.Render(rightKey+":"), StylePrimary.Render(rightVal))
-		}
-
-		lineContent := fmt.Sprintf("%-38s %s", leftPair, rightPair)
-		pad := boxWidth - 2 - lipgloss.Width(lineContent)
-		if pad < 0 {
-			pad = 0
+		totalRowW := 2 + colHalfW + rightRawW
+		remPad := innerW - totalRowW
+		if remPad < 0 {
+			remPad = 0
 		}
 
 		b.WriteString(StyleMuted.Render("│"))
-		b.WriteString(lineContent)
-		b.WriteString(strings.Repeat(" ", pad))
-		b.WriteString(StyleMuted.Render("│"))
-		b.WriteString("\n")
+		b.WriteString(leftCell)
+		b.WriteString(rightCell)
+		b.WriteString(overlayBg.Render(strings.Repeat(" ", remPad)))
+		b.WriteString(StyleMuted.Render("│\n"))
 	}
 
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", boxWidth-2))
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString("\n")
+	b.WriteString(blankOverlayRow)
 
-	// Key hints inside modal
 	hints := "  [j/k] Next/Prev Row          [y] Copy JSON          [c] Copy SQL          [Esc]"
-	padHints := boxWidth - 2 - lipgloss.Width(hints)
+	if len(hints) > innerW {
+		hints = "  [j/k] Row   [y] Copy JSON   [c] Copy SQL   [Esc] Close"
+	}
+	padHints := innerW - lipgloss.Width(hints)
 	if padHints < 0 {
 		padHints = 0
 	}
 	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(StyleMuted.Render(hints))
-	b.WriteString(strings.Repeat(" ", padHints))
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString("\n")
+	b.WriteString(overlayHint.Render(hints + strings.Repeat(" ", padHints)))
+	b.WriteString(StyleMuted.Render("│\n"))
 
-	// Bottom border
-	b.WriteString(StyleMuted.Render("└" + strings.Repeat("─", boxWidth-2) + "┘"))
-	b.WriteString("\n")
-
+	b.WriteString(StyleMuted.Render("└" + strings.Repeat("─", innerW) + "┘\n"))
 	return b.String()
 }
 
@@ -514,16 +543,28 @@ func RenderTableWindow(columns []string, rows [][]string, offset, limit int) str
 	return g.Render(100)
 }
 
-// RenderDiff formats schema and data differences in standard unified diff format.
+// RenderDiff formats schema, data, and source diffs in styled unified diff format.
 func RenderDiff(oldLabel, newLabel string, additions, deletions []string) string {
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("--- %s\n", oldLabel))
-	b.WriteString(fmt.Sprintf("+++ %s\n", newLabel))
+	b.WriteString(StyleSecondary.Render(fmt.Sprintf("--- %s", oldLabel)) + "\n")
+	b.WriteString(StyleSecondary.Render(fmt.Sprintf("+++ %s", newLabel)) + "\n")
 	for _, del := range deletions {
-		b.WriteString(fmt.Sprintf("- %s\n", del))
+		line := del
+		if !strings.HasPrefix(strings.TrimSpace(line), "-") {
+			line = "- " + line
+		} else if !strings.HasPrefix(line, "- ") && strings.HasPrefix(line, "-") {
+			line = "- " + strings.TrimPrefix(line, "-")
+		}
+		b.WriteString(StyleDanger.Render(line) + "\n")
 	}
 	for _, add := range additions {
-		b.WriteString(fmt.Sprintf("+ %s\n", add))
+		line := add
+		if !strings.HasPrefix(strings.TrimSpace(line), "+") {
+			line = "+ " + line
+		} else if !strings.HasPrefix(line, "+ ") && strings.HasPrefix(line, "+") {
+			line = "+ " + strings.TrimPrefix(line, "+")
+		}
+		b.WriteString(StyleSuccess.Render(line) + "\n")
 	}
 	return b.String()
 }

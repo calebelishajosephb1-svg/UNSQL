@@ -127,7 +127,6 @@ func TestLargeTableScaleAndWindowing(t *testing.T) {
 		}
 	}
 
-	// Time rendering of window (limit 10 rows)
 	start := time.Now()
 	rendered := RenderTableWindow(cols, rows, 0, 10)
 	elapsed := time.Since(start)
@@ -136,7 +135,6 @@ func TestLargeTableScaleAndWindowing(t *testing.T) {
 		t.Fatalf("window rendering took %v, expected <20ms for O(limit) performance", elapsed)
 	}
 
-	// Verify window contents
 	if !strings.Contains(rendered, "user_1") {
 		t.Errorf("expected user_1 in window 0, got:\n%s", rendered)
 	}
@@ -150,7 +148,6 @@ func TestLargeTableScaleAndWindowing(t *testing.T) {
 		t.Errorf("expected scroll status indicator, got:\n%s", rendered)
 	}
 
-	// Test pagination at offset 99990
 	renderedEnd := RenderTableWindow(cols, rows, 99990, 10)
 	if !strings.Contains(renderedEnd, "user_100000") {
 		t.Errorf("expected user_100000 in end window, got:\n%s", renderedEnd)
@@ -163,8 +160,8 @@ func TestTableKeyboardPaging(t *testing.T) {
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected
+	m.Stage = StageWorkstation
 
-	// Add a table card with 100 rows
 	totalRows := 100
 	rows := make([][]string, totalRows)
 	for i := 0; i < totalRows; i++ {
@@ -238,9 +235,8 @@ func TestTerminalResizeAndNarrowWrapping(t *testing.T) {
 	}
 
 	narrowView := narrowM.View().Content
-	// In narrow view (<60 cols), status line should wrap onto 2 lines
-	if !strings.Contains(narrowView, "Model: nvidia/nemotron-3-ultra-550b-a55b") {
-		t.Errorf("narrow view missing wrapped model line:\n%s", narrowView)
+	if !strings.Contains(narrowView, "nvidia/nemotron-3-ultra-550b-a55b") {
+		t.Errorf("narrow view missing model indicator in input card:\n%s", narrowView)
 	}
 
 	// Resize to wide terminal (140x40)
@@ -251,8 +247,8 @@ func TestTerminalResizeAndNarrowWrapping(t *testing.T) {
 	}
 
 	wideView := wideM.View().Content
-	if !strings.Contains(wideView, "[UNSQL] DB: test_analytics_db | Mode: plan | Access: read-only (policy)") {
-		t.Errorf("wide view missing single-line status bar:\n%s", wideView)
+	if !strings.Contains(wideView, "test_analytics_db") || !strings.Contains(wideView, "read-only (policy)") {
+		t.Errorf("wide view missing database and access posture in bottom bar:\n%s", wideView)
 	}
 }
 
@@ -271,7 +267,6 @@ func TestUnicodeWidthAlignment(t *testing.T) {
 		t.Fatalf("expected at least 5 lines of table output, got %d", len(lines))
 	}
 
-	// Verify table headers and borders exist
 	if !strings.Contains(lines[0], "ユーザー名") {
 		t.Errorf("expected Japanese header in line 0, got: %s", lines[0])
 	}

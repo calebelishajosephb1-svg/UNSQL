@@ -7,6 +7,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"unsql/tui/protocol"
 	"unsql/tui/session"
 )
@@ -41,6 +42,7 @@ func NewModelPickerState(models []string) *ModelPickerState {
 	}
 
 	ti := textinput.New()
+	ti.Prompt = ""
 	ti.Placeholder = "Type to search models..."
 	ti.CharLimit = 50
 	ti.SetWidth(30)
@@ -96,12 +98,10 @@ func (p *ModelPickerState) Update(msg tea.Msg) (selectedModel string, closed boo
 		}
 	}
 
-	// Forward key to filter input
 	var tiCmd tea.Cmd
 	prevVal := p.FilterInput.Value()
 	p.FilterInput, tiCmd = p.FilterInput.Update(msg)
 
-	// If filter changed, recompute filtered list
 	if p.FilterInput.Value() != prevVal {
 		p.refilter()
 	}
@@ -122,53 +122,75 @@ func (p *ModelPickerState) refilter() {
 	p.ScrollOffset = 0
 }
 
-// Render formats the fixed-height scrollable model picker (Packet 10.13(d)).
+// Render formats the fixed-height scrollable model picker modal (Packet 10.13(d)).
 func (p *ModelPickerState) Render(width int) string {
-	if width <= 0 {
-		width = 80
+	boxWidth := width
+	if boxWidth < 56 {
+		boxWidth = 56
 	}
-	border := strings.Repeat("-", width-4)
-	var b strings.Builder
+	if boxWidth > 84 {
+		boxWidth = 84
+	}
+	innerW := boxWidth - 2
 
-	b.WriteString("+" + border + "+\n")
-	b.WriteString(fmt.Sprintf("| MODEL SELECTOR [Filter: %s] \n", p.FilterInput.View()))
-	b.WriteString("+" + border + "+\n")
+	headerLeft := "┌─ MODEL SELECTOR "
+	headerRight := " [Esc] Cancel ─┐"
+	midFill := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
+	if midFill < 1 {
+		midFill = 1
+	}
+
+	boxLine := func(content string) string {
+		cw := lipgloss.Width(content)
+		pad := innerW - cw
+		if pad < 0 {
+			pad = 0
+		}
+		return StyleMuted.Render("│") + content + strings.Repeat(" ", pad) + StyleMuted.Render("│")
+	}
+
+	var lines []string
+	lines = append(lines, StylePrimaryBold.Render(headerLeft)+StyleMuted.Render(strings.Repeat("─", midFill)+headerRight))
+	lines = append(lines, boxLine("  "+StyleSecondary.Render("Filter: ")+StylePrimary.Render(p.FilterInput.View())))
+	lines = append(lines, StyleMuted.Render("├"+strings.Repeat("─", innerW)+"┤"))
 
 	totalFiltered := len(p.FilteredIndices)
 	if totalFiltered == 0 {
-		b.WriteString("  (no models matching filter)\n")
+		lines = append(lines, boxLine("  "+StyleMuted.Render("(no models matching filter)")))
 		for i := 1; i < p.VisibleRows; i++ {
-			b.WriteString("\n")
+			lines = append(lines, boxLine(""))
 		}
 	} else {
-		// Render exactly VisibleRows rows (7 rows)
 		for r := 0; r < p.VisibleRows; r++ {
 			itemIdx := p.ScrollOffset + r
 			if itemIdx < totalFiltered {
 				actualIdx := p.FilteredIndices[itemIdx]
 				modelName := p.AllModels[actualIdx]
 
-				cursor := "  "
 				if itemIdx == p.SelectedIndex {
-					cursor = "> "
+					rowText := fmt.Sprintf(" > [%d/%d] %-44s ", itemIdx+1, totalFiltered, modelName)
+					lines = append(lines, boxLine(" "+StylePeachPill.Render(rowText)))
+				} else {
+					rowText := fmt.Sprintf("   [%d/%d] %s", itemIdx+1, totalFiltered, modelName)
+					lines = append(lines, boxLine(StylePrimary.Render(rowText)))
 				}
-				b.WriteString(fmt.Sprintf("%s[%d/%d] %s\n", cursor, itemIdx+1, totalFiltered, modelName))
 			} else {
-				b.WriteString("\n") // empty row to maintain fixed height
+				lines = append(lines, boxLine(""))
 			}
 		}
 	}
 
-	b.WriteString("+" + border + "+\n")
+	lines = append(lines, StyleMuted.Render("├"+strings.Repeat("─", innerW)+"┤"))
 	posMsg := fmt.Sprintf("Scroll: [%d-%d of %d]",
 		p.ScrollOffset+1, min(p.ScrollOffset+p.VisibleRows, totalFiltered), totalFiltered)
 	if totalFiltered == 0 {
 		posMsg = "Scroll: [0 of 0]"
 	}
-	b.WriteString(fmt.Sprintf("  %s | (up/down: navigate | enter: select | esc: cancel)\n", posMsg))
-	b.WriteString("+" + border + "+\n")
+	footerLine := fmt.Sprintf("  %s | (up/down: navigate | enter: select | esc: cancel)", posMsg)
+	lines = append(lines, boxLine(StyleMuted.Render(footerLine)))
+	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))
 
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
 func min(a, b int) int {
@@ -217,15 +239,18 @@ type ConnectionFormState struct {
 // NewConnectionFormState creates an initialized connection form.
 func NewConnectionFormState(currentEngine, currentDB string) *ConnectionFormState {
 	eInput := textinput.New()
-	eInput.Placeholder = "sqlite, postgres, duckdb..."
+	eInput.Prompt = ""
+	eInput.Placeholder = "sqlite, postgres, duckdb, oracle, mysql..."
 	eInput.SetValue(currentEngine)
 	eInput.Focus()
 
 	dInput := textinput.New()
+	dInput.Prompt = ""
 	dInput.Placeholder = "database name or path..."
 	dInput.SetValue(currentDB)
 
 	sInput := textinput.New()
+	sInput.Prompt = ""
 	sInput.Placeholder = "env:NAME or keyring:NAME (no plaintext secrets, D-33)"
 	sInput.SetWidth(45)
 
@@ -269,7 +294,6 @@ func (c *ConnectionFormState) Update(msg tea.Msg) (cfg *ConnectionConfig, closed
 			secretRefText := strings.TrimSpace(c.SecretRefInput.Value())
 			var secretRef *string
 			if secretRefText != "" {
-				// INVARIANT D-33: Secret references only. Raw passwords rejected.
 				if !strings.HasPrefix(secretRefText, "env:") && !strings.HasPrefix(secretRefText, "keyring:") {
 					c.ErrorMessage = "Secret must be a reference starting with 'env:' or 'keyring:' (D-33). Raw secrets are forbidden."
 					return nil, false, nil
@@ -314,42 +338,62 @@ func (c *ConnectionFormState) focusActive() {
 	}
 }
 
-// Render formats the connection form dialog.
+// Render formats the connection form dialog with Lip Gloss v2 square modal borders.
 func (c *ConnectionFormState) Render(width int) string {
-	if width <= 0 {
-		width = 80
+	boxWidth := width
+	if boxWidth < 58 {
+		boxWidth = 58
 	}
-	border := strings.Repeat("-", width-4)
-	var b strings.Builder
+	if boxWidth > 86 {
+		boxWidth = 86
+	}
+	innerW := boxWidth - 2
 
-	b.WriteString("+" + border + "+\n")
-	b.WriteString("| DATABASE CONNECTION SETUP (D-33, D-168) \n")
-	b.WriteString("+" + border + "+\n")
+	headerLeft := "┌─ DATABASE CONNECTION SETUP (D-33, D-168) "
+	headerRight := " [Esc] Cancel ─┐"
+	midFill := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
+	if midFill < 1 {
+		midFill = 1
+	}
 
-	cursorE, cursorD, cursorS := "  ", "  ", "  "
+	boxLine := func(content string) string {
+		cw := lipgloss.Width(content)
+		pad := innerW - cw
+		if pad < 0 {
+			pad = 0
+		}
+		return StyleMuted.Render("│") + content + strings.Repeat(" ", pad) + StyleMuted.Render("│")
+	}
+
+	cursorE, cursorD, cursorS := "   ", "   ", "   "
 	switch c.ActiveField {
 	case 0:
-		cursorE = "> "
+		cursorE = StylePlan.Render(" > ")
 	case 1:
-		cursorD = "> "
+		cursorD = StylePlan.Render(" > ")
 	case 2:
-		cursorS = "> "
+		cursorS = StylePlan.Render(" > ")
 	}
 
-	b.WriteString(fmt.Sprintf("%sEngine:    %s\n", cursorE, c.EngineInput.View()))
-	b.WriteString(fmt.Sprintf("%sDatabase:  %s\n", cursorD, c.DatabaseInput.View()))
-	b.WriteString(fmt.Sprintf("%sSecret:    %s\n", cursorS, c.SecretRefInput.View()))
+	var lines []string
+	lines = append(lines, StylePrimaryBold.Render(headerLeft)+StyleMuted.Render(strings.Repeat("─", midFill)+headerRight))
+	lines = append(lines, boxLine(""))
+	lines = append(lines, boxLine(cursorE+StyleSecondary.Render("Engine:    ")+StylePrimary.Render(c.EngineInput.View())))
+	lines = append(lines, boxLine(cursorD+StyleSecondary.Render("Database:  ")+StylePrimary.Render(c.DatabaseInput.View())))
+	lines = append(lines, boxLine(cursorS+StyleSecondary.Render("Secret:    ")+StylePrimary.Render(c.SecretRefInput.View())))
 
 	if c.ErrorMessage != "" {
-		b.WriteString(fmt.Sprintf("\n  [!] %s\n", c.ErrorMessage))
+		lines = append(lines, boxLine(""))
+		lines = append(lines, boxLine("  "+StyleDangerBold.Render("[!] "+c.ErrorMessage)))
 	}
 
-	b.WriteString("\n  Note: Client stores zero credentials. Secret values must be env:VAR or keyring:NAME.\n")
-	b.WriteString("+" + border + "+\n")
-	b.WriteString("  (tab/up/down: switch field | enter: connect | esc: cancel)\n")
-	b.WriteString("+" + border + "+\n")
+	lines = append(lines, boxLine(""))
+	lines = append(lines, boxLine("  "+StyleSecondary.Render("Note: Client stores zero credentials. Secret values must be env:VAR or keyring:NAME.")))
+	lines = append(lines, StyleMuted.Render("├"+strings.Repeat("─", innerW)+"┤"))
+	lines = append(lines, boxLine("  "+StyleMuted.Render("(tab/up/down: switch field | enter: connect | esc: cancel)")))
+	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))
 
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
 func sendSwitchConnectionCmd(sess session.Session, connectionID string) tea.Cmd {
@@ -397,15 +441,17 @@ func NewExportDialogState(defaultQuery, defaultFilename string) *ExportDialogSta
 	}
 
 	qInput := textinput.New()
+	qInput.Prompt = ""
 	qInput.Placeholder = "SELECT query to export (e.g. SELECT * FROM users)..."
 	qInput.CharLimit = 1000
-	qInput.SetWidth(60)
+	qInput.SetWidth(54)
 	if defaultQuery != "" {
 		qInput.SetValue(defaultQuery)
 	}
 	qInput.Focus()
 
 	fInput := textinput.New()
+	fInput.Prompt = ""
 	fInput.Placeholder = "export.csv (relative filename inside exports/)"
 	fInput.CharLimit = 100
 	fInput.SetWidth(30)
@@ -480,39 +526,58 @@ func (e *ExportDialogState) focusActive() {
 	}
 }
 
-// Render formats the export query popup dialog with restrained styling.
+// Render formats the export query popup dialog with Lip Gloss v2 square modal borders.
 func (e *ExportDialogState) Render(width int) string {
-	if width <= 0 {
-		width = 80
+	boxWidth := width
+	if boxWidth < 58 {
+		boxWidth = 58
 	}
-	border := strings.Repeat("-", width-4)
-	var b strings.Builder
+	if boxWidth > 86 {
+		boxWidth = 86
+	}
+	innerW := boxWidth - 2
 
-	b.WriteString("+" + border + "+\n")
-	b.WriteString("| EXPORT QUERY TO CSV (Packet 9.7, D-99) \n")
-	b.WriteString("+" + border + "+\n")
+	headerLeft := "┌─ EXPORT QUERY TO CSV (Packet 9.7, D-99) "
+	headerRight := " [Esc] Cancel ─┐"
+	midFill := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
+	if midFill < 1 {
+		midFill = 1
+	}
 
-	cursorQ, cursorF := "  ", "  "
+	boxLine := func(content string) string {
+		cw := lipgloss.Width(content)
+		pad := innerW - cw
+		if pad < 0 {
+			pad = 0
+		}
+		return StyleMuted.Render("│") + content + strings.Repeat(" ", pad) + StyleMuted.Render("│")
+	}
+
+	cursorQ, cursorF := "   ", "   "
 	switch e.ActiveField {
 	case 0:
-		cursorQ = "> "
+		cursorQ = StylePlan.Render(" > ")
 	case 1:
-		cursorF = "> "
+		cursorF = StylePlan.Render(" > ")
 	}
 
-	b.WriteString(fmt.Sprintf("%sQuery:    %s\n", cursorQ, e.QueryInput.View()))
-	b.WriteString(fmt.Sprintf("%sFilename: %s\n", cursorF, e.FileInput.View()))
+	var lines []string
+	lines = append(lines, StylePrimaryBold.Render(headerLeft)+StyleMuted.Render(strings.Repeat("─", midFill)+headerRight))
+	lines = append(lines, boxLine(""))
+	lines = append(lines, boxLine(cursorQ+StyleSecondary.Render("Query:    ")+StylePrimary.Render(e.QueryInput.View())))
+	lines = append(lines, boxLine(cursorF+StyleSecondary.Render("Filename: ")+StylePrimary.Render(e.FileInput.View())))
 
 	if e.ErrorMessage != "" {
-		b.WriteString(fmt.Sprintf("\n  [!] %s\n", e.ErrorMessage))
+		lines = append(lines, boxLine(""))
+		lines = append(lines, boxLine("  "+StyleDangerBold.Render("[!] "+e.ErrorMessage)))
 	}
 
-	b.WriteString("\n  Note: Safe export neutralizes formula cells, redacts sensitive columns,\n")
-	b.WriteString("  and saves exclusively under user exports directory.\n")
-	b.WriteString("+" + border + "+\n")
-	b.WriteString("  (tab/up/down: switch field | enter: export | esc: cancel)\n")
-	b.WriteString("+" + border + "+\n")
+	lines = append(lines, boxLine(""))
+	lines = append(lines, boxLine("  "+StyleSecondary.Render("Note: Safe export neutralizes formula cells, redacts sensitive columns,")))
+	lines = append(lines, boxLine("  "+StyleSecondary.Render("and saves exclusively under user exports directory.")))
+	lines = append(lines, StyleMuted.Render("├"+strings.Repeat("─", innerW)+"┤"))
+	lines = append(lines, boxLine("  "+StyleMuted.Render("(tab/up/down: switch field | enter: export | esc: cancel)")))
+	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))
 
-	return b.String()
+	return strings.Join(lines, "\n")
 }
-

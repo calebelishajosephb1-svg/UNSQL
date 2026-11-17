@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"unsql/tui/protocol"
 )
 
@@ -33,12 +34,12 @@ func (c *ClarificationState) Update(msg tea.Msg) (string, bool, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch msg.String() {
-		case "up":
+		case "up", "k":
 			if len(c.Options) > 0 && c.Selected > 0 {
 				c.Selected--
 			}
 			return "", false, nil
-		case "down":
+		case "down", "j":
 			if len(c.Options) > 0 && c.Selected < len(c.Options)-1 {
 				c.Selected++
 			}
@@ -54,30 +55,53 @@ func (c *ClarificationState) Update(msg tea.Msg) (string, bool, tea.Cmd) {
 	return "", false, nil
 }
 
-// Render renders the clarification prompt and arrow-key selection list adhering to restrained styling rules.
+// Render renders the clarification prompt and arrow-key selection list using Lip Gloss v2 square modal framing.
 func (c *ClarificationState) Render(width int) string {
-	if width <= 0 {
-		width = 80
+	boxWidth := width
+	if boxWidth < 56 {
+		boxWidth = 56
 	}
-	border := strings.Repeat("-", width-4)
-	var b strings.Builder
+	if boxWidth > 86 {
+		boxWidth = 86
+	}
+	innerW := boxWidth - 2
 
-	b.WriteString("+" + border + "+\n")
-	b.WriteString("| [CLARIFICATION REQUIRED] \n")
-	b.WriteString("+" + border + "+\n")
-	b.WriteString(fmt.Sprintf("  %s\n\n", c.QuestionText))
+	headerLeft := "┌─ [CLARIFICATION REQUIRED] "
+	headerRight := " [Esc] Cancel ─┐"
+	midFill := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
+	if midFill < 1 {
+		midFill = 1
+	}
+
+	boxLine := func(content string) string {
+		cw := lipgloss.Width(content)
+		pad := innerW - cw
+		if pad < 0 {
+			pad = 0
+		}
+		return StyleMuted.Render("│") + content + strings.Repeat(" ", pad) + StyleMuted.Render("│")
+	}
+
+	var lines []string
+	lines = append(lines, StyleWarningBold.Render(headerLeft)+StyleMuted.Render(strings.Repeat("─", midFill)+headerRight))
+	lines = append(lines, boxLine(""))
+	lines = append(lines, boxLine("  "+StylePrimaryBold.Render(c.QuestionText)))
+	lines = append(lines, boxLine(""))
 
 	if len(c.Options) > 0 {
-		b.WriteString("  Select resolution using Up/Down arrows and Enter:\n")
+		lines = append(lines, boxLine("  "+StyleSecondary.Render("Select resolution using Up/Down arrows and Enter:")))
 		for i, opt := range c.Options {
-			cursor := "   "
 			if i == c.Selected {
-				cursor = ">> "
+				optStr := fmt.Sprintf(" >> [%d] %-42s ", i+1, opt)
+				lines = append(lines, boxLine(" "+StylePeachPill.Render(optStr)))
+			} else {
+				optStr := fmt.Sprintf("    [%d] %s", i+1, opt)
+				lines = append(lines, boxLine(StylePrimary.Render(optStr)))
 			}
-			b.WriteString(fmt.Sprintf("%s[%d] %s\n", cursor, i+1, opt))
 		}
 	}
 
-	b.WriteString("+" + border + "+\n")
-	return b.String()
+	lines = append(lines, boxLine(""))
+	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))
+	return strings.Join(lines, "\n")
 }

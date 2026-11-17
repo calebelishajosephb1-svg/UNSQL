@@ -21,7 +21,7 @@ func TestRenderTableFormatAndWindowing(t *testing.T) {
 
 	tableStr := RenderTable(cols, rows, 10)
 
-	// Invariant: No ASCII jail fences (+----+ or |) per prompt rule 4
+	// Invariant: No ASCII jail fences (+----+ or |) per EXECUTION.md §1.3
 	if strings.Contains(tableStr, "+----+") || strings.Contains(tableStr, "| id |") {
 		t.Fatalf("expected whitespace-aligned grid without +----+ or | fences, got:\n%s", tableStr)
 	}
@@ -47,6 +47,58 @@ func TestRenderTableFormatAndWindowing(t *testing.T) {
 	}
 }
 
+func Test2DGrid23RowsBy15ColumnsAndInspector(t *testing.T) {
+	cols := []string{
+		"ID", "ORDER #", "CUSTOMER", "CREATED AT", "TOTAL", "STATUS",
+		"TAX", "DISCOUNT", "ITEMS", "PAY METHOD", "CITY", "COUNTRY",
+		"CARRIER", "TRACKING_NO", "FULFILLED_AT",
+	}
+	var rows [][]string
+	for i := 1; i <= 23; i++ {
+		rows = append(rows, []string{
+			fmt.Sprintf("%d", 9040+i),
+			fmt.Sprintf("ORD-2026-%02d", 87+i),
+			"Acme Corp",
+			"2026-11-09 14:22",
+			"$4,820.00",
+			"● active",
+			"$385.60",
+			"$0.00",
+			"4",
+			"Credit Card",
+			"New York",
+			"US",
+			"FedEx Express",
+			"784910284910",
+			"2026-11-09 16:40",
+		})
+	}
+
+	g := NewGridModel(cols, rows, "plan")
+	rendered := g.Render(92)
+	if !strings.Contains(rendered, "Rows 1–7 of 23 [▲/▼]") {
+		t.Fatalf("expected 7-row vertical windowing tracker on 23 rows, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "of 15 [◀/▶]") {
+		t.Fatalf("expected 15-col horizontal windowing tracker, got:\n%s", rendered)
+	}
+
+	// Pan right 6 columns
+	for i := 0; i < 6; i++ {
+		g.PanRight()
+	}
+	panned := g.Render(92)
+	if !strings.Contains(panned, "Cols 7–") {
+		t.Fatalf("expected panned column tracker starting at Col 7, got:\n%s", panned)
+	}
+
+	// Render Record Inspector for Row 0
+	insp := RenderRecordInspector(cols, rows[0], 0, len(rows), 92)
+	if !strings.Contains(insp, "Order Details: Row 1 of 23") || !strings.Contains(insp, "784910284910") {
+		t.Fatalf("expected Record Inspector with all 15 fields, got:\n%s", insp)
+	}
+}
+
 func TestRenderDiffFormat(t *testing.T) {
 	adds := []string{"COLUMN email TEXT NOT NULL", "INDEX idx_cust_email ON customers (email)"}
 	dels := []string{"COLUMN legacy_phone TEXT"}
@@ -67,6 +119,7 @@ func TestGroupedPlanProgress(t *testing.T) {
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected
+	m.Stage = StageWorkstation
 	m.ActivePlan = []PlanStep{
 		{Index: 1, Description: "Create table customers", Status: "DONE"},
 		{Index: 2, Description: "Insert seed data", Status: "RUNNING"},
@@ -77,13 +130,13 @@ func TestGroupedPlanProgress(t *testing.T) {
 	if !strings.Contains(viewStr, "PLAN PROGRESS:") {
 		t.Fatalf("missing plan progress section:\n%s", viewStr)
 	}
-	if !strings.Contains(viewStr, "[1/3] [DONE] Create table customers") {
+	if !strings.Contains(viewStr, "[1/3]") || !strings.Contains(viewStr, "[DONE]") || !strings.Contains(viewStr, "Create table customers") {
 		t.Fatalf("missing step 1:\n%s", viewStr)
 	}
-	if !strings.Contains(viewStr, "[2/3] [RUN ] Insert seed data") {
+	if !strings.Contains(viewStr, "[2/3]") || !strings.Contains(viewStr, "[RUN ]") || !strings.Contains(viewStr, "Insert seed data") {
 		t.Fatalf("missing step 2:\n%s", viewStr)
 	}
-	if !strings.Contains(viewStr, "[3/3] [PEND] Verify row count") {
+	if !strings.Contains(viewStr, "[3/3]") || !strings.Contains(viewStr, "[PEND]") || !strings.Contains(viewStr, "Verify row count") {
 		t.Fatalf("missing step 3:\n%s", viewStr)
 	}
 }
@@ -92,6 +145,7 @@ func TestExpandableEventCardsAndNavigation(t *testing.T) {
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected
+	m.Stage = StageWorkstation
 
 	// Add a table card (initially expanded)
 	m.Cards = append(m.Cards, Card{
@@ -107,7 +161,7 @@ func TestExpandableEventCardsAndNavigation(t *testing.T) {
 	m.SelectedCard = 0
 
 	viewExpanded := m.View().Content
-	if !strings.Contains(viewExpanded, "[-] [QUERY RESULT]") {
+	if !strings.Contains(viewExpanded, "[-]") || !strings.Contains(viewExpanded, "[QUERY RESULT]") {
 		t.Fatalf("expected expanded card marker [-], got:\n%s", viewExpanded)
 	}
 	if !strings.Contains(viewExpanded, "id") || !strings.Contains(viewExpanded, "val") {
@@ -122,7 +176,7 @@ func TestExpandableEventCardsAndNavigation(t *testing.T) {
 	}
 
 	viewCollapsed := model.View().Content
-	if !strings.Contains(viewCollapsed, "[+] [QUERY RESULT]") {
+	if !strings.Contains(viewCollapsed, "[+]") || !strings.Contains(viewCollapsed, "[QUERY RESULT]") {
 		t.Fatalf("expected collapsed card marker [+], got:\n%s", viewCollapsed)
 	}
 }
@@ -131,6 +185,7 @@ func TestSeparatorRulesPacket1013a(t *testing.T) {
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected
+	m.Stage = StageWorkstation
 	m.Width = 60
 
 	// 1. AI Response: must have separator before and after
@@ -144,11 +199,10 @@ func TestSeparatorRulesPacket1013a(t *testing.T) {
 		},
 	}
 	v1 := m.View().Content
-	// Should contain repeated separator lines around AI response
-	sep := strings.Repeat("-", 60)
+	sep := strings.Repeat("─", 56)
 	occurrences := strings.Count(v1, sep)
-	if occurrences < 3 { // Top, before AI, after AI, bottom prompt
-		t.Fatalf("expected multiple separators around AI response, got %d occurrences in:\n%s", occurrences, v1)
+	if occurrences < 2 {
+		t.Fatalf("expected hairline separators around AI response, got %d occurrences in:\n%s", occurrences, v1)
 	}
 
 	// 2. Clarifying question: trailing separator must be omitted
@@ -186,7 +240,6 @@ func TestCompletedActionEndingPacket1013b(t *testing.T) {
 	updatedM, _ := m.Update(CoreFrameMsg{Frame: ev})
 	model := updatedM.(Model)
 
-	// Invariant 10.13(b): "every completed action ends with 'anything else?' and returns to an idle prompt"
 	if model.OutcomeMessage != "anything else?" {
 		t.Fatalf("expected outcome message 'anything else?', got %q", model.OutcomeMessage)
 	}

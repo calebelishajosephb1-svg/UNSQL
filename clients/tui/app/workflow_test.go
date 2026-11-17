@@ -10,18 +10,21 @@ import (
 )
 
 // TestTabPlanBuildToggle verifies that pressing Tab toggles workflow mode between
-// "plan" and "build" and dispatches a CommandFrame to the core (D-115, Packet 10.11).
+// "plan" and "build" and dispatches a CommandFrame to the core while staying on StageHome (D-115, HOMESCREEN.md §5.1).
 func TestTabPlanBuildToggle(t *testing.T) {
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected
 	m.Mode = "plan"
 
-	// 1. Press Tab: toggles from "plan" to "build"
+	// 1. Press Tab: toggles from "plan" to "build" while remaining on StageHome
 	newM, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = newM.(Model)
 	if m.Mode != "build" {
 		t.Fatalf("expected Mode='build', got %q", m.Mode)
+	}
+	if m.Stage != StageHome {
+		t.Fatalf("expected StageHome preserved on Tab toggle, got %v", m.Stage)
 	}
 	if cmd == nil {
 		t.Fatal("expected cmd to send command frame upon Tab")
@@ -67,6 +70,7 @@ func TestTwoAxisStatusLineReflection(t *testing.T) {
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected
+	m.Width = 100
 
 	// Core sends status update with custom mode and access level
 	m.handleCoreFrame(&protocol.StatusFrame{
@@ -88,8 +92,8 @@ func TestTwoAxisStatusLineReflection(t *testing.T) {
 	}
 
 	view := m.View().Content
-	if !strings.Contains(view, "Mode: build | Access: unrestricted") {
-		t.Errorf("status line did not reflect two-axis state:\n%s", view)
+	if !strings.Contains(view, "Build") || !strings.Contains(view, "stepfun-ai/step-5-preview") || !strings.Contains(view, "unrestricted") || !strings.Contains(view, "production_replica") {
+		t.Errorf("view did not reflect two-axis state (Build mode, model, db, access):\n%s", view)
 	}
 }
 
@@ -100,7 +104,6 @@ func TestSourceDiffViewForReplacedCode(t *testing.T) {
 	m := New(mockSess)
 	m.State = StateConnected
 
-	// Core sends source_diff event for a modified stored procedure
 	m.handleCoreFrame(&protocol.EventFrame{
 		SchemaVersion: protocol.ProtocolVersion,
 		FrameID:       "frm_diff_1",
@@ -133,7 +136,6 @@ func TestSourceDiffViewForReplacedCode(t *testing.T) {
 // TestUndoAvailabilityOnApprovals verifies that rollback/undo feasibility is explicitly
 // communicated on approval dialogs (Packet 10.11).
 func TestUndoAvailabilityOnApprovals(t *testing.T) {
-	// 1. Transactional rollback available
 	reqAvailable := &protocol.ApprovalRequestFrame{
 		SchemaVersion:        protocol.ProtocolVersion,
 		FrameID:              "frm_app_undo_1",
@@ -150,11 +152,10 @@ func TestUndoAvailabilityOnApprovals(t *testing.T) {
 	}
 	stateAvail := NewApprovalState(reqAvailable)
 	renderedAvail := stateAvail.Render(80)
-	if !strings.Contains(renderedAvail, "Undo / Rollback: Available (transactional rollback)") {
+	if !strings.Contains(renderedAvail, "Undo / Rollback:") || !strings.Contains(renderedAvail, "Available (transactional rollback)") {
 		t.Errorf("missing available rollback line in:\n%s", renderedAvail)
 	}
 
-	// 2. Rollback unavailable with reason
 	reason := "DDL statements commit implicitly in SQLite/MySQL"
 	reqUnavailable := &protocol.ApprovalRequestFrame{
 		SchemaVersion:        protocol.ProtocolVersion,
@@ -173,7 +174,7 @@ func TestUndoAvailabilityOnApprovals(t *testing.T) {
 	}
 	stateUnavail := NewApprovalState(reqUnavailable)
 	renderedUnavail := stateUnavail.Render(80)
-	if !strings.Contains(renderedUnavail, "Undo / Rollback: UNAVAILABLE (DDL statements commit implicitly in SQLite/MySQL)") {
+	if !strings.Contains(renderedUnavail, "UNAVAILABLE (DDL statements commit implicitly in SQLite/MySQL)") {
 		t.Errorf("missing unavailable rollback reason in:\n%s", renderedUnavail)
 	}
 }
@@ -227,7 +228,6 @@ func TestSlashCommandsForwardedWithZeroClientLogic(t *testing.T) {
 // TestExportCommandOpensDialogAndForwardsQuery verifies that bare /export opens
 // the query popup dialog while inline /export forwards as a CommandFrame.
 func TestExportCommandOpensDialogAndForwardsQuery(t *testing.T) {
-	// 1. Bare /export or export opens ActiveExportDialog
 	for _, bareCmd := range []string{"/export", "export", "/to_csv", "to_csv"} {
 		mockSess := session.NewMockSession()
 		m := New(mockSess)
@@ -241,7 +241,6 @@ func TestExportCommandOpensDialogAndForwardsQuery(t *testing.T) {
 		}
 	}
 
-	// 2. Inline /export <filename> <query> forwards CommandFrame directly
 	mockSess := session.NewMockSession()
 	m := New(mockSess)
 	m.State = StateConnected

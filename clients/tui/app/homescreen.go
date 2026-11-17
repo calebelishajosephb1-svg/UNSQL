@@ -8,305 +8,201 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// RenderHomeScreen renders the Launchpad view according to HOMESCREEN.md.
+// SlashCommandItem defines an entry in the anchored "/" command autocomplete popover.
+type SlashCommandItem struct {
+	Command     string
+	Description string
+}
+
+// DefaultSlashCommands lists the primary UNSQL slash commands for the anchored popover (HOMESCREEN.md §5.2).
+var DefaultSlashCommands = []SlashCommandItem{
+	{Command: "/connect", Description: "Switch database engine or connection target"},
+	{Command: "/model", Description: "Select reasoning model and view probe latency rankings"},
+	{Command: "/schema", Description: "Introspect tables, foreign keys, and relationships"},
+	{Command: "/tables", Description: "List all tables, views, and row counts in active schema"},
+	{Command: "/describe", Description: "Inspect column types, nullable flags, and primary keys"},
+	{Command: "/undo", Description: "Rollback previous transactional mutation"},
+	{Command: "/explain", Description: "Inspect query cost tree without mutating"},
+	{Command: "/export", Description: "Export SELECT query results safely to CSV"},
+	{Command: "/mode", Description: "Toggle workflow mode between Plan and Build"},
+	{Command: "/help", Description: "Display inline keyboard shortcuts and command reference"},
+	{Command: "/exit", Description: "Close session and restore terminal screen"},
+}
+
+// FilterSlashCommands returns the subset of slash commands matching the current "/" input prefix.
+func FilterSlashCommands(inputVal string) []SlashCommandItem {
+	q := strings.ToLower(strings.TrimSpace(inputVal))
+	if !strings.HasPrefix(q, "/") {
+		return nil
+	}
+	parts := strings.Fields(q)
+	prefix := q
+	if len(parts) > 0 {
+		prefix = parts[0]
+	}
+	var matched []SlashCommandItem
+	for _, item := range DefaultSlashCommands {
+		if prefix == "/" || strings.HasPrefix(strings.ToLower(item.Command), prefix) {
+			matched = append(matched, item)
+		}
+	}
+	if len(matched) == 0 {
+		return DefaultSlashCommands[:5]
+	}
+	if len(matched) > 6 {
+		return matched[:6]
+	}
+	return matched
+}
+
+// RenderHomeScreen renders Stage 1: The Launchpad Screen according to HOMESCREEN.md.
+// Spans the exact terminal width and height with vertically centered branding and input card.
 func (m Model) RenderHomeScreen(width, height int) string {
 	if width < 40 {
 		width = 40
 	}
-	if height < 15 {
+	if height < 16 {
 		height = 24
 	}
 
-	var b strings.Builder
-
-	// 1. Two-axis status line (D-115) at top with narrow terminal wrapping (Packet 10.10)
-	if width < 60 {
-		statusText := fmt.Sprintf("[UNSQL] DB: %s | Model: %s\nMode: %s | Access: %s",
-			m.DatabaseName, m.ActiveModel, m.Mode, m.AccessLevel)
-		b.WriteString(boldStyle.Render(statusText))
-		b.WriteString("\n")
-	} else {
-		statusText := fmt.Sprintf("[UNSQL] DB: %s | Mode: %s | Access: %s | Model: %s",
-			m.DatabaseName, m.Mode, m.AccessLevel, m.ActiveModel)
-		b.WriteString(boldStyle.Render(statusText))
-		b.WriteString("\n")
-	}
-
-	// 2. Top Header Frame: ┌─ ● Engine (Port) ──────────────────────────┐
 	dotChar, dotColor, engineStr := formatEngineTarget(m)
-	styledDot := lipgloss.NewStyle().Foreground(dotColor).Render(dotChar)
-	styledEngine := StylePrimaryBold.Render(engineStr)
-
-	headerLeft := fmt.Sprintf("┌─ %s %s ", styledDot, styledEngine)
-	headerLeftLen := 5 + lipgloss.Width(engineStr)
-
-	midDashes := width - headerLeftLen - 1
-	if midDashes < 2 {
-		midDashes = 2
-	}
-	b.WriteString(headerLeft)
-	b.WriteString(StyleMuted.Render(strings.Repeat("─", midDashes)))
-	b.WriteString(StyleMuted.Render("┐"))
-	b.WriteString("\n")
-
-	blankBorderLine := func() {
-		b.WriteString(StyleMuted.Render("│"))
-		b.WriteString(strings.Repeat(" ", width-2))
-		b.WriteString(StyleMuted.Render("│\n"))
-	}
-
-	blankBorderLine()
-
-	// 3. State notification banner (if connecting or in-flight or disconnected)
+	rightHeader := ""
 	switch m.State {
-	case StateConnecting:
-		b.WriteString(StyleMuted.Render("│  "))
-		b.WriteString(textStyle.Render("Connecting to core UI server...\n"))
-	case StateInFlight:
-		b.WriteString(StyleMuted.Render("│  "))
-		b.WriteString(boldStyle.Render(fmt.Sprintf("[STATUS: RUNNING turn %s]\n", m.ActiveTurnID)))
-	case StateDisconnected:
-		b.WriteString(StyleMuted.Render("│  "))
-		if m.OutcomeMessage != "" {
-			b.WriteString(boldStyle.Render(m.OutcomeMessage + "\n"))
+	case StateConnected:
+		if m.SessionID != "" {
+			rightHeader = fmt.Sprintf("Session: %s · Session ready.", m.SessionID)
 		} else {
-			b.WriteString(boldStyle.Render("[STATUS: DISCONNECTED]\n"))
+			rightHeader = "Session ready."
 		}
+	case StateInFlight:
+		rightHeader = fmt.Sprintf("[STATUS: RUNNING turn %s]", m.ActiveTurnID)
+	case StateDisconnected:
+		rightHeader = "[STATUS: DISCONNECTED]"
 	}
 
-	// 4. Center Branding
-	titleText := "UNSQL"
-	styledTitle := lipgloss.NewStyle().
-		Foreground(FgPrimary).
-		Bold(true).
-		Render(titleText)
-	titlePad := (width - 2 - lipgloss.Width(titleText)) / 2
-	if titlePad < 0 {
-		titlePad = 0
-	}
-	titleRightPad := width - 2 - titlePad - lipgloss.Width(titleText)
-	if titleRightPad < 0 {
-		titleRightPad = 0
-	}
+	topBorder := FrameTopBorder(width, dotChar, dotColor, engineStr, rightHeader)
+	bottomBar := RenderBottomStatusBar(width, m.DatabaseName, m.DatabaseUser, m.AccessLevel)
+	bottomBorder := FrameBottomBorder(width)
 
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", titlePad))
-	b.WriteString(styledTitle)
-	b.WriteString(strings.Repeat(" ", titleRightPad))
-	b.WriteString(StyleMuted.Render("│\n"))
+	// Build center content lines
+	var centerLines []string
 
-	// Subtitle: Autonomous Database Intelligence & SQL Canvas · Session ready.
-	subtitleText := "Autonomous Database Intelligence & SQL Canvas · Session ready."
-	styledSubtitle := StyleSecondary.Render(subtitleText)
-	subPad := (width - 2 - lipgloss.Width(subtitleText)) / 2
-	if subPad < 0 {
-		subPad = 0
-	}
-	subRightPad := width - 2 - subPad - lipgloss.Width(subtitleText)
-	if subRightPad < 0 {
-		subRightPad = 0
+	// Optional alert banner if disconnected with an outcome message (e.g. D-168 unknown outcome)
+	if m.State == StateDisconnected && m.OutcomeMessage != "" {
+		centerLines = append(centerLines, FrameCenteredLine(width, StyleDangerBold.Render(m.OutcomeMessage)))
+		centerLines = append(centerLines, FrameEmptyLine(width))
+	} else if m.State == StateInFlight && m.ActiveTurnID != "" {
+		statusBanner := fmt.Sprintf("[STATUS: RUNNING turn %s]", m.ActiveTurnID)
+		centerLines = append(centerLines, FrameCenteredLine(width, StyleWarningBold.Render(statusBanner)))
+		centerLines = append(centerLines, FrameEmptyLine(width))
 	}
 
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", subPad))
-	b.WriteString(styledSubtitle)
-	b.WriteString(strings.Repeat(" ", subRightPad))
-	b.WriteString(StyleMuted.Render("│\n"))
-
-	blankBorderLine()
-
-	// Modals (ModelPicker, ConnectionForm, ExportDialog, CommandPopover)
-	if m.ActiveModelPicker != nil {
-		modalLines := strings.Split(m.ActiveModelPicker.Render(width-10), "\n")
-		for _, line := range modalLines {
-			pad := width - 2 - lipgloss.Width(line)
-			if pad < 0 {
-				pad = 0
-			}
-			b.WriteString(StyleMuted.Render("│ "))
-			b.WriteString(line)
-			b.WriteString(strings.Repeat(" ", pad-1))
-			b.WriteString(StyleMuted.Render("│\n"))
+	// If a full modal dialog is open on the Home Screen, render it centered
+	if modalBlock := m.renderActiveModalBlock(width - 8); len(modalBlock) > 0 {
+		centerLines = append(centerLines, FrameCenteredLine(width, StylePrimaryBold.Render("U N S Q L")))
+		centerLines = append(centerLines, FrameEmptyLine(width))
+		for _, ml := range modalBlock {
+			centerLines = append(centerLines, FrameCenteredLine(width, ml))
 		}
-	} else if m.ActiveConnectionForm != nil {
-		modalLines := strings.Split(m.ActiveConnectionForm.Render(width-10), "\n")
-		for _, line := range modalLines {
-			pad := width - 2 - lipgloss.Width(line)
-			if pad < 0 {
-				pad = 0
-			}
-			b.WriteString(StyleMuted.Render("│ "))
-			b.WriteString(line)
-			b.WriteString(strings.Repeat(" ", pad-1))
-			b.WriteString(StyleMuted.Render("│\n"))
-		}
-	} else if m.ActiveExportDialog != nil {
-		modalLines := strings.Split(m.ActiveExportDialog.Render(width-10), "\n")
-		for _, line := range modalLines {
-			pad := width - 2 - lipgloss.Width(line)
-			if pad < 0 {
-				pad = 0
-			}
-			b.WriteString(StyleMuted.Render("│ "))
-			b.WriteString(line)
-			b.WriteString(strings.Repeat(" ", pad-1))
-			b.WriteString(StyleMuted.Render("│\n"))
-		}
-	} else if strings.HasPrefix(m.Input.Value(), "/") {
-		popoverLines := renderCommandPopover(width - 12)
-		for _, line := range popoverLines {
-			linePad := (width - 2 - lipgloss.Width(line)) / 2
-			if linePad < 0 {
-				linePad = 0
-			}
-			rightPad := width - 2 - linePad - lipgloss.Width(line)
-			if rightPad < 0 {
-				rightPad = 0
-			}
-			b.WriteString(StyleMuted.Render("│"))
-			b.WriteString(strings.Repeat(" ", linePad))
-			b.WriteString(line)
-			b.WriteString(strings.Repeat(" ", rightPad))
-			b.WriteString(StyleMuted.Render("│\n"))
-		}
-	}
-
-	// 5. Central Input Card (OpenCode filled left-spine card)
-	cardWidth := width - 16
-	if cardWidth < 50 {
-		cardWidth = 50
-	}
-	if cardWidth > 80 {
-		cardWidth = 80
-	}
-	cardPadLeft := (width - 2 - cardWidth) / 2
-	if cardPadLeft < 1 {
-		cardPadLeft = 1
-	}
-	cardPadRight := width - 2 - cardPadLeft - cardWidth
-	if cardPadRight < 0 {
-		cardPadRight = 0
-	}
-
-	accent := AccentColor(m.Mode)
-	spine := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▌")
-
-	// Line 1: Input text or placeholder with inverted cursor
-	var line1Text string
-	currInput := m.Input.Value()
-	if currInput != "" {
-		line1Text = m.Input.View()
 	} else {
-		cursor := StylePrimary.Render("█")
-		line1Text = cursor + StyleMuted.Render("sk anything or run SQL... \"Show top customers\"")
+		// 1. Brand Wordmark & Subtitle (HOMESCREEN.md §3, §4.2)
+		wordmark := StylePrimaryBold.Render("UNSQL")
+		subtitle := StyleSecondary.Render("Autonomous Database Intelligence & SQL Canvas")
+		centerLines = append(centerLines, FrameCenteredLine(width, wordmark))
+		centerLines = append(centerLines, FrameCenteredLine(width, subtitle))
+		centerLines = append(centerLines, FrameEmptyLine(width))
+		centerLines = append(centerLines, FrameEmptyLine(width))
+
+		// Card width calculation (HOMESCREEN.md §3: centered floating container)
+		cardWidth := width - 16
+		if cardWidth > 76 {
+			cardWidth = 76
+		}
+		if cardWidth < width-4 {
+			if cardWidth < 48 {
+				cardWidth = width - 6
+			}
+		}
+		if cardWidth < 32 {
+			cardWidth = 32
+		}
+
+		// 2. Optional Anchored Command Popover directly above the input card when typing "/"
+		if strings.HasPrefix(strings.TrimSpace(m.Input.Value()), "/") {
+			popoverLines := renderCommandPopover(cardWidth, m.Input.Value(), m.CommandPopoverIndex)
+			for _, pl := range popoverLines {
+				centerLines = append(centerLines, FrameCenteredLine(width, pl))
+			}
+		}
+
+		// 3. Central Input Hub (OpenCode Filled #161616 Left-Spine Card)
+		placeholder := "Ask anything or run SQL... \"Show top customers\""
+		cardLines := RenderInputCard(cardWidth, m.Mode, m.ActiveModel, m.Input.Value(), placeholder, m.Focus == FocusInput)
+		for _, cl := range cardLines {
+			centerLines = append(centerLines, FrameCenteredLine(width, cl))
+		}
+
+		centerLines = append(centerLines, FrameEmptyLine(width))
+
+		// 4. Keymap Footer (Directly Beneath Input, HOMESCREEN.md §4.4)
+		shortcuts := fmt.Sprintf("%s %s        %s %s        %s %s        %s %s",
+			StyleMuted.Render("[Tab]"), StyleSecondary.Render("Toggle Mode"),
+			StyleMuted.Render("[/]"), StyleSecondary.Render("Commands"),
+			StyleMuted.Render("[Ctrl+O]"), StyleSecondary.Render("Connect DB"),
+			StyleMuted.Render("[?]"), StyleSecondary.Render("Help"),
+		)
+		if width < 72 {
+			shortcuts = fmt.Sprintf("%s Mode   %s Cmds   %s DB   %s Help",
+				StyleMuted.Render("[Tab]"),
+				StyleMuted.Render("[/]"),
+				StyleMuted.Render("[Ctrl+O]"),
+				StyleMuted.Render("[?]"),
+			)
+		}
+		centerLines = append(centerLines, FrameCenteredLine(width, shortcuts))
+
+		if m.OutcomeMessage != "" && m.State != StateDisconnected {
+			centerLines = append(centerLines, FrameEmptyLine(width))
+			centerLines = append(centerLines, FrameCenteredLine(width, StyleSecondary.Render(m.OutcomeMessage)))
+		}
 	}
 
-	cardLine1Content := spine + " " + line1Text
-	pad1 := cardWidth - 2 - lipgloss.Width(line1Text)
-	if pad1 < 0 {
-		pad1 = 0
+	// Calculate vertical distribution to fill exact terminal height:
+	// Total lines = 1 (topBorder) + topPad + len(centerLines) + bottomPad + 1 (bottomBar) + 1 (bottomBorder)
+	availBodyLines := height - 3
+	if availBodyLines < len(centerLines)+2 {
+		availBodyLines = len(centerLines) + 2
 	}
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", cardPadLeft))
-	b.WriteString(cardLine1Content)
-	b.WriteString(strings.Repeat(" ", pad1))
-	b.WriteString(strings.Repeat(" ", cardPadRight))
-	b.WriteString(StyleMuted.Render("│\n"))
+	totalPad := availBodyLines - len(centerLines)
+	topPad := totalPad / 2
+	bottomPad := totalPad - topPad
 
-	// Line 2: Empty card spacer
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", cardPadLeft))
-	b.WriteString(spine)
-	b.WriteString(strings.Repeat(" ", cardWidth-1))
-	b.WriteString(strings.Repeat(" ", cardPadRight))
-	b.WriteString(StyleMuted.Render("│\n"))
-
-	// Line 3: Status Line: Mode · Model · Effort
-	modeLabel := "Plan"
-	if m.Mode == "build" {
-		modeLabel = "Build"
+	var out []string
+	out = append(out, topBorder)
+	for i := 0; i < topPad; i++ {
+		out = append(out, FrameEmptyLine(width))
 	}
-	styledMode := AccentStyle(m.Mode).Render(modeLabel)
-	modelName := m.ActiveModel
-	if modelName == "" || modelName == "(default)" {
-		modelName = "nvidia/nemotron-3-ultra"
+	out = append(out, centerLines...)
+	for i := 0; i < bottomPad; i++ {
+		out = append(out, FrameEmptyLine(width))
 	}
-	styledModel := StylePrimary.Render(modelName)
-	styledEffort := StyleWarning.Render("max")
+	out = append(out, bottomBar)
+	out = append(out, bottomBorder)
 
-	cardLine3Content := fmt.Sprintf("%s %s %s %s %s %s",
-		spine, styledMode, StyleMuted.Render("·"), styledModel, StyleMuted.Render("·"), styledEffort)
-	cardLine3Len := 2 + lipgloss.Width(modeLabel) + 3 + lipgloss.Width(modelName) + 3 + 3
-	pad3 := cardWidth - cardLine3Len
-	if pad3 < 0 {
-		pad3 = 0
-	}
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", cardPadLeft))
-	b.WriteString(cardLine3Content)
-	b.WriteString(strings.Repeat(" ", pad3))
-	b.WriteString(strings.Repeat(" ", cardPadRight))
-	b.WriteString(StyleMuted.Render("│\n"))
-
-	blankBorderLine()
-
-	// 6. Centered Keymap Footer
-	shortcuts := fmt.Sprintf("%s Toggle Mode        %s Commands        %s Connect DB        %s Help",
-		StyleMuted.Render("[Tab]"), StyleMuted.Render("[/]"), StyleMuted.Render("[Ctrl+O]"), StyleMuted.Render("[?]"))
-	shortcutsLen := lipgloss.Width("[Tab] Toggle Mode        [/] Commands        [Ctrl+O] Connect DB        [?] Help")
-	scPad := (width - 2 - shortcutsLen) / 2
-	if scPad < 0 {
-		scPad = 0
-	}
-	scRightPad := width - 2 - scPad - shortcutsLen
-	if scRightPad < 0 {
-		scRightPad = 0
-	}
-	b.WriteString(StyleMuted.Render("│"))
-	b.WriteString(strings.Repeat(" ", scPad))
-	b.WriteString(shortcuts)
-	b.WriteString(strings.Repeat(" ", scRightPad))
-	b.WriteString(StyleMuted.Render("│\n"))
-
-	blankBorderLine()
-
-	// 7. Bottom Bar: db: <db> │ user: <user> ... UNSQL v0.2.0
-	dbName := m.DatabaseName
-	if dbName == "" || dbName == "(none)" {
-		dbName = "ecommerce_prod"
-	}
-	user := "unsql_admin"
-	bottomLeft := fmt.Sprintf("db: %s │ user: %s", StylePrimary.Render(dbName), StyleSecondary.Render(user))
-	bottomLeftLen := 4 + lipgloss.Width(dbName) + 3 + 6 + lipgloss.Width(user)
-	bottomRight := StyleMuted.Render("UNSQL v0.2.0")
-	bottomRightLen := 12
-
-	botFill := width - 4 - bottomLeftLen - bottomRightLen
-	if botFill < 2 {
-		botFill = 2
-	}
-	b.WriteString(StyleMuted.Render("│ "))
-	b.WriteString(bottomLeft)
-	b.WriteString(strings.Repeat(" ", botFill))
-	b.WriteString(bottomRight)
-	b.WriteString(StyleMuted.Render(" │\n"))
-
-	// 8. Bottom Border: └────────────────────────────┘
-	b.WriteString(StyleMuted.Render("└" + strings.Repeat("─", width-2) + "┘"))
-
-	return b.String()
+	return strings.Join(out, "\n")
 }
 
-// formatEngineTarget formats the database target string and status indicator.
+// formatEngineTarget formats the top-left infrastructure target badge (HOMESCREEN.md §4.1).
 func formatEngineTarget(m Model) (string, color.Color, string) {
 	if m.State == StateConnecting {
 		return "○", FgMuted, "Connecting to core UI server..."
 	}
 	if m.State == StateDisconnected {
-		return "○", FgMuted, "Disconnected · /connect to attach"
+		return "○", ColorDanger, "Disconnected · /connect to attach"
 	}
 
-	engine := strings.ToLower(m.EngineName)
+	engine := strings.ToLower(strings.TrimSpace(m.EngineName))
+	db := strings.TrimSpace(m.DatabaseName)
 	switch {
 	case strings.Contains(engine, "postgres"):
 		return "●", ColorSuccess, "PostgreSQL 16 (:5432)"
@@ -314,43 +210,82 @@ func formatEngineTarget(m Model) (string, color.Color, string) {
 		return "●", ColorSuccess, "DuckDB (embedded:local)"
 	case strings.Contains(engine, "oracle"):
 		return "●", ColorSuccess, "Oracle 23c (:1521)"
-	case strings.Contains(engine, "mysql"):
+	case strings.Contains(engine, "mysql") || strings.Contains(engine, "mariadb"):
 		return "●", ColorSuccess, "MySQL 8.0 (:3306)"
+	case strings.Contains(engine, "mssql") || strings.Contains(engine, "sqlserver"):
+		return "●", ColorSuccess, "SQL Server (:1433)"
+	case strings.Contains(engine, "db2"):
+		return "●", ColorSuccess, "IBM Db2 (:50000)"
+	case strings.Contains(engine, "clickhouse"):
+		return "●", ColorSuccess, "ClickHouse (:8123)"
 	default:
-		db := m.DatabaseName
 		if db == "" || db == "(none)" {
-			db = "app.db"
+			return "●", ColorSuccess, "PostgreSQL 16 (:5432)"
+		}
+		if strings.HasSuffix(strings.ToLower(db), ".duckdb") {
+			return "●", ColorSuccess, fmt.Sprintf("DuckDB (%s)", db)
 		}
 		return "●", ColorSuccess, fmt.Sprintf("SQLite3 (%s)", db)
 	}
 }
 
-// renderCommandPopover returns lines for the anchored command menu.
-func renderCommandPopover(boxWidth int) []string {
-	if boxWidth < 50 {
-		boxWidth = 50
+// renderCommandPopover renders the OpenCode-style anchored command autocomplete popover
+// with warm peach/salmon (#FFB088) selection highlight (HOMESCREEN.md §5.2).
+func renderCommandPopover(boxWidth int, inputVal string, selectedIdx int) []string {
+	if boxWidth < 48 {
+		boxWidth = 48
 	}
-	header := "┌─ Commands " + strings.Repeat("─", boxWidth-13) + "┐"
-	commands := []struct {
-		cmd  string
-		desc string
-	}{
-		{"/connect", "Switch database engine or connection target"},
-		{"/model", "Select reasoning model and view probe latency rankings"},
-		{"/schema", "Introspect tables, foreign keys, and relationships"},
-		{"/undo", "Rollback previous transactional mutation"},
-		{"/explain", "Inspect query cost tree without mutating"},
+	matched := FilterSlashCommands(inputVal)
+	if len(matched) == 0 {
+		return nil
+	}
+	if selectedIdx < 0 {
+		selectedIdx = 0
+	}
+	if selectedIdx >= len(matched) {
+		selectedIdx = len(matched) - 1
 	}
 
-	lines := []string{StyleMuted.Render(header)}
-	for _, c := range commands {
-		pair := fmt.Sprintf("  %-12s %s", StylePrimaryBold.Render(c.cmd), StyleSecondary.Render(c.desc))
-		pad := boxWidth - 2 - lipgloss.Width(pair)
+	headerLeft := "┌─ Commands "
+	headerRight := " [↑/↓] Navigate · [Tab] Complete ─┐"
+	midDashes := boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
+	if midDashes < 1 {
+		headerRight = " ─┐"
+		midDashes = boxWidth - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight)
+		if midDashes < 1 {
+			midDashes = 1
+		}
+	}
+
+	var lines []string
+	lines = append(lines, StyleMuted.Render(headerLeft+strings.Repeat("─", midDashes)+headerRight))
+
+	innerW := boxWidth - 2
+	for i, item := range matched {
+		cmdCol := fmt.Sprintf("  %-11s ", item.Command)
+		descText := item.Description
+		maxDesc := innerW - len(cmdCol) - 1
+		if maxDesc > 0 && len(descText) > maxDesc {
+			descText = descText[:maxDesc]
+		}
+		rowRawLen := len(cmdCol) + lipgloss.Width(descText)
+		pad := innerW - rowRawLen
 		if pad < 0 {
 			pad = 0
 		}
-		lines = append(lines, StyleMuted.Render("│")+pair+strings.Repeat(" ", pad)+StyleMuted.Render("│"))
+
+		if i == selectedIdx {
+			// OpenCode signature solid warm peach highlight bar (#FFB088) with dark text
+			fullRow := cmdCol + descText + strings.Repeat(" ", pad)
+			styledRow := StylePeachPill.Render(fullRow)
+			lines = append(lines, StyleMuted.Render("│")+styledRow+StyleMuted.Render("│"))
+		} else {
+			overlayCmd := lipgloss.NewStyle().Foreground(FgPrimary).Background(BgOverlay).Bold(true).Render(cmdCol)
+			overlayDesc := lipgloss.NewStyle().Foreground(FgSecondary).Background(BgOverlay).Render(descText + strings.Repeat(" ", pad))
+			lines = append(lines, StyleMuted.Render("│")+overlayCmd+overlayDesc+StyleMuted.Render("│"))
+		}
 	}
+
 	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", boxWidth-2)+"┘"))
 	return lines
 }
