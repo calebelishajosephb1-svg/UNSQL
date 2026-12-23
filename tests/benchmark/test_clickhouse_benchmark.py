@@ -37,6 +37,7 @@ def _get_ch_password() -> str:
 
 
 CH_PASS = _get_ch_password()
+pytestmark = pytest.mark.real_engine
 
 
 def _create_clickhouse_adapter() -> ClickHouseEngineAdapter:
