@@ -843,7 +843,7 @@ def _launch_terminal() -> int:
     if not binary:
         sys.stderr.write(
             "UNSQL terminal client is missing. Install unsql-tui on PATH, "
-            "or build it beside the Python executable. See TUTORIAL.md.\n"
+            "or build it beside the Python executable. See README.md.\n"
         )
         return 1
     env = dict(os.environ)

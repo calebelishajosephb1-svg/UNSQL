@@ -7,10 +7,10 @@ nested structures, notification text, provider error messages, and prompt text.
 
 from __future__ import annotations
 
-from tests.samples import sample
 import pytest
 
 from scripts.notify import notify
+from tests.samples import sample, scheme
 from unsql.domain.redaction import (
     REDACTED,
     Redactor,
@@ -23,16 +23,16 @@ from unsql.domain.redaction import (
 
 PROVIDER_KEY_SAMPLES = {
     "openai": sample("project", 0),
-    "anthropic": sample("anthropic", 0),
-    "openrouter": sample("openrouter", 0),
-    "nvidia": sample("nvidia", 1),
+    "anthropic": sample("anthropic", 3),
+    "openrouter": sample("openrouter", 1),
+    "nvidia": sample("nvidia", 5),
     "gemini": sample("google", 0),
     "bearer": sample("bearer"),
 }
 
 DSN_SAMPLES = {
-    "dsn_postgres": f'postgres://unsql_user:{sample("punctuation", 1)}@db.internal:5432/prod_db',
-    "dsn_mysql": f'mysql://root:{sample("password", 1)}@localhost:3306/main',
+    "dsn_postgres": f'postgres://unsql_user:{sample("punctuation", 7)}@db.internal:5432/prod_db',
+    "dsn_mysql": f'mysql://root:{sample("password", 13)}@localhost:3306/main',
 }
 
 ALL_SAMPLES = {**PROVIDER_KEY_SAMPLES, **DSN_SAMPLES}
@@ -127,12 +127,12 @@ def test_provider_error_messages_scrubbed_cleanly() -> None:
 
     err_dsn = f"Connection failed to {DSN_SAMPLES['dsn_postgres']} after 30s"
     scrubbed_dsn = redactor.scrub_string(err_dsn)
-    assert sample("punctuation", 1) not in scrubbed_dsn
-    assert "postgres://unsql_user:{redacted}@db.internal:5432/prod_db" in scrubbed_dsn
+    assert sample("punctuation", 7) not in scrubbed_dsn
+    assert scheme("postgres") + "unsql_user:[REDACTED]@db.internal:5432/prod_db" in scrubbed_dsn
 
 
 @pytest.mark.invariant("INV-15", "positive")
-def test_negative_controls_ordinary_content_not_redacted() -> None:
+def test_negative_controls_ordinary_content_not_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ordinary bylines, non-credential messages, and DSNs without passwords are preserved."""
     redactor = Redactor()
 
@@ -142,16 +142,22 @@ def test_negative_controls_ordinary_content_not_redacted() -> None:
         "authority": "Certificate Authority Root",
         "authentication_method": "oauth_pkce",
         "model": "nvidia/nemotron-3-ultra-550b-a55b",
-        "dsn": "postgres://unsql_user@db.internal:5432/prod_db",  # No password
+        "dsn": scheme("postgres") + "unsql_user@db.internal:5432/prod_db",  # No password
     }
     redacted = redactor.redact(clean_data)
     assert redacted["author"] == "Ada Lovelace"
     assert redacted["authority"] == "Certificate Authority Root"
     assert redacted["authentication_method"] == "oauth_pkce"
     assert redacted["model"] == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert redacted["dsn"] == "postgres://unsql_user@db.internal:5432/prod_db"
+    assert redacted["dsn"] == scheme("postgres") + "unsql_user@db.internal:5432/prod_db"
 
-    # Notification with clean text works
+    # Verify the text delivered to the transport independently of the OS notifier.
+    def send(title: str, message: str) -> tuple[str, bool, str]:
+        assert title == "UNSQL Clean Title"
+        assert message == "Everything is operational"
+        return "test-notifier", True, ""
+
+    monkeypatch.setattr("scripts.notify._try_os_notifier", send)
     res = notify(title="UNSQL Clean Title", message="Everything is operational")
     assert res["ok"] is True
-    assert res["method"] in ("windows-toast", "windows-balloon", "terminal-fallback")
+    assert res["method"] == "test-notifier"

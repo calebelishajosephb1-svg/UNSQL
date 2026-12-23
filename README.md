@@ -17,9 +17,21 @@ On Windows, open PowerShell in the checkout:
 unsql
 ~~~
 
-The [illustrated tutorial](TUTORIAL.md) shows how to create a scratch SQLite
-database and try the complete workflow. On macOS and Linux, use the build
-commands in the tutorial. [NOVELTY.md](NOVELTY.md) describes the execution model.
+If PowerShell cannot find `unsql`, add the directory printed by the installer
+to your user PATH and reopen PowerShell. On macOS and Linux, build and launch
+from the checkout.
+
+~~~sh
+uv sync --locked --extra keyring
+go -C clients/tui build -o ../../.venv/bin/unsql-tui .
+uv run --no-sync unsql
+~~~
+
+Run `SELECT 42 AS answer;` to try the workspace without a model. Type
+`/help` to find commands and `/tables` to inspect your database. Use
+**Up** from an empty composer to focus results, **Enter** to inspect a row,
+and **Esc** to return to the composer. **F3** opens the full SQL.
+[NOVELTY.md](NOVELTY.md) describes the execution model.
 
 ## Database connections
 
@@ -47,9 +59,11 @@ model for the command-line workflow. Keep credentials out of Git.
 ## Development
 
 ~~~sh
-uv sync --locked --extra mcp --extra xlsx --extra duckdb
-uv run --locked pytest -q tests/unit tests/contract
+uv sync --locked --extra mcp --extra xlsx --extra duckdb --extra postgres --extra clickhouse
+uv run --no-sync pytest -q -m "not real_engine and not live_provider and not release_artifacts"
 go -C clients/tui test ./...
+python scripts/build_release.py
+uv run --no-sync pytest -q -m release_artifacts tests/integration/test_packaging_and_migrations.py
 ~~~
 
 Live-engine tests use dedicated test targets. The [GitHub workflow](.github/workflows/verify.yml)

@@ -38,6 +38,9 @@ def _get_ch_password() -> str:
 CH_PASSWORD = _get_ch_password()
 
 
+pytestmark = pytest.mark.real_engine
+
+
 @pytest.fixture(scope="module")
 def ch_admin() -> ClickHouseEngineAdapter:
     """Admin adapter to set up roles and inspect logs."""

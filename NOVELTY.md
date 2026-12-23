@@ -13,4 +13,4 @@ schema, policy, and approval requirements.
 | A shared local core | The Go TUI, headless CLI, and MCP server use the Python execution layer. The TUI uses local stdio. |
 | Engine-specific capability reporting | Transaction, rollback, and observation limits differ across database engines. The selected engine determines what UNSQL can report and verify. |
 
-See [the tutorial](TUTORIAL.md) for the operator workflow.
+See the [quick start](README.md#quick-start) for the operator workflow.

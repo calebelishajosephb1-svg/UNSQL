@@ -21,6 +21,7 @@ import threading
 import time
 from dataclasses import replace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -31,6 +32,7 @@ from unsql.engines.sqlite import SqliteEngineAdapter
 from unsql.events.bus import EventBus
 from unsql.policy.broker import ApprovalBroker, ApprovalRequest, InjectableApprovalBroker
 from unsql.policy.managed import load_managed_policy
+from unsql.providers.base import ProviderAdapter
 from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.orchestrator import SessionOrchestrator
 from unsql.uiserver.protocol import (
@@ -537,7 +539,10 @@ def test_ui_server_malformed_frame_fails_closed() -> None:
         adapter.disconnect()
 
 
-def test_ui_server_command_and_model_switching() -> None:
+def test_ui_server_command_and_model_switching(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = Mock(spec=ProviderAdapter, model_name="stepfun-ai/step-5-preview")
+    resolve_provider = Mock(return_value=provider)
+    monkeypatch.setattr("unsql.workflow.app_service.resolve_provider_for_model", resolve_provider)
     app_service, adapter = _create_test_app_service(mode="plan")
     try:
         f_hello = serialize_frame(
@@ -565,6 +570,8 @@ def test_ui_server_command_and_model_switching() -> None:
             isinstance(f, StatusFrame) and f.active_model == "stepfun-ai/step-5-preview"
             for f in frames
         )
+        resolve_provider.assert_called_once_with("stepfun-ai/step-5-preview")
+        assert app_service.orchestrator.default_provider is provider
     finally:
         adapter.disconnect()
 
