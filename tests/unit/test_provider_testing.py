@@ -9,12 +9,12 @@ Tests:
 
 from __future__ import annotations
 
-from tests.samples import sample
 import os
 from pathlib import Path
 
 import pytest
 
+from tests.samples import sample
 from unsql.domain.errors import ErrorCode
 from unsql.providers.adapters import OpenAICompatibleAdapter
 from unsql.providers.contracts import (
@@ -107,11 +107,14 @@ def test_scripted_provider_streaming() -> None:
 
 def test_local_failure_server_injects_http_errors() -> None:
     """LocalHTTPFailureServer simulates real HTTP 429, 503, and 401 over loopback socket."""
-    with LocalHTTPFailureServer() as server:
+    server = LocalHTTPFailureServer()
+    # The machine name need not resolve to the interface the server is bound to.
+    server.server_name = "fixture.invalid"
+    with server:
         adapter = OpenAICompatibleAdapter(
             provider_name="test-fault-server",
             model_name="test-model",
-            api_key=sample("openai", 2),
+            api_key=sample("openai", 4),
             base_url=server.base_url,
         )
 
