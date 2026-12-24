@@ -16,6 +16,8 @@ func (m Model) renderActiveModalBlock(boxWidth, height int) []string {
 		raw = m.PendingApproval.Render(boxWidth)
 	case m.ActiveClarification != nil:
 		raw = m.ActiveClarification.Render(boxWidth)
+	case m.ConnectionSetup != nil:
+		raw = m.ConnectionSetup.render(boxWidth, height)
 	case m.ActiveModelPicker != nil:
 		raw = m.ActiveModelPicker.render(boxWidth, height)
 	case m.ActiveProfilePicker != nil:

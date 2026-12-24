@@ -28,6 +28,92 @@ func TestCommandPanelScrollReversesImmediatelyAtEnd(t *testing.T) {
 	}
 }
 
+func TestSlashMenuStaysAboveVisibleComposer(t *testing.T) {
+	for _, size := range [][2]int{{34, 15}, {80, 24}, {134, 37}} {
+		for _, workstation := range []bool{false, true} {
+			m := New(session.NewMockSession())
+			m.Width, m.Height = size[0], size[1]
+			if workstation {
+				m.Stage = StageWorkstation
+			}
+			m.Input.SetValue("/")
+			screen := ansi.Strip(m.View().Content)
+			lastOption := strings.Index(screen, "/connect")
+			composer := strings.Index(screen, "▌ /")
+			if lastOption < 0 || composer < lastOption || strings.Contains(screen, "/clear") {
+				t.Fatalf("slash menu is not limited and adjacent to the composer at %v:\n%s", size, screen)
+			}
+			m.Input.SetValue("/schema ")
+			if strings.Contains(ansi.Strip(m.View().Content), "Commands 1/") {
+				t.Fatal("completing a command reopened autocomplete in its arguments")
+			}
+		}
+	}
+}
+
+func TestSlashMenuNeverMovesTheInputWhenFiltering(t *testing.T) {
+	for _, width := range []int{35, 80, 134} {
+		for _, height := range []int{12, 18, 24, 37} {
+			m := New(session.NewMockSession())
+			m.Width, m.Height = width, height
+			m.Focus = FocusInput
+			base := -1
+			for _, prefix := range []string{"/", "/con", "/add", "/add "} {
+				m.Input.SetValue(prefix)
+				lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+				row := -1
+				for i, line := range lines {
+					if strings.Contains(line, "▌ /") {
+						row = i
+					}
+					if lipgloss.Width(line) > width {
+						t.Fatalf("row wider than %d: %s", width, line)
+					}
+				}
+				if row < 0 || (base >= 0 && row != base) || len(lines) != height {
+					t.Fatalf("composer shifted or clipped at %dx%d for %q: %v", width, height, prefix, lines)
+				}
+				base = row
+			}
+		}
+	}
+}
+
+func TestConnectionSetupProtectsPasswordsAndKeepsTheOriginalDraft(t *testing.T) {
+	m := New(session.NewMockSession())
+	m.Width, m.Height = 90, 22
+	m.Input.SetValue("SELECT 42")
+	m.startConnectionSetup()
+	s := m.ConnectionSetup
+	s.receive(map[string]any{"request": s.request, "engines": []any{
+		map[string]any{"engine": "postgres", "label": "PostgreSQL", "installed": true, "port": 5432, "can_browse": true},
+	}})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(s.fields) != 6 || !s.engine.CanBrowse {
+		t.Fatal("engine discovery did not open the server form")
+	}
+	s.focusField(3)
+	updated, _ := m.Update(tea.PasteMsg{Content: "synthetic-credential"})
+	m = updated.(Model)
+	if strings.Contains(m.View().Content, "synthetic-credential") ||
+		s.fields[3].input.Value() != "synthetic-credential" || m.Input.Value() != "SELECT 42" {
+		t.Fatal("a connection password was exposed or routed to the wrong input")
+	}
+	oldField := &s.fields[3]
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = updated.(Model)
+	if m.ConnectionSetup.enginePicker == nil || len(m.ConnectionSetup.fields) != 0 {
+		t.Fatal("Back should return to the engine list and discard credentials")
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = updated.(Model)
+	updated, _ = m.Update(setupClipboardMsg{field: oldField, contents: tea.PasteMsg{Content: "old-password"}})
+	m = updated.(Model)
+	if m.Input.Value() != "SELECT 42" || m.ConnectionSetup != nil {
+		t.Fatal("cancelling a connection damaged the SQL draft")
+	}
+}
+
 func TestInspectorPagesWrappedFieldsAndReversesAtEnd(t *testing.T) {
 	m := New(session.NewMockSession())
 	m.Width, m.Height = 46, 13

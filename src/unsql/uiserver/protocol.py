@@ -15,6 +15,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from unsql.config.connections import ConnectionDraft
+
 PROTOCOL_VERSION: Literal["1.0"] = "1.0"
 MAX_FRAME_SIZE = 1_048_576  # 1 MiB maximum frame size
 
@@ -157,6 +159,17 @@ class SwitchConnectionFrame(BaseModel):
     connection_id: str
 
 
+class ConnectionSetupFrame(BaseModel):
+    """A private local connection operation. Never include its draft in a response."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, hide_input_in_errors=True)
+    schema_version: Literal["1.0"] = PROTOCOL_VERSION
+    frame_id: str
+    type: Literal["connection_setup"] = "connection_setup"
+    action: Literal["discover", "browse", "connect", "save"]
+    draft: ConnectionDraft | None = None
+
+
 ClientFrame = Annotated[
     ClientHelloFrame
     | SubmitRequestFrame
@@ -165,7 +178,8 @@ ClientFrame = Annotated[
     | CancelFrame
     | CommandFrame
     | SwitchModelFrame
-    | SwitchConnectionFrame,
+    | SwitchConnectionFrame
+    | ConnectionSetupFrame,
     Field(discriminator="type"),
 ]
 
@@ -178,6 +192,7 @@ CLIENT_FRAME_TYPES = (
     CommandFrame,
     SwitchModelFrame,
     SwitchConnectionFrame,
+    ConnectionSetupFrame,
 )
 
 client_frame_adapter: TypeAdapter[ClientFrame] = TypeAdapter(ClientFrame)
@@ -365,8 +380,9 @@ def parse_client_frame(line: str | bytes) -> ClientFrame:
 
     try:
         return client_frame_adapter.validate_python(data)
-    except ValidationError as e:
-        raise MalformedFrameError(f"Validation failure: {e}") from e
+    except ValidationError as exc:
+        kinds = {e["type"] for e in exc.errors(include_input=False, include_context=False)}
+        raise MalformedFrameError("Validation failure: " + ", ".join(sorted(kinds))) from None
 
 
 def parse_core_frame(line: str | bytes) -> CoreFrame:

@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.samples import sample, scheme
 from unsql.audit.purge import purge_audit_session
 from unsql.cli import run_cli
 from unsql.config.loader import load_config
@@ -18,7 +19,7 @@ from unsql.domain.contracts import Actor
 def test_doctor_diagnostics_collection(tmp_path: Path) -> None:
     """Doctor report accurately reflects directories and installed drivers without error."""
     report = collect_doctor_report(base_data_dir=tmp_path)
-    assert report.unsql_version == "0.1.0"
+    assert report.unsql_version == "1.0.0"
     assert report.ready is True
 
     # Check driver entries
@@ -56,7 +57,7 @@ def test_doctor_cli_text_and_json(tmp_path: Path) -> None:
         code_json, out_json, err_json = run_cli(["doctor", "--format", "json"])
         assert code_json == 0
         parsed = json.loads(out_json)
-        assert parsed["unsql_version"] == "0.1.0"
+        assert parsed["unsql_version"] == "1.0.0"
         assert parsed["ready"] is True
         assert len(parsed["drivers"]) >= 9
         assert err_json == ""
@@ -64,8 +65,8 @@ def test_doctor_cli_text_and_json(tmp_path: Path) -> None:
 
 def test_doctor_zero_secrets_leakage(monkeypatch, tmp_path: Path) -> None:
     """Doctor report never leaks passwords, auth tokens, or secret keys from env or config."""
-    canary_secret = "super_secret_password_12345"  # noqa: S105
-    monkeypatch.setenv("UNSQL_TEST_PG_DSN", f"postgresql://user:{canary_secret}@localhost/db")
+    canary_secret = sample("password", 93)  # noqa: S105
+    monkeypatch.setenv("UNSQL_TEST_PG_DSN", f"{scheme('postgresql')}user:{canary_secret}@localhost/db")
     monkeypatch.setenv("UNSQL_TEST_ORACLE_PASSWORD", canary_secret)
 
     with patch("unsql.cli.get_default_user_data_dir", return_value=tmp_path):

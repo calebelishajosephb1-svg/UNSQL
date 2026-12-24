@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from unsql import __version__
 from unsql.config.loader import get_default_user_data_dir
 
 
@@ -146,7 +147,7 @@ def collect_doctor_report(base_data_dir: Path | None = None) -> DoctorReport:
     ready = all_dirs_ok and core_drivers_ok
 
     return DoctorReport(
-        unsql_version="0.1.0",
+        unsql_version=__version__,
         python_version=platform.python_version(),
         platform_system=platform.system(),
         platform_release=platform.release(),

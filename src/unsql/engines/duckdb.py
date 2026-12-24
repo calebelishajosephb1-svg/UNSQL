@@ -151,7 +151,7 @@ def parse_duckdb_dsn(dsn: str, *, read_only: bool = False) -> DuckDBConnectionCo
 
     if cleaned.lower().startswith("duckdb://"):
         remainder = cleaned[len("duckdb://") :]
-        if remainder.startswith("/"):
+        if remainder.startswith("/:memory:") or re.match(r"^/[A-Za-z]:", remainder):
             remainder = remainder[1:]
         # Check query parameters
         if "?" in remainder:

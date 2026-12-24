@@ -145,6 +145,7 @@ type Model struct {
 	PendingApproval                *ApprovalState
 	ActiveModelPicker              *ModelPickerState
 	ActiveProfilePicker            *ModelPickerState
+	ConnectionSetup                *connectionSetup
 	ActiveConnectionForm           *ConnectionFormState
 	ActiveExportDialog             *ExportDialogState
 	ActiveClarification            *ClarificationState
@@ -221,7 +222,7 @@ func sendClientHelloCmd(sess session.Session) tea.Cmd {
 			FrameID:       generateID("frm"),
 			Type:          "hello",
 			ClientName:    "unsql-tui",
-			ClientVersion: "0.2.0",
+			ClientVersion: Version,
 		}
 		return sendFrame(sess, hello)
 	}
@@ -299,6 +300,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case setupClipboardMsg:
+		setup := m.ConnectionSetup
+		if setup != nil && setup.request == "" && len(setup.fields) > 0 &&
+			msg.field == &setup.fields[setup.focus] && setup.databases == nil {
+			var cmd tea.Cmd
+			msg.field.input, cmd = msg.field.input.Update(msg.contents)
+			return m, cmd
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.Width = msg.Width
 		m.Height = msg.Height
@@ -313,6 +323,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		key := ""
 		if pressed, ok := msg.(tea.KeyPressMsg); ok {
 			key = pressed.String()
+		}
+		if m.ConnectionSetup != nil && m.PendingApproval == nil {
+			if key == "ctrl+c" {
+				m.ConnectionSetup = nil
+				m.Done = true
+				return m, tea.Quit
+			}
+			closed, cmd := m.ConnectionSetup.update(msg, key, m.Sess)
+			if closed {
+				m.ConnectionSetup = nil
+			}
+			return m, cmd
 		}
 		if m.CommandPanel != nil && m.PendingApproval == nil {
 			width, height := min(m.Width-4, 104), m.Height-6
@@ -363,6 +385,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.ActiveProfilePicker = nil
 			}
 			if profile != "" {
+				if profile == addConnection {
+					cmd = m.startConnectionSetup()
+					return m, cmd
+				}
 				m.InFlightTurn = true
 				return m, sendSwitchConnectionCmd(m.Sess, profile)
 			}
@@ -631,9 +657,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// 8. Anchored Slash Command Popover Navigation (when input starts with "/")
-		currTrimmed := strings.TrimSpace(m.Input.Value())
-		if strings.HasPrefix(currTrimmed, "/") && !strings.Contains(currTrimmed, " ") {
-			matched := FilterSlashCommands(currTrimmed)
+		if strings.HasPrefix(strings.TrimLeft(m.Input.Value(), " "), "/") {
+			matched := FilterSlashCommands(m.Input.Value())
+			if key == "esc" {
+				m.Input.Reset()
+				m.CommandPopoverIndex = 0
+				return m, nil
+			}
 			if len(matched) > 0 {
 				switch key {
 				case "up":
@@ -654,18 +684,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.CommandPopoverIndex >= 0 && m.CommandPopoverIndex < len(matched) {
 						m.Input.SetValue(matched[m.CommandPopoverIndex].Command + " ")
 						m.Input.CursorEnd()
+						m.CommandPopoverIndex = 0
 						return m, nil
 					}
-				case "esc":
-					m.Input.Reset()
-					return m, nil
 				}
 			}
 		}
 
 		switch key {
-		case "ctrl+m":
-			m.ActiveModelPicker = NewModelPickerState(nil)
+		case "ctrl+m", "f6":
+			m.openModels()
+			return m, nil
+
+		case "f5":
+			if m.HandshakeDone && m.State != StateDisconnected && !m.InFlightTurn {
+				cmd := m.startConnectionSetup()
+				return m, cmd
+			}
+			return m, nil
+
+		case "ctrl+p":
+			if m.Input.Value() == "" && !m.InFlightTurn {
+				m.Focus = FocusInput
+				m.Input.SetValue("/")
+				m.Input.CursorEnd()
+				m.CommandPopoverIndex = 0
+			}
 			return m, nil
 
 		case "ctrl+o":
@@ -725,12 +769,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if inputVal != "" && !m.InFlightTurn {
 				// If user typed a slash prefix and selected a command from popover without args
 				if strings.HasPrefix(inputVal, "/") && !strings.Contains(inputVal, " ") {
-					matched := FilterSlashCommands(inputVal)
-					if !isSlashAlias(inputVal) && len(matched) > 0 && m.CommandPopoverIndex < len(matched) &&
-						(m.CommandPopoverIndex > 0 || matched[0].Command != inputVal) {
-						inputVal = matched[m.CommandPopoverIndex].Command
+					matched := FilterSlashCommands(m.Input.Value())
+					if len(matched) > 0 && m.CommandPopoverIndex < len(matched) &&
+						(m.CommandPopoverIndex > 0 || !exactAlias(inputVal)) {
+						selected := matched[m.CommandPopoverIndex].Command
+						if (selected == "/exit" || selected == "/disconnect" || selected == "/clear" || selected == "/init") && !strings.EqualFold(selected, inputVal) {
+							m.Input.SetValue(selected)
+							m.Input.CursorEnd()
+							m.CommandPopoverIndex = 0
+							return m, nil
+						}
+						inputVal = selected
 					}
 				}
+				inputVal = canonicalCommand(inputVal)
 				cleanLower := strings.ToLower(inputVal)
 				bare := strings.TrimPrefix(cleanLower, "/")
 				bare = strings.TrimPrefix(bare, ".")
@@ -752,12 +804,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 				// Packet 10.13(g): Reserved commands that never reach the model
 				switch {
+				case bare == "help":
+					m.CommandPanel = &commandPanel{command: "Commands & shortcuts", output: commandGuide(), ok: true}
+					return m, nil
 				case bare == "connect":
 					m.InFlightTurn = true
 					return m, sendCommandCmd(m.Sess, "/connect")
 
-				case bare == "model" || bare == "models":
-					m.ActiveModelPicker = NewModelPickerState(nil)
+				case bare == "add":
+					cmd := m.startConnectionSetup()
+					return m, cmd
+
+				case bare == "model":
+					m.openModels()
 					return m, nil
 
 				case bare == "export" || bare == "to_csv" || bare == "to-csv":
@@ -1011,7 +1070,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) disconnectCore(reason string) {
 	if m.InFlightTurn || m.PendingApproval != nil {
 		m.LastOutcome = OutcomeUnknown
-		m.OutcomeMessage = "[UNKNOWN OUTCOME] Lost connection to the core during the turn (D-168). Use /quit to exit."
+		m.OutcomeMessage = "[UNKNOWN OUTCOME] Lost connection to the core during the turn (D-168). Use /exit to exit."
 		m.Cards = append(m.Cards, Card{
 			ID:      generateID("crd"),
 			Type:    CardEvent,
@@ -1019,7 +1078,7 @@ func (m *Model) disconnectCore(reason string) {
 			Summary: "The turn stopped before its final outcome was confirmed. No automatic retry will occur.",
 		})
 	} else if m.State != StateDisconnected {
-		m.OutcomeMessage = "[DISCONNECTED] " + reason + " Use /quit to exit."
+		m.OutcomeMessage = "[DISCONNECTED] " + reason + " Use /exit to exit."
 	}
 	m.State = StateDisconnected
 	m.Focus = FocusInput
@@ -1032,6 +1091,7 @@ func (m *Model) disconnectCore(reason string) {
 	m.PendingClarificationQuestionID = ""
 	m.ActiveModelPicker = nil
 	m.ActiveProfilePicker = nil
+	m.ConnectionSetup = nil
 	m.ActiveConnectionForm = nil
 	m.ActiveExportDialog = nil
 	m.CommandPanel = nil
@@ -1075,7 +1135,13 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 	case *protocol.StatusFrame:
 		if m.ConnectionID != "" &&
 			(m.ConnectionID != f.ConnectionID || m.DatabaseName != f.DatabaseName) {
+			previousPanel := m.CommandPanel
 			m.resetWorkspace(f.Mode)
+			if previousPanel != nil && previousPanel.ok &&
+				strings.HasPrefix(strings.ToLower(previousPanel.command), "/connect ") {
+				m.LastOutcome = OutcomeSuccess
+				m.OutcomeMessage = previousPanel.output
+			}
 		}
 		m.ConnectionID = f.ConnectionID
 		m.DatabaseName = f.DatabaseName
@@ -1083,6 +1149,11 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		m.Grid.WorkflowMode = f.Mode
 		m.AccessLevel = f.AccessLevel
 		m.ActiveModel = f.ActiveModel
+		if m.Stage == StageHome && f.StepSummary != nil &&
+			(strings.HasPrefix(*f.StepSummary, "Could not open the startup") ||
+				strings.HasPrefix(*f.StepSummary, "UNSQL_CONNECTION_PROFILES is invalid")) {
+			m.OutcomeMessage = *f.StepSummary
+		}
 		if f.Engine != "" || f.DatabaseName == "(none)" {
 			m.EngineName, m.EngineVersion, m.DatabaseUser = f.Engine, f.EngineVersion, f.DatabaseUser
 		}
@@ -1387,6 +1458,17 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Expanded:  true,
 		})
 
+	case "connection_setup_result":
+		if m.ConnectionSetup == nil || f.Payload["request"] != m.ConnectionSetup.request {
+			return
+		}
+		if connected, _ := f.Payload["connected"].(bool); connected {
+			m.ConnectionSetup = nil
+			m.resetWorkspace(m.Mode)
+			return
+		}
+		m.ConnectionSetup.receive(f.Payload)
+
 	case "command_result":
 		cmd, _ := f.Payload["command"].(string)
 		success, _ := f.Payload["success"].(bool)
@@ -1394,7 +1476,7 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 		if cmd == "/connect" {
 			m.InFlightTurn = false
 			if profiles, ok := f.Payload["profiles"].([]any); ok {
-				var names []string
+				names := []string{addConnection}
 				for _, profile := range profiles {
 					if name, ok := profile.(string); ok {
 						names = append(names, name)
@@ -1417,6 +1499,13 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Summary: output,
 			Details: output,
 		})
+		if strings.HasPrefix(cmd, "/use ") {
+			cmd = "/connect " + strings.TrimPrefix(cmd, "/use ")
+		} else if strings.HasPrefix(cmd, "/mode") && !strings.HasPrefix(cmd, "/model") {
+			cmd = "/workflow" + strings.TrimPrefix(cmd, "/mode")
+		} else if cmd == "/connection" {
+			cmd = "/status"
+		}
 		m.CommandPanel = &commandPanel{command: cmd, output: output, ok: success}
 		m.InFlightTurn = false
 		m.ActiveTurnID = ""

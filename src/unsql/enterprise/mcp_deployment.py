@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlparse
 
+from unsql import __version__
+
 
 @dataclass(frozen=True)
 class MCPDeploymentConfig:
@@ -66,7 +68,7 @@ class MCPDeploymentRequestHandler(BaseHTTPRequestHandler):
                     "jsonrpc": "2.0",
                     "id": rpc_req.get("id"),
                     "result": {
-                        "serverInfo": {"name": "unsql-mcp-enterprise", "version": "0.1.0"},
+                        "serverInfo": {"name": "unsql-mcp-enterprise", "version": __version__},
                         "capabilities": {"tools": True},
                     },
                 }

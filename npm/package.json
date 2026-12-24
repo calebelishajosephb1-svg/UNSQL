@@ -1,0 +1,37 @@
+{
+  "name": "unsql-tui",
+  "version": "1.0.0",
+  "description": "A terminal workspace for SQL, natural language and approval-gated database changes.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "unsql": "bin.cjs",
+    "unsql-tui": "bin.cjs"
+  },
+  "files": [
+    "bin.cjs",
+    "checksums.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/calebelishajosephb1-svg/UNSQL.git"
+  },
+  "homepage": "https://github.com/calebelishajosephb1-svg/UNSQL",
+  "bugs": "https://github.com/calebelishajosephb1-svg/UNSQL/issues",
+  "keywords": [
+    "sql",
+    "tui",
+    "sqlite",
+    "postgresql",
+    "database",
+    "terminal"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

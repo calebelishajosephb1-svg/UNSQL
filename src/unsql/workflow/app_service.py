@@ -12,8 +12,11 @@ import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
+from unsql.config.connections import ConnectionSetupError
 from unsql.config.loader import get_default_user_data_dir
+from unsql.config.local_state import write_local_json
 from unsql.domain.contracts import Actor, Plan, TurnResult
 from unsql.domain.errors import ConfigurationError
 from unsql.policy.managed import load_managed_policy
@@ -44,6 +47,7 @@ from unsql.workflow.sessions import (
 from unsql.workflow.unsql_md import init_unsql_md
 
 if TYPE_CHECKING:
+    from unsql.runtime.local_connections import LocalConnections
     from unsql.engines.base import EngineAdapter
 
 
@@ -59,6 +63,7 @@ class AppService:
         actor: Actor | None = None,
         user_data_dir: Path | str | None = None,
         exporter_fn: Any | None = None,
+        remember_model: bool = False,
     ) -> None:
         self.gateway = gateway
         self.orchestrator = orchestrator or SessionOrchestrator(
@@ -66,6 +71,7 @@ class AppService:
             actor=actor,
         )
         self.exporter_fn = exporter_fn
+        self.remember_model = remember_model
         self.managed_policy = (
             getattr(gateway, "managed_policy", None)
             or (mode_manager.managed_policy if mode_manager else None)
@@ -85,6 +91,9 @@ class AppService:
         provider = getattr(self.orchestrator, "default_provider", None)
         self.model_name: str = getattr(provider, "model_name", "unconfigured")
         self.connection_profiles: dict[str, Callable[[], EngineAdapter]] = {}
+        self.local_connections: LocalConnections | None = None
+        self.external_connection_profiles: set[str] = set()
+        self.startup_notice = ""
         self.database_connected = True
         self.last_turn: TurnResult | None = None
 
@@ -97,6 +106,13 @@ class AppService:
         resolved = resolve_provider_for_model(model_name)
         if resolved is None:
             return False
+        if self.remember_model:
+            try:
+                write_local_json(self.user_data_dir / "tui-model.json", resolved.model_name)
+            except OSError as exc:
+                raise ConfigurationError(
+                    "The model preference could not be saved to UNSQL's local settings directory."
+                ) from exc
         self.orchestrator.default_provider = resolved
         self.model_name = resolved.model_name
         return True
@@ -122,8 +138,8 @@ class AppService:
             getattr(ctx, "database", getattr(ctx, "file_path", "database")),
         )
         raw_str = str(raw_db) if raw_db else "database"
-        if "@" in raw_str:
-            db_str = raw_str.split("/")[-1] if "/" in raw_str else raw_str.split("@")[-1]
+        if engine_name == "postgres" and "://" in raw_str:
+            db_str = unquote(urlsplit(raw_str).path.lstrip("/")) or "(default)"
         elif raw_str:
             db_str = Path(raw_str).name
         else:
@@ -159,14 +175,15 @@ class AppService:
                 output=f"Already connected to {active['database']}."
                 if same
                 else f"Profile {alias!r} is unavailable. "
-                "Use /connections to review configured profiles.",
+                "Use /connect to choose a saved profile.",
                 command_name="/use",
             )
         try:
             candidate = factory()
         except Exception as exc:
             safe_message = (
-                getattr(exc, "message", "") if isinstance(exc, ConfigurationError) else ""
+                str(exc) if isinstance(exc, ConnectionSetupError)
+                else getattr(exc, "message", "") if isinstance(exc, ConfigurationError) else ""
             )
             return CommandResult(
                 success=False,
@@ -174,14 +191,17 @@ class AppService:
                 or "Could not authenticate to that profile. Check its local credential reference.",
                 command_name="/use",
             )
+        self.activate_connection(candidate)
+        return CommandResult(
+            success=True, output=f"Connected to profile {alias}.", command_name="/use"
+        )
+
+    def activate_connection(self, candidate: EngineAdapter) -> None:
         self.gateway.activate_adapter(candidate)
         self.database_connected = True
         self.orchestrator.grounding_manager = GroundingManager()
         self.orchestrator.command_handler.paging.close()
         self.last_turn = None
-        return CommandResult(
-            success=True, output=f"Connected to profile {alias}.", command_name="/use"
-        )
 
     def get_status(self) -> TwoAxisStatus:
         """Compute live two-axis status line facts (D-115)."""
@@ -208,6 +228,7 @@ class AppService:
         args = parts[1:]
 
         handlers = {
+            "/workflow": self._handle_mode_command,
             "/mode": self._handle_mode_command,
             "/plan": self._handle_plan_command,
             "/report": self._handle_report_command,
@@ -215,8 +236,10 @@ class AppService:
             "/session": self._handle_sessions_command,
             "/init": self._handle_init_command,
             "/model": self._handle_model_command,
+            "/status": self._handle_conn_command,
             "/conn": self._handle_conn_command,
             "/connection": self._handle_conn_command,
+            "/connect": self._handle_use_command if args else self._handle_connections_command,
             "/connections": self._handle_connections_command,
             "/use": self._handle_use_command,
             "/disconnect": self._handle_disconnect_command,
@@ -226,10 +249,15 @@ class AppService:
         }
         if not self.database_connected and cmd not in {
             "/disconnect",
+            "/status",
+            "/connection",
+            "/conn",
+            "/connect",
             "/connections",
             "/use",
             "/help",
             ".help",
+            "/workflow",
             "/mode",
             "/model",
             "/plan",
@@ -274,7 +302,7 @@ class AppService:
     def _handle_use_command(self, args: list[str]) -> CommandResult:
         if len(args) == 1:
             return self.activate_profile(args[0])
-        return CommandResult(success=False, output="Usage: /use <profile>", command_name="/use")
+        return CommandResult(success=False, output="Usage: /connect <profile>", command_name="/use")
 
     def _handle_disconnect_command(self, _args: list[str]) -> CommandResult:
         if self.database_connected:

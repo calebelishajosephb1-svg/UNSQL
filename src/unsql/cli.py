@@ -17,14 +17,18 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import Any, TextIO
+from urllib.parse import unquote, urlsplit
 
+from unsql import __version__
 from unsql.audit.purge import purge_audit_session
+from unsql.runtime.local_connections import LocalConnections
 from unsql.config.loader import get_default_user_data_dir
+from unsql.config.local_state import last_model
 from unsql.diagnostics.doctor import collect_doctor_report, format_doctor_report
 from unsql.domain.contracts import (
     Actor,
@@ -52,8 +56,6 @@ from unsql.workflow.sessions import (
     get_session_transcript,
     list_audit_sessions,
 )
-
-__version__ = "0.1.0"
 
 
 def _safe_export_bridge(  # noqa: PLR0913
@@ -291,7 +293,7 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
             server_version="16.0",
             database_name=target_db,
             schema_name="public",
-            role_name="default",
+            role_name=unquote(urlsplit(target_db).username or "default"),
             read_only=False,
             policy_set_id="pol_default",
             capabilities=ConnectionCapabilities(
@@ -388,7 +390,7 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         return adapter
 
     # Access detection
-    if (
+    if scheme != "sqlite" and (
         target_db.endswith((".accdb", ".mdb"))
         or target_db.startswith("access://")
         or "Microsoft Access Driver" in target_db
@@ -418,6 +420,37 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         adapter.connect()
         return adapter
 
+    if scheme == "duckdb" and separator:
+        from unsql.engines.duckdb import DuckDBEngineAdapter, parse_duckdb_dsn
+
+        duckdb_cfg = parse_duckdb_dsn(target_db)
+        adapter = DuckDBEngineAdapter(duckdb_cfg.to_connection_context(), duckdb_cfg)
+        adapter.connect()
+        return adapter
+
+    if scheme in {"clickhouse", "clickhousedb"} and separator:
+        from unsql.engines.clickhouse import ClickHouseEngineAdapter, parse_clickhouse_dsn
+
+        clickhouse_cfg = parse_clickhouse_dsn(target_db)
+        ctx = ConnectionContext(
+            connection_id=ConnectionID.generate().value,
+            engine="clickhouse",
+            server_version="",
+            database_name=clickhouse_cfg.database,
+            schema_name=clickhouse_cfg.database,
+            role_name=clickhouse_cfg.user,
+            read_only=False,
+            policy_set_id="pol_default",
+            capabilities=ConnectionCapabilities(
+                transactional_ddl=False, savepoints=False, cancellation=True,
+                preview_rollback_safe=False, write_observation=True,
+            ),
+            secret_references={},
+        )
+        adapter = ClickHouseEngineAdapter(ctx, clickhouse_cfg)
+        adapter.connect()
+        return adapter
+
     # Snowflake detection
     if target_db.startswith("snowflake://") or scheme == "snowflake":
         from unsql.engines.snowflake import SnowflakeEngineAdapter  # noqa: PLC0415
@@ -444,7 +477,9 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         adapter.connect()
         return adapter
 
-    if separator and len(scheme) > 1:
+    if scheme == "sqlite" and separator:
+        target_db = target_db.split("://", 1)[1]
+    elif separator and len(scheme) > 1:
         raise ConfigurationError(
             "Unsupported database connection scheme.",
             error_code=ErrorCode.CONFIG_INVALID,
@@ -476,7 +511,7 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
 
 @contextmanager
 def _open_app_service(
-    database_path: str | None, mode: WorkflowMode, actor: Actor
+    database_path: str | None, mode: WorkflowMode, actor: Actor, *, remember_model: bool = False
 ) -> Iterator[AppService]:
     from unsql.providers.adapters import resolve_provider_for_model  # noqa: PLC0415
 
@@ -484,11 +519,15 @@ def _open_app_service(
     try:
         session_id = SessionID.generate().value
         managed = load_managed_policy()
-        model_name = os.getenv("UNSQL_MODEL", "").strip()
+        data_dir = get_default_user_data_dir()
+        model_name = last_model(data_dir) if remember_model else ""
         provider = resolve_provider_for_model(model_name) if model_name else None
+        fallback_model = os.getenv("UNSQL_MODEL", "").strip()
+        if provider is None and fallback_model and fallback_model != model_name:
+            provider = resolve_provider_for_model(fallback_model)
         redactor = provider.redactor if provider is not None else Redactor()
         event_bus = EventBus(redactor)
-        with AuditWriter(session_id, get_default_user_data_dir() / "audit", redactor) as audit:
+        with AuditWriter(session_id, data_dir / "audit", redactor) as audit:
             gateway = ExecutionGateway(
                 adapter,
                 approval_broker=ApprovalBroker(provider=HeadlessDenyApprovalBroker()),
@@ -506,6 +545,8 @@ def _open_app_service(
                 mode_manager=WorkflowModeManager(initial_mode=mode, managed_policy=managed),
                 actor=actor,
                 exporter_fn=_safe_export_bridge,
+                user_data_dir=data_dir,
+                remember_model=remember_model,
             )
             try:
                 yield service
@@ -645,23 +686,43 @@ def _handle_ui_server(
     """Handle 'unsql ui-server' subcommand (D-168, Packet 10.4)."""
     db_path = parsed.database_path or os.getenv("UNSQL_DB")
     actor = Actor(kind="operator", id="ui:operator")
-    with _open_app_service(db_path, parsed.mode, actor) as app_service:
-        definitions = json.loads(os.getenv("UNSQL_CONNECTION_PROFILES", "{}"))
+    with ExitStack() as stack:
+        try:
+            app_service = stack.enter_context(
+                _open_app_service(db_path, parsed.mode, actor, remember_model=True)
+            )
+        except (UnsqlError, OSError, ValueError):
+            if not db_path:
+                raise
+            app_service = stack.enter_context(
+                _open_app_service(None, parsed.mode, actor, remember_model=True)
+            )
+            app_service.database_connected = False
+            app_service.startup_notice = "Could not open the startup database. Press Ctrl+O to configure a connection."
+        app_service.local_connections = LocalConnections(
+            app_service.user_data_dir, _create_default_adapter
+        )
+        app_service.connection_profiles.update(app_service.local_connections.profile_factories())
+        try:
+            definitions = json.loads(os.getenv("UNSQL_CONNECTION_PROFILES", "{}"))
+        except ValueError:
+            definitions = None
         if not isinstance(definitions, dict) or not all(
             isinstance(alias, str) and isinstance(variable, str) and variable.isidentifier()
             for alias, variable in definitions.items()
         ):
-            raise ConfigurationError(
-                "UNSQL_CONNECTION_PROFILES expects profile names mapped to "
-                "environment variable names.",
-                error_code=ErrorCode.CONFIG_INVALID,
+            definitions = {}
+            app_service.startup_notice = (
+                "UNSQL_CONNECTION_PROFILES is invalid. Use Ctrl+O to open local profiles."
             )
         for alias, variable in definitions.items():
             app_service.connection_profiles[alias] = partial(_open_connection_profile, variable)
+        app_service.external_connection_profiles = set(definitions)
         if db_path not in (None, ":memory:"):
             app_service.connection_profiles.setdefault(
                 "startup", partial(_create_default_adapter, db_path)
             )
+            app_service.external_connection_profiles.add("startup")
         return run_ui_server(
             app_service,
             stdin=stdin,

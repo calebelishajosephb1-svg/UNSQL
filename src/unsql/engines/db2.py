@@ -159,7 +159,7 @@ def parse_db2_dsn(dsn: str, *, allow_db2inst1: bool = False) -> Db2ConnectionCon
     raw_pass = unquote(parsed.password or "")
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or 50000
-    db = parsed.path.lstrip("/").split("?")[0] or "unsqldb"
+    db = unquote(parsed.path.lstrip("/")) or "unsqldb"
 
     # Query parameters
     schema_name = user.upper() if user else "DB2INST1"

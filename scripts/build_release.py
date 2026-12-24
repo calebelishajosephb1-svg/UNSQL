@@ -40,24 +40,18 @@ def verify_release_go_version() -> None:
 
 
 def verify_version_consistency() -> str:
-    """Ensure pyproject.toml, unsql.__version__, and unsql.cli.__version__ match."""
+    """Ensure the distribution, Python core, and terminal client versions match."""
     pyproject_path = REPO_ROOT / "pyproject.toml"
     with open(pyproject_path, "rb") as f:
         data = tomllib.load(f)
     version = data["project"]["version"]
 
-    cli_path = REPO_ROOT / "src" / "unsql" / "cli.py"
-    cli_text = cli_path.read_text(encoding="utf-8")
-    if f'__version__ = "{version}"' not in cli_text:
-        msg = "CLI __version__ mismatch"
-        raise ValueError(msg)
-
-    init_path = REPO_ROOT / "src" / "unsql" / "__init__.py"
-    if init_path.exists():
-        init_text = init_path.read_text(encoding="utf-8")
-        if "__version__" in init_text and f'__version__ = "{version}"' not in init_text:
-            msg = "unsql.__init__ mismatch"
-            raise ValueError(msg)
+    for path, declaration in (
+        ("src/unsql/__init__.py", f'__version__ = "{version}"'),
+        ("clients/tui/app/view.go", f'const Version = "{version}"'),
+    ):
+        if declaration not in (REPO_ROOT / path).read_text(encoding="utf-8"):
+            raise ValueError(f"Release version mismatch in {path}")
 
     return str(version)
 

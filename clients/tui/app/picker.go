@@ -46,6 +46,20 @@ func NewModelPickerState(models []string) *ModelPickerState {
 	return newPicker(models, "MODEL SELECTOR", "Type to search models…")
 }
 
+func (m *Model) openModels() {
+	if m.ActiveModel == "" || m.ActiveModel == "unconfigured" {
+		m.ActiveModelPicker = NewModelPickerState(nil)
+		return
+	}
+	items := []string{m.ActiveModel}
+	for _, model := range DefaultRankedModels {
+		if model != m.ActiveModel {
+			items = append(items, model)
+		}
+	}
+	m.ActiveModelPicker = NewModelPickerState(items)
+}
+
 func newPicker(items []string, title, placeholder string) *ModelPickerState {
 	ti := textinput.New()
 	ti.Prompt = ""
@@ -83,7 +97,7 @@ func (p *ModelPickerState) Update(msg tea.Msg) (selectedModel string, closed boo
 				idx := p.FilteredIndices[p.SelectedIndex]
 				return p.AllModels[idx], true, nil
 			}
-			return "", true, nil
+			return "", false, nil
 
 		case "up":
 			if p.SelectedIndex > 0 {
@@ -164,10 +178,7 @@ func (p *ModelPickerState) render(width, height int) string {
 
 	totalFiltered := len(p.FilteredIndices)
 	if totalFiltered == 0 {
-		emptyText := "(no models matching filter)"
-		if p.Title == "DATABASE CONNECTIONS" {
-			emptyText = "No matching profiles. Configure UNSQL_CONNECTION_PROFILES locally."
-		}
+		emptyText := "No matches. Edit the filter."
 		lines = append(lines, boxLine("  "+StyleMuted.Render(emptyText)))
 		for i := 1; i < visible; i++ {
 			lines = append(lines, boxLine(""))
@@ -199,8 +210,8 @@ func (p *ModelPickerState) render(width, height int) string {
 		posMsg = "Scroll: [0 of 0]"
 	}
 	footerLine := "Esc  Cancel"
-	if innerW >= 34 {
-		footerLine = posMsg + "  ·  Esc  Cancel"
+	if innerW >= 56 {
+		footerLine = posMsg + "   ↑/↓ Browse   Enter Select   Esc  Cancel"
 	}
 	lines = append(lines, boxLine(StyleMuted.Render(footerLine)))
 	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))

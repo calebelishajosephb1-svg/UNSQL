@@ -8,6 +8,142 @@ proposed changes, and read the audit trail from the same session.
 
 ## Quick start
 
+Install [Node.js 22+](https://nodejs.org/) with npm. Open a terminal and run:
+
+~~~sh
+npm install -g unsql-tui
+unsql
+~~~
+
+For a one-off session:
+
+~~~sh
+npx unsql-tui
+~~~
+
+The first launch downloads [your platform’s release](https://github.com/calebelishajosephb1-svg/UNSQL/releases/latest),
+verifies its SHA-256 against the npm package, then caches it under
+`~/.unsql/runtimes`. The Go TUI, isolated Python runtime, core, and database
+clients travel together. You can query SQLite without a server or an API key.
+
+### Try it in 60 seconds
+
+Launch `unsql` and paste this into the composer:
+
+~~~sql
+WITH orders(region, amount) AS (
+  VALUES ('North', 42), ('South', 19), ('North', 18)
+)
+SELECT region, SUM(amount) AS revenue
+FROM orders GROUP BY region ORDER BY revenue DESC;
+~~~
+
+Look for **North 60** and **South 19**. The default SQLite database lives in
+memory for this session. For a persistent file, use `unsql --db ./shop.sqlite`.
+In a script, try `unsql run --db :memory: "SELECT 6 * 7 AS answer;"`.
+
+Type
+`/help` to find commands and `/tables` to inspect your database. Use
+**Up** from an empty composer to focus results, **Enter** to inspect a row,
+and **Esc** to return to the composer. **F3** opens the full SQL.
+[NOVELTY.md](NOVELTY.md) describes the execution model.
+
+## Find a task
+
+Press **/** to open the menu above your input. Type a keyword, use **↑ ↓**
+to choose and **Enter** to open. Press **Tab** to complete a name and **Esc**
+to go back. The menu and `/help` share one command list.
+
+| Task | Command | Shortcut |
+| --- | --- | --- |
+| Add or switch databases | `/connect` | Ctrl+O |
+| Open a saved profile by name | `/connect reports` | |
+| Check the active database | `/status` | |
+| Choose a model | `/model` | F6 |
+| Choose Plan or Build | `/workflow plan` or `/workflow build` | Tab on empty input |
+| Explore tables and columns | `/tables`, then `/describe orders` | |
+| Save results to CSV | `/export` | Ctrl+E |
+| Clear the view | `/clear` | |
+| Close the database | `/disconnect` | |
+| Quit UNSQL | `/exit` | |
+
+## Add a database
+
+1. Type `/connect`, select **Add a connection** and press **Enter**. **F5** opens the form directly.
+   The engine picker shows which drivers are installed and which standard localhost
+   ports are open. A listener is a hint. Sign in to verify the engine and account.
+2. Choose your engine. For SQLite, DuckDB, or Access, give the path to an existing
+   file. SQLite and DuckDB also accept `:memory:` for a temporary workspace.
+   For a server, fill in the host, port, database account, and password.
+3. Press **F2** in the form to list databases your account can see on PostgreSQL,
+   MySQL, MariaDB, SQL Server, or ClickHouse. Select one with **Enter**, or type the
+   name directly. For Oracle, enter the service name. For Db2, enter the database alias.
+4. Give the profile a name and press **Ctrl+S** to save and connect. Use **F4** to
+   connect for this session without storing the password. **Ctrl+O** opens saved
+   profiles after a restart.
+
+UNSQL saves server credentials in the OS credential store through
+[Python keyring](https://keyring.readthedocs.io/en/stable/). The local profile
+file holds a credential reference. For file-based databases, the profile stores the file path.
+If the OS store is unavailable, use **F4** or an environment-backed profile.
+
+## Platforms
+
+The launcher selects a runtime by OS and Node architecture. The build and test
+matrix uses Windows 11/Server 2025, macOS 15 and glibc Linux (Ubuntu 24.04).
+Use native Node.js. Alpine/musl and 32-bit terminals are outside the matrix.
+
+| Runtime | Bundled clients |
+| --- | --- |
+| Windows x64, macOS Apple Silicon, Linux x64 and ARM64 | SQLite, DuckDB, PostgreSQL, MySQL/MariaDB, SQL Server, ClickHouse, Oracle |
+| macOS Intel | SQLite, DuckDB, PostgreSQL, MySQL/MariaDB, SQL Server, ClickHouse |
+| Windows ARM64 | SQLite and MySQL/MariaDB |
+
+**SQL Server** requires Microsoft ODBC Driver 18 and an ODBC manager (unixODBC
+on Linux/macOS). **Access** on Windows x64 requires the corresponding Microsoft
+Access Database Engine ODBC driver. **Oracle** uses thin mode. **IBM Db2** needs
+a source install with the IBM driver and platform-specific client prerequisites.
+
+Set `UNSQL_DB` to a SQLite file or a database connection locator before
+launching. To use several connections, set `UNSQL_CONNECTION_PROFILES` to a
+JSON map from profile names to environment variable names and open the picker
+with `/connect`. [env.example](env.example) lists configuration options.
+Use environment-backed profiles when your server needs connection options
+outside the setup form, including remote MySQL, MariaDB, Oracle, and Db2.
+
+Start with a scratch database or a read-only account. Plan mode uses a
+read-only policy. Build mode permits changes subject to the database account,
+policy, and approval requirements.
+
+## Model configuration
+
+You can run SQL and local commands without a model. To use natural language,
+set your provider credential in the launch environment, then select a model
+with `/model`. For example, NVIDIA uses `NVIDIA_API_KEY` and OpenRouter uses
+`OPENROUTER_API_KEY`. You can set `UNSQL_MODEL` before launch to select a
+model for the command-line workflow. The TUI remembers a successful model
+selection and restores it at launch when its provider credentials are available.
+Press **F6** to change models. Keep credentials out of Git.
+
+## Upgrade and troubleshoot
+
+- **Upgrade** with `npm install -g unsql-tui@latest`. Check `unsql --version`.
+  Use `npx unsql-tui@latest` to try a new release once.
+- **Command missing or old version** — run `npm prefix -g`. Put that directory
+  on PATH on Windows, or its `bin` directory on macOS/Linux. Reopen your shell.
+  Use `Get-Command unsql -All` or `type -a unsql` to find older launchers.
+  If PowerShell blocks scripts, use `npm.cmd` and `unsql.cmd`.
+- **First launch fails** — check access to GitHub Releases, the system `tar`
+  command and write access to your home directory. For offline installation,
+  set `UNSQL_LOCAL_ARCHIVE` to the exact matching release archive. UNSQL rejects
+  archives whose digest differs from the value pinned by the npm package.
+- **Driver missing** — check the table above. For a Linux desktop, unlock the
+  Secret Service keyring to save passwords or use **F4** for a single session.
+- **No model** — set the provider environment variable in the same shell,
+  restart UNSQL and open `/model`. Use `/help` for local commands.
+
+## Build from source
+
 Install Python 3.11 or newer, uv, and Go 1.27.5 or newer to build from source.
 
 On Windows, open PowerShell in the checkout:
@@ -27,34 +163,22 @@ go -C clients/tui build -o ../../.venv/bin/unsql-tui .
 uv run --no-sync unsql
 ~~~
 
-Run `SELECT 42 AS answer;` to try the workspace without a model. Type
-`/help` to find commands and `/tables` to inspect your database. Use
-**Up** from an empty composer to focus results, **Enter** to inspect a row,
-and **Esc** to return to the composer. **F3** opens the full SQL.
-[NOVELTY.md](NOVELTY.md) describes the execution model.
+In a source checkout, add drivers with
+`uv sync --locked --inexact --extra <driver> --extra keyring`. Extras include
+`postgres`, `mysql`, `mssql`, `duckdb`, `clickhouse`, `oracle` and `db2`.
 
-## Database connections
+## Releases
 
-SQLite works without additional drivers. Install the driver extra for your
-engine with uv, for example `uv sync --locked --extra postgres`. Available
-extras are listed in [pyproject.toml](pyproject.toml).
+Run [Release UNSQL](https://github.com/calebelishajosephb1-svg/UNSQL/actions/workflows/release.yml) manually for a dry
+run. The workflow builds native runtimes, verifies checksums and tests
+the packed launcher in fresh terminals. Pushing a matching version tag such
+as `v1.0.0` enables publication after the gates pass. GitHub Releases includes
+the npm tarball, platform downloads and `SHA256SUMS`. Reruns verify existing
+artifacts and npm integrity before continuing.
 
-Set `UNSQL_DB` to a SQLite file or a database connection locator before
-launching. To use several connections, set `UNSQL_CONNECTION_PROFILES` to a
-JSON map from profile names to environment variable names and open the picker
-with `/connect`. [env.example](env.example) lists configuration options.
-
-Start with a scratch database or a read-only account. Plan mode uses a
-read-only policy. Build mode permits changes subject to the database account,
-policy, and approval requirements.
-
-## Model configuration
-
-You can run SQL and local commands without a model. To use natural language,
-set your provider credential in the launch environment, then select a model
-with `/model`. For example, NVIDIA uses `NVIDIA_API_KEY` and OpenRouter uses
-`OPENROUTER_API_KEY`. You can set `UNSQL_MODEL` before launch to select a
-model for the command-line workflow. Keep credentials out of Git.
+For the npm trusted publisher, select this GitHub repository and `release.yml`
+with direct publishing enabled. Only the npm job requests OIDC publishing
+access. The last jobs verify public npm installs on fresh machines.
 
 ## Development
 

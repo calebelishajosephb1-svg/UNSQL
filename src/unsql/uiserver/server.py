@@ -20,7 +20,10 @@ import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, TextIO
+from urllib.parse import quote
 
+from unsql import __version__
+from unsql.config.connections import ConnectionSetupError, discover_local
 from unsql.domain.contracts import AuditEvent, TurnResult
 from unsql.domain.errors import UnsqlError
 from unsql.domain.ids import TurnID, generate_id
@@ -39,6 +42,7 @@ from unsql.uiserver.protocol import (
     ClientFrame,
     ClientHelloFrame,
     CommandFrame,
+    ConnectionSetupFrame,
     CoreFrame,
     CoreHelloAckFrame,
     ErrorFrame,
@@ -99,7 +103,7 @@ class UIServer:
         stdout: io.TextIOBase | TextIO | None = None,
         stderr: io.TextIOBase | TextIO | None = None,
         session_id: str | None = None,
-        server_version: str = "0.1.0",
+        server_version: str = __version__,
     ) -> None:
         self.app_service = app_service
         self.stdin = stdin or sys.stdin
@@ -345,6 +349,8 @@ class UIServer:
             self._handle_switch_model(frame)
         elif isinstance(frame, SwitchConnectionFrame):
             self._handle_switch_connection(frame)
+        elif isinstance(frame, ConnectionSetupFrame):
+            self._handle_connection_setup(frame)
         else:
             self._send_error("unknown_frame", f"Unhandled frame type: {frame.type}")
 
@@ -369,7 +375,7 @@ class UIServer:
         )
         self._handshake_completed = True
         self._send_frame(ack)
-        self._send_status(step_summary="Session established")
+        self._send_status(step_summary=self.app_service.startup_notice or "Session established")
 
     def _handle_submit_request(self, frame: SubmitRequestFrame) -> None:
         """Handle client prompt or direct query submission."""
@@ -853,6 +859,52 @@ class UIServer:
                 frame_id=frame.frame_id, command_line=f"/use {shlex.quote(frame.connection_id)}"
             )
         )
+
+    def _handle_connection_setup(self, frame: ConnectionSetupFrame) -> None:
+        def reply(**payload: Any) -> None:
+            self._send_frame(EventFrame(
+                frame_id=generate_id("frm_"),
+                event_type="connection_setup_result",
+                payload={"action": frame.action, "request": frame.frame_id, **payload},
+            ))
+
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            reply(message="Finish or cancel the current request first.")
+            return
+
+        def work() -> None:
+            try:
+                service = self.app_service
+                local = service.local_connections
+                if frame.draft is not None:
+                    secret = frame.draft.password.get_secret_value()
+                    if len(secret) >= 8:
+                        self._redactor.add_secret(secret)
+                        self._redactor.add_secret(quote(secret, safe=""))
+                if frame.action == "discover":
+                    reply(engines=discover_local())
+                elif local is None or frame.draft is None:
+                    reply(message="Connection setup is unavailable.")
+                elif frame.action == "browse":
+                    reply(databases=local.browse(frame.draft))
+                else:
+                    alias = frame.draft.alias.strip().lower()
+                    save = frame.action == "save"
+                    if save and alias in service.connection_profiles:
+                        raise ConnectionSetupError("That profile already exists. Choose another name or use /connect.")
+                    adapter = local.connect(frame.draft, save=save)
+                    service.activate_connection(adapter)
+                    if save:
+                        service.connection_profiles[alias] = local.factory(alias)
+                    self._send_status()
+                    reply(connected=True)
+            except ConnectionSetupError as exc:
+                reply(message=str(exc))
+            except Exception:
+                reply(message="Connection failed. Check the host, port, database and account permissions.")
+
+        self._worker_thread = threading.Thread(target=work, name="uiserver-connection", daemon=True)
+        self._worker_thread.start()
 
     def _wake_question(self) -> None:
         pending = self._pending_question

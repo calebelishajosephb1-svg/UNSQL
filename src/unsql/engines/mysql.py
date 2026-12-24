@@ -93,7 +93,7 @@ def parse_mysql_dsn(dsn: str, allow_root: bool = False) -> MySQLConnectionConfig
     raw_pass = unquote(parsed.password or "")
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or 3306
-    db = parsed.path.lstrip("/").split("?")[0]
+    db = unquote(parsed.path.lstrip("/"))
 
     # Resolve secret references (e.g. env:VAR_NAME)
     password = raw_pass

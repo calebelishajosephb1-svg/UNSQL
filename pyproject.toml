@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "unsql"
-version = "0.1.0"
+version = "1.0.0"
 description = "Terminal-first, safety-first natural-language control layer for relational databases."
 readme = "README.md"
 license = { text = "MIT" }

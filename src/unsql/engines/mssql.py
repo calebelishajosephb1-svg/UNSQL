@@ -59,6 +59,12 @@ except ImportError:
 _NAMED_PARAM_PATTERN = re.compile(r":([a-zA-Z0-9_]+)")
 
 
+def _odbc_value(value: str) -> str:
+    if any(char in value for char in ";{}") or value != value.strip():
+        return "{" + value.replace("}", "}}") + "}"
+    return value
+
+
 @dataclass
 class MSSQLConnectionConfig:
     """Structured connection parameters for Microsoft SQL Server."""
@@ -88,11 +94,11 @@ class MSSQLConnectionConfig:
         trust = "yes" if self.trust_server_certificate else "no"
         enc = "yes" if self.encrypt else "no"
         parts = [
-            f"Driver={{{self.driver}}}",
-            f"Server={self.host},{self.port}",
-            f"Database={self.database}",
-            f"UID={self.user}",
-            f"PWD={self.password}",
+            "Driver={" + self.driver.replace("}", "}}") + "}",
+            f"Server={_odbc_value(f'{self.host},{self.port}')}",
+            f"Database={_odbc_value(self.database)}",
+            f"UID={_odbc_value(self.user)}",
+            f"PWD={_odbc_value(self.password)}",
             f"TrustServerCertificate={trust}",
             f"Encrypt={enc}",
             f"Connection Timeout={self.connection_timeout}",
@@ -115,17 +121,20 @@ def parse_mssql_dsn(dsn: str, *, allow_sa: bool = False) -> MSSQLConnectionConfi
     raw_pass = unquote(parsed.password or "")
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or 1433
-    db = parsed.path.lstrip("/").split("?")[0] or "master"
+    db = unquote(parsed.path.lstrip("/")) or "master"
 
     # Query parameters
     driver = "ODBC Driver 18 for SQL Server"
     schema_name = "dbo"
+    trust_server_certificate = True
     if parsed.query:
         params = parse_qs(parsed.query)
         if params.get("driver"):
             driver = params["driver"][0]
         if params.get("schema"):
             schema_name = params["schema"][0]
+        if params.get("trust_server_certificate"):
+            trust_server_certificate = params["trust_server_certificate"][0].lower() in {"1", "true", "yes"}
 
     # Resolve secret references
     password = raw_pass
@@ -155,6 +164,7 @@ def parse_mssql_dsn(dsn: str, *, allow_sa: bool = False) -> MSSQLConnectionConfi
         database=db,
         schema_name=schema_name,
         driver=driver,
+        trust_server_certificate=trust_server_certificate,
     )
 
 
@@ -318,7 +328,7 @@ class MSSQLEngineAdapter(EngineAdapter):
 
         try:
             conn_str = self.config.to_odbc_connection_string()
-            self._conn = pyodbc.connect(conn_str, autocommit=True)
+            self._conn = pyodbc.connect(conn_str, autocommit=True, timeout=self.config.connection_timeout)
             self._in_transaction = False
 
             # Session tagging (D-130)

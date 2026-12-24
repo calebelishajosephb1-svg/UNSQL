@@ -96,7 +96,7 @@ def parse_oracle_dsn(  # noqa: PLR0912
         password = unquote(parsed.password or "")
         host = parsed.hostname or "localhost"
         port = parsed.port or 1521
-        path = parsed.path.lstrip("/")
+        path = unquote(parsed.path.lstrip("/"))
         service_name = path or "FREEPDB1"
     elif "@" in clean_dsn:
         user_part, target_part = clean_dsn.split("@", 1)

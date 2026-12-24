@@ -74,7 +74,7 @@ func workspaceMargin(width int) int {
 	return min(5, width/20)
 }
 
-func (m Model) composer(width int, hint string, compact bool) []string {
+func (m Model) composer(width, height int, hint string, compact bool) []string {
 	width = max(1, width)
 	model := m.ActiveModel
 	if model == "" || model == "unconfigured" {
@@ -119,7 +119,15 @@ func (m Model) composer(width int, hint string, compact bool) []string {
 	box := lipgloss.NewStyle().Width(width).Padding(0, 1).Border(lipgloss.NormalBorder()).
 		BorderForeground(border).Render(strings.Join(lines, "\n"))
 	box = fillSurface(box, width, BgContainer)
-	return strings.Split(box, "\n")
+	composer := strings.Split(box, "\n")
+	return composer
+}
+
+func (m Model) commandSuggestions(width, room int) []string {
+	if m.Focus != FocusInput || m.InFlightTurn || room < 2 || m.overlay(width, m.Height) != "" {
+		return nil
+	}
+	return renderCommandPopover(width, min(6, room-1), m.Input.Value(), m.CommandPopoverIndex)
 }
 
 // RenderHomeScreen remains the active view until the operator submits a query.
@@ -131,41 +139,50 @@ func (m Model) RenderHomeScreen(width, height int) string {
 	if m.DatabaseName == "" && m.State == StateConnected {
 		target = "Session ready."
 	}
-	var home []string
-	if height >= 24 && card >= 38 {
+	var intro []string
+	if height >= 23 && card >= 38 {
 		for _, line := range []string{
 			"█  █  █▄ █  █▀▀▀  █▀▀█  █   ",
 			"█  █  █ ▀█  ▀▀▀█  █ ██  █   ",
 			"▀▀▀▀  ▀  ▀  ▀▀▀▀  ▀▀▀▀▄ ▀▀▀▀",
 		} {
-			home = append(home, centerLine(StylePlan.Render(line), card))
+			intro = append(intro, centerLine(StylePlan.Render(line), card))
 		}
-		home = append(home, "")
+		intro = append(intro, "")
 	}
-	home = append(home, centerLine(StylePlan.Render(displayCell(target)), card),
-		centerLine(StylePrimaryBold.Render("New query"), card),
-		centerLine(StyleSecondary.Render("Ask in plain language or enter SQL."), card), "")
-	home = append(home, m.composer(card, "Describe what you want to do…", false)...)
-	keys := "Enter  Submit    Tab  Mode    /  Commands    Ctrl+O  Connections"
+	if m.DatabaseName == ":memory:" {
+		target = "SQLite scratch database  /  Temporary session"
+	}
+	intro = append(intro, centerLine(StylePlan.Render(displayCell(target)), card))
+	if height >= 19 {
+		intro = append(intro, centerLine(StylePrimaryBold.Render("New query"), card),
+			centerLine(StyleSecondary.Render("Ask in plain language or enter SQL."), card), "")
+	}
+	input := m.composer(card, height, "Describe what you want to do…", height < 19)
+	anchor := max(0, (height-4-len(input))/2)
+	if menu := m.commandSuggestions(card, anchor); len(menu) > 0 {
+		intro = menu
+	}
+	home := make([]string, max(0, anchor-len(intro)))
+	home = append(home, intro[max(0, len(intro)-anchor):]...)
+	home = append(home, input...)
+	keys := "/  Commands    Ctrl+O  Connect    F6  Model    Tab  Mode"
+	if card < 58 {
+		keys = "/ Commands   Ctrl+O Connect   F6 Model"
+	}
 	for _, line := range strings.Split(ansi.Wrap(keys, card, ""), "\n") {
 		home = append(home, centerLine(StyleMuted.Render(line), card))
 	}
-	if height >= 24 && card >= 48 && m.ConnectionID != "" {
-		policy := m.AccessLevel
-		if policy == "" {
-			policy = "Waiting for session policy"
-		}
-		facts := fmt.Sprintf("%-*s", card/2, "Active target") + "Write policy"
-		value := ansi.Truncate(displayCell(m.DatabaseName), card/2-1, "…")
-		value += strings.Repeat(" ", card/2-lipgloss.Width(value)) + displayCell(policy)
-		home = append(home, "", screenRule(card), StyleMuted.Render(facts), StylePrimaryBold.Render(value))
-	}
 	if m.OutcomeMessage != "" {
-		home = append(home, "", StyleWarning.Render(displayCell(m.OutcomeMessage)))
+		style := StyleWarning
+		if m.LastOutcome == OutcomeSuccess {
+			style = StyleSuccess
+		}
+		home = append(home, "", centerLine(style.Render(displayCell(m.OutcomeMessage)), card))
 	} else if m.State == StateConnected {
-		home = append(home, "", StyleSecondary.Render("Session ready."))
+		home = append(home, "", centerLine(StyleSecondary.Render("Session ready."), card))
 	}
-	body := make([]string, max(0, (height-4-len(home))/2))
+	var body []string
 	for _, line := range home {
 		body = append(body, indent+ansi.Truncate(line, card, "…"))
 	}
@@ -232,7 +249,8 @@ func (m Model) RenderWorkstation(width, height int) string {
 			body = append(body, StyleMuted.Render(fmt.Sprintf("  %d additional lines", len(lines)-limit)))
 		}
 	}
-	dock := m.composer(inner, "Ask a follow-up or enter SQL…", true)
+	dock := m.composer(inner, height, "Ask a follow-up or enter SQL…", true)
+	dock = append(m.commandSuggestions(inner, height-4-len(dock)), dock...)
 	grid := m.Grid
 	resultCard, position, count := m.selectedResult()
 	if grid.TotalCols() > 0 || resultCard != nil {
@@ -251,7 +269,14 @@ func (m Model) RenderWorkstation(width, height int) string {
 		if count > 1 {
 			label = fmt.Sprintf("%s %d/%d  ·  [ and ] switch", label, position, count)
 		}
-		counts := fmt.Sprintf("%d rows  /  %d columns", grid.TotalRows(), grid.TotalCols())
+		rowUnit, columnUnit := "rows", "columns"
+		if grid.TotalRows() == 1 {
+			rowUnit = "row"
+		}
+		if grid.TotalCols() == 1 {
+			columnUnit = "column"
+		}
+		counts := fmt.Sprintf("%d %s  /  %d %s", grid.TotalRows(), rowUnit, grid.TotalCols(), columnUnit)
 		body = append(body, "", ends(StylePlan.Render(displayCell(label)), StyleMuted.Render(counts), inner))
 		grid.VisibleRows = min(grid.VisibleRows, max(1, height-9-len(body)-len(dock)))
 		if grid.HasFocus {
@@ -312,9 +337,6 @@ func (m Model) overlay(width, height int) string {
 	if m.Focus == FocusInspector && m.Grid.TotalRows() > 0 {
 		return renderRecordInspector(m.Grid.Columns, m.Grid.SelectedRowData(),
 			m.Grid.SelectedRow, m.Grid.TotalRows(), available, height-2, m.InspectorOffset)
-	}
-	if strings.HasPrefix(m.Input.Value(), "/") {
-		return strings.Join(renderCommandPopover(available, height-4, m.Input.Value(), m.CommandPopoverIndex), "\n")
 	}
 	return ""
 }

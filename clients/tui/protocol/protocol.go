@@ -373,6 +373,44 @@ func (f *SwitchConnectionFrame) Validate() error {
 	return nil
 }
 
+type ConnectionDraft struct {
+	Engine   string `json:"engine"`
+	Host     string `json:"host,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	User     string `json:"user,omitempty"`
+	Database string `json:"database,omitempty"`
+	Alias    string `json:"alias,omitempty"`
+	Password string `json:"password,omitempty"`
+}
+
+// ConnectionSetupFrame travels only over the private core process pipe.
+type ConnectionSetupFrame struct {
+	SchemaVersion string           `json:"schema_version"`
+	FrameID       string           `json:"frame_id"`
+	Type          string           `json:"type"`
+	Action        string           `json:"action"`
+	Draft         *ConnectionDraft `json:"draft,omitempty"`
+}
+
+func (f *ConnectionSetupFrame) GetSchemaVersion() string { return f.SchemaVersion }
+func (f *ConnectionSetupFrame) GetFrameID() string       { return f.FrameID }
+func (f *ConnectionSetupFrame) GetType() string          { return f.Type }
+func (f *ConnectionSetupFrame) isClientFrame()           {}
+func (f *ConnectionSetupFrame) Validate() error {
+	if f.FrameID == "" {
+		return errors.New("connection setup has no frame ID")
+	}
+	switch f.Action {
+	case "discover":
+		return nil
+	case "browse", "connect", "save":
+		if f.Draft != nil && f.Draft.Engine != "" {
+			return nil
+		}
+	}
+	return errors.New("invalid connection setup operation")
+}
+
 // =============================================================================
 // Parser & Serializer Functions
 // =============================================================================
@@ -489,6 +527,8 @@ func ParseClientFrame(data []byte) (ClientFrame, error) {
 		target = &SwitchModelFrame{}
 	case "switch_connection":
 		target = &SwitchConnectionFrame{}
+	case "connection_setup":
+		target = &ConnectionSetupFrame{}
 	case "":
 		return nil, ErrMissingType
 	default:

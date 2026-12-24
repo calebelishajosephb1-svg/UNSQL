@@ -1,0 +1,114 @@
+"""Build one self-contained runtime on its native release runner."""
+from __future__ import annotations
+
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+PYTHON = "3.13.18"
+ARCH = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+TARGET = sys.platform + "-" + ARCH[platform.machine().lower()]
+WINDOWS = sys.platform == "win32"
+EXECUTABLE = "unsql-tui.exe" if WINDOWS else "unsql-tui"
+RUNTIME = Path("python.exe" if WINDOWS else "bin/python3.13")
+
+
+def run(*args: str | Path) -> None:
+    subprocess.run(args, cwd=ROOT, check=True)
+
+
+def build(app: Path) -> None:
+    from build_release import verify_release_go_version, verify_version_consistency
+
+    assert verify_version_consistency() == VERSION
+    if len(sys.argv) == 3 and sys.argv[1] == "--tui":
+        binary = Path(sys.argv[2])
+        report = subprocess.check_output(["go", "version", "-m", binary], text=True)
+        if "go1.27.5" not in report or "unsql/tui" not in report:
+            raise ValueError("Unexpected native compiler or application")
+        shutil.copyfile(binary, app / EXECUTABLE)
+    else:
+        verify_release_go_version()
+        run("go", "-C", "clients/tui", "build", "-trimpath", "-buildvcs=false",
+            "-ldflags=-s -w", "-o", app / EXECUTABLE, ".")
+    run(app / EXECUTABLE, "--version")
+    staging = app.parent
+    runtime = staging / "managed"
+    run("uv", "python", "install", PYTHON, "--no-bin", "--install-dir", runtime)
+    installs = [p for p in runtime.glob(f"cpython-{PYTHON}-*") if p.is_dir()]
+    if len(installs) != 1:
+        raise RuntimeError("Expected one standalone CPython distribution")
+    shutil.copytree(installs[0], app / "runtime", symlinks=True)
+    python = app / "runtime" / RUNTIME
+    # The application runs isolated, without site-packages or pip.
+    for site in (app / "runtime").rglob("site-packages"):
+        if site.is_dir() and not site.is_symlink():
+            shutil.rmtree(site)
+    for path in (app / "runtime").rglob("ensurepip"):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+    extras = ["xlsx", "mysql", "keyring"]
+    if TARGET != "win32-arm64":
+        extras += ["postgres", "mssql", "duckdb", "clickhouse"]
+        if TARGET != "darwin-x64":
+            extras.append("oracle")
+    requirements = staging / "requirements.txt"
+    run("uv", "export", "--locked", "--no-dev", "--no-emit-project", "--quiet",
+        *(arg for name in extras for arg in ("--extra", name)), "-o", requirements)
+    vendor = app / "vendor"
+    run("uv", "pip", "install", "--python", python, "--target", vendor, "--only-binary", ":all:",
+        "--require-hashes", "-r", requirements)
+    # A tracked source allowlist excludes local state, scratch files and fixtures.
+    for rel in subprocess.check_output(["git", "ls-files", "src/unsql"], cwd=ROOT, text=True).splitlines():
+        source = Path(rel)
+        if source.suffix not in {".py", ".toml", ".json", ".typed"}:
+            continue
+        dest = vendor / source.relative_to("src")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / source, dest)
+    shutil.copyfile(ROOT / "packaging/entry.py", app / "entry.py")
+    shutil.copyfile(ROOT / "LICENSE", app / "LICENSE")
+    for scripts in ("bin", "Scripts"):
+        shutil.rmtree(vendor / scripts, ignore_errors=True)
+    for cache in list(app.rglob("__pycache__")):
+        if cache.exists():
+            shutil.rmtree(cache)
+    for path in list(app.rglob("*")):
+        if path.is_symlink():
+            if not path.resolve().is_relative_to(app) or os.path.isabs(os.readlink(path)):
+                raise ValueError(f"Non-portable link: {path.relative_to(app)}")
+        elif path.is_file() and (path.name.startswith(".env") or path.suffix.lower() in {
+            ".log", ".sqlite", ".sqlite3", ".db", ".duckdb", ".key", ".pyc",
+            ".pyo", ".pfx", ".accdb", ".mdb", ".bak", ".kdbx", ".dmp",
+        } or path.name in {".npmrc", ".pypirc", "direct_url.json"}):
+            raise ValueError(f"Forbidden file in runtime: {path.relative_to(app)}")
+    run(python, "-I", "-S", "-B", app / "entry.py", "--version")
+
+
+def main() -> None:
+    output = ROOT / "dist"
+    output.mkdir(exist_ok=True)
+    name = f"unsql-{VERSION}-{TARGET}.tar.gz"
+    artifact = output / name
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp).resolve() / "app"
+        app.mkdir()
+        build(app)
+        with tarfile.open(artifact, "w:gz", compresslevel=5) as archive:
+            archive.add(app, arcname="app")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    (output / (name + ".sha256")).write_text(f"{digest}  {name}\n", encoding="ascii")
+    print(name, digest)
+
+
+if __name__ == "__main__":
+    main()

@@ -257,12 +257,12 @@ def parse_clickhouse_dsn(
     parsed = urllib.parse.urlsplit(norm_dsn)
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or 8123
-    user = parsed.username or "default"
-    raw_password = parsed.password or ""
+    user = urllib.parse.unquote(parsed.username or "default")
+    raw_password = urllib.parse.unquote(parsed.password or "")
     password = _resolve_secret_reference(raw_password)
 
     db_path = parsed.path.lstrip("/")
-    database = db_path.split("?")[0] if db_path else "default"
+    database = urllib.parse.unquote(db_path) if db_path else "default"
 
     query_params = urllib.parse.parse_qs(parsed.query)
     secure = query_params.get("secure", ["false"])[0].lower() in ("true", "1", "yes")
