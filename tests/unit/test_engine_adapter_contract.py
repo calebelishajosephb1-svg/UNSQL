@@ -204,3 +204,19 @@ def test_adapter_error_normalization_retains_native_details() -> None:
     assert norm_error.error_code == ErrorCode.ENGINE_CONSTRAINT_VIOLATION
     assert norm_error.native_code == 19
     assert norm_error.native_message == "UNIQUE constraint failed"
+
+
+def test_sqlite_import_does_not_preload_optional_database_clients():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable, "-c",
+            "import sys; from unsql.engines import SqliteEngineAdapter; "
+            "assert not {'unsql.engines.postgres', 'unsql.engines.oracle', "
+            "'unsql.engines.duckdb'}.intersection(sys.modules); "
+            "from unsql.engines import DuckDBEngineAdapter, PostgresEngineAdapter, OracleEngineAdapter",
+        ],
+        check=True,
+    )

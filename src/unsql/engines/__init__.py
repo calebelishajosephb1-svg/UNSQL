@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
 from unsql.engines.base import EngineAdapter, EngineHealth
 from unsql.engines.capabilities import (
     DUCKDB_CAPABILITIES,
@@ -18,13 +21,6 @@ from unsql.engines.drift import (
     ResourceDrift,
     SchemaDriftReport,
     detect_schema_drift,
-)
-from unsql.engines.duckdb import (
-    DuckDBConnectionConfig,
-    DuckDBDiagnostics,
-    DuckDBEngineAdapter,
-    diagnose_duckdb_driver,
-    parse_duckdb_dsn,
 )
 from unsql.engines.execution import (
     DEFAULT_LIMITS,
@@ -44,15 +40,6 @@ from unsql.engines.guidance import (
     generate_pgpass_entry,
 )
 from unsql.engines.introspection import introspect_sqlite
-from unsql.engines.oracle import OracleEngineAdapter, parse_oracle_dsn
-from unsql.engines.postgres import (
-    POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
-    POSTGRES_BOOTSTRAP_STATEMENTS,
-    ManagedPostgresConnectionConfig,
-    ManagedPostgresEngineAdapter,
-    PostgresEngineAdapter,
-    parse_managed_pg_dsn,
-)
 from unsql.engines.sqlite import SqliteEngineAdapter
 
 __all__ = [
@@ -99,3 +86,49 @@ __all__ = [
     "parse_managed_pg_dsn",
     "parse_oracle_dsn",
 ]
+
+
+# Importing the common engine contract must not initialize every optional
+# client library. Keep the public package-level imports for existing callers.
+if TYPE_CHECKING:
+    from unsql.engines.duckdb import (
+        DuckDBConnectionConfig,
+        DuckDBDiagnostics,
+        DuckDBEngineAdapter,
+        diagnose_duckdb_driver,
+        parse_duckdb_dsn,
+    )
+    from unsql.engines.oracle import OracleEngineAdapter, parse_oracle_dsn
+    from unsql.engines.postgres import (
+        POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
+        POSTGRES_BOOTSTRAP_STATEMENTS,
+        ManagedPostgresConnectionConfig,
+        ManagedPostgresEngineAdapter,
+        PostgresEngineAdapter,
+        parse_managed_pg_dsn,
+    )
+
+_OPTIONAL_ENGINES = {
+    "DuckDBConnectionConfig": "duckdb",
+    "DuckDBDiagnostics": "duckdb",
+    "DuckDBEngineAdapter": "duckdb",
+    "diagnose_duckdb_driver": "duckdb",
+    "parse_duckdb_dsn": "duckdb",
+    "OracleEngineAdapter": "oracle",
+    "parse_oracle_dsn": "oracle",
+    "POSTGRES_BOOTSTRAP_READONLY_STATEMENTS": "postgres",
+    "POSTGRES_BOOTSTRAP_STATEMENTS": "postgres",
+    "ManagedPostgresConnectionConfig": "postgres",
+    "ManagedPostgresEngineAdapter": "postgres",
+    "PostgresEngineAdapter": "postgres",
+    "parse_managed_pg_dsn": "postgres",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _OPTIONAL_ENGINES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f".{module}", __name__), name)
+    globals()[name] = value
+    return value
