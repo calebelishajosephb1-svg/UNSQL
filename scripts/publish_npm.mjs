@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {setTimeout as wait} from 'node:timers/promises';
 
 const pkg = JSON.parse(readFileSync('npm/package.json'));
-const archive = 'dist/' + pkg.name + '-' + pkg.version + '.tgz';
+const archive = './dist/' + pkg.name + '-' + pkg.version + '.tgz';
 const integrity = 'sha512-' + createHash('sha512').update(readFileSync(archive)).digest('base64');
 const endpoint = 'https://registry.npmjs.org/' + pkg.name + '/' + pkg.version;
 if (process.env.GITHUB_REF !== 'refs/tags/v' + pkg.version) throw Error('Wrong version tag');

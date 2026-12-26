@@ -308,6 +308,10 @@ Try /plan list before choosing a plan from an earlier run. The empty state is no
 
 In the export form, enter a SELECT and a fresh CSV filename. Inspect the returned count and destination. For JSON enter `/export ready.json SELECT id, fee_cents FROM shipments WHERE status='ready'` in the composer. Protect the file like the source data. A repeated export can fail if the file exists. Prefer a fresh name.
 
+### Discovery and policy limits
+
+If the result expired, rerun the read. The runtime retains a bounded page buffer. /more and /prev move through that buffer. A driver may cap an initial read, so start with a narrow ordered SELECT. Use /plan list and /plan show with an ID before /resume. A request can require a fresh approval when you continue. In Plan, a disallowed statement can be rejected before it reaches the engine.
+
 ## Old commands
 
 The first column covers compatibility spellings. Use the rightmost column for new work. The core still accepts older protocol names internally.
