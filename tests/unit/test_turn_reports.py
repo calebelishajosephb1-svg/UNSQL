@@ -228,3 +228,23 @@ def test_cli_report_subcommand(tmp_path: Path) -> None:
     code_err, _, err_out = run_cli(["report", "nonexistent_turn"])
     assert code_err == 1
     assert "not found" in err_out.lower()
+
+
+def test_report_rejects_unrelated_files_and_parent_paths(tmp_path):
+    gateway = ExecutionGateway(SqliteEngineAdapter(make_context(str(tmp_path / "test.db"))))
+    app = AppService(gateway=gateway, user_data_dir=tmp_path)
+    (tmp_path / "reports").mkdir()
+    other = tmp_path / "other.md"
+    other.write_text("private user document")
+    for target in (other.as_posix(), "../other", "../other.md"):
+        result = app.execute_command(f'/report "{target}"')
+        assert not result.success
+        assert "private user document" not in result.output
+    (tmp_path / "reports" / "example.md").write_text("Saved report")
+    assert app.execute_command("/report example").output == "Saved report"
+
+    for target in (other, other.with_suffix(".txt")):
+        target.write_text("private user document")
+        code, output, error = run_cli(["report", str(target)])
+        assert code == 1
+        assert "private user document" not in output + error

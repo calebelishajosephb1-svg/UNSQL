@@ -108,3 +108,27 @@ def test_invalid_connection_frame_does_not_echo_password() -> None:
     with pytest.raises(MalformedFrameError) as info:
         parse_client_frame(json.dumps(frame))
     assert sample("password", 3) not in str(info.value)
+
+
+def test_model_resolution_ignores_project_dotenv(tmp_path, monkeypatch):
+    from os import environ
+
+    from unsql.providers.adapters import resolve_provider_for_model
+
+    work = tmp_path / "project"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.delenv("UNSQL_PROJECT_CANARY", raising=False)
+    (tmp_path / ".env").write_text("UNSQL_PROJECT_CANARY=parent")
+    (work / ".env.test").write_text("UNSQL_PROJECT_CANARY=child")
+    resolve_provider_for_model("test/local-model")
+    assert "UNSQL_PROJECT_CANARY" not in environ
+
+
+def test_credentials_are_not_model_names(monkeypatch):
+    from unsql.providers.adapters import resolve_provider_for_model
+
+    monkeypatch.setenv("OPENAI_API_KEY", sample("password", 30))
+    assert resolve_provider_for_model("test/local-model") is not None
+    assert resolve_provider_for_model("sk-" + "x" * 40) is None
+    assert resolve_provider_for_model("db://user@localhost") is None

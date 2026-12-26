@@ -96,6 +96,7 @@ class AppService:
         self.startup_notice = ""
         self.database_connected = True
         self.last_turn: TurnResult | None = None
+        self._generated_reports: set[Path] = set()
 
     def get_model(self) -> str:
         """Return the active AI model name."""
@@ -695,24 +696,25 @@ class AppService:
                 )
             return CommandResult(
                 success=False,
-                output="Usage: /report <turn_id | path_to_report.md>",
+                output="Usage: /report <turn_id>",
                 command_name="/report",
             )
-        target = args[0]
-        target_path = Path(target)
-        if target_path.exists() and target_path.is_file():
-            content = target_path.read_text(encoding="utf-8")
-            return CommandResult(success=True, output=content, command_name="/report")
-
-        reports_dir = get_default_user_data_dir() / "reports"
-        candidate = reports_dir / f"{target}.md"
-        if candidate.exists():
-            content = candidate.read_text(encoding="utf-8")
-            return CommandResult(success=True, output=content, command_name="/report")
-
+        reports = self.user_data_dir / "reports"
+        target = Path(args[0])
+        candidate = target if target.suffix == ".md" else reports / f"{target}.md"
+        try:
+            # A caller may also have generated a report in an explicit data directory.
+            if not candidate.is_symlink() and (
+                candidate in self._generated_reports
+                or (candidate.parent == reports and not reports.is_symlink())
+            ) and candidate.is_file():
+                content = candidate.read_text(encoding="utf-8")
+                return CommandResult(success=True, output=content, command_name="/report")
+        except (OSError, ValueError):
+            pass
         return CommandResult(
             success=False,
-            output=f"Report not found for '{target}'.",
+            output="Report not found. Use a saved turn ID.",
             command_name="/report",
         )
 
@@ -723,11 +725,13 @@ class AppService:
         data_dir: Path | str | None = None,
     ) -> Path:
         """Generate and save turn report markdown from audit events (D-138)."""
-        return generate_and_save_turn_report(
+        path = generate_and_save_turn_report(
             turn_id=turn_id,
             session_id=session_id,
             data_dir=data_dir,
         )
+        self._generated_reports.add(path)
+        return path
 
     def _handle_sessions_command(self, args: list[str]) -> CommandResult:
         if not args or args[0].lower() == "list":
@@ -812,7 +816,7 @@ class AppService:
         if not self.set_model(new_model):
             return CommandResult(
                 success=False,
-                output=f"Model {new_model!r} has no configured provider credentials.",
+                output="Check the model name and its provider credentials.",
                 command_name="/model",
             )
         return CommandResult(

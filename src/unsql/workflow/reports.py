@@ -173,9 +173,13 @@ def generate_and_save_turn_report(
     data_dir: Path | str | None = None,
 ) -> Path:
     """Read session audit log, reconstruct turn, and save report markdown (D-138)."""
+    if any(part in identifier for identifier in (turn_id, session_id) for part in ("/", "\\", ":", "\x00")):
+        raise ValueError("Invalid report identifier")
     base_dir = Path(data_dir) if data_dir is not None else get_default_user_data_dir()
     audit_dir = base_dir / "audit"
     reports_dir = base_dir / "reports"
+    if reports_dir.is_symlink():
+        raise ValueError("Invalid reports directory")
     reports_dir.mkdir(parents=True, exist_ok=True)
 
     reader = AuditReader(session_id=session_id, base_dir=audit_dir)
@@ -188,5 +192,7 @@ def generate_and_save_turn_report(
     )
 
     out_file = reports_dir / f"{turn_id}.md"
+    if out_file.is_symlink():
+        raise ValueError("Invalid report path")
     out_file.write_text(report_content, encoding="utf-8")
     return out_file

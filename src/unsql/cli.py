@@ -634,16 +634,25 @@ def _handle_report(
     reports_dir = get_default_user_data_dir() / "reports"
     report_file = reports_dir / f"{turn_id}.md"
 
-    if report_file.exists():
+    if (
+        report_file.parent == reports_dir
+        and not reports_dir.is_symlink()
+        and not report_file.is_symlink()
+        and report_file.is_file()
+    ):
         stdout.write(report_file.read_text(encoding="utf-8"))
         return 0
 
+    # The CLI also accepts explicitly exported Markdown reports.
     target_path = Path(turn_id)
-    if target_path.exists() and target_path.is_file():
-        stdout.write(target_path.read_text(encoding="utf-8"))
-        return 0
+    if target_path.suffix == ".md" and not target_path.is_symlink() and target_path.is_file():
+        with target_path.open(encoding="utf-8", errors="replace") as handle:
+            heading = handle.readline(256)
+            if heading.startswith("# Turn Report: "):
+                stdout.write(heading + handle.read())
+                return 0
 
-    stderr.write(f"Turn report not found for '{turn_id}'\n")
+    stderr.write("Turn report not found. Supply a saved turn ID or an exported report.\n")
     return 1
 
 

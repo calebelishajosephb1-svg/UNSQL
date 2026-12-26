@@ -15,12 +15,11 @@ import random
 import threading
 import time
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import httpx
 
-from unsql.domain.redaction import MIN_SECRET_LENGTH, Redactor
+from unsql.domain.redaction import is_credential_shaped, MIN_SECRET_LENGTH, Redactor
 from unsql.providers.base import ProviderAdapter
 from unsql.providers.contracts import (
     FinishReason,
@@ -676,61 +675,16 @@ class AnthropicAdapter(ProviderAdapter):
             ) from exc
 
 
-def _load_env_keys() -> None:
-    """Best-effort loader for local .env files without external dependencies."""
-    search_dirs: list[Path] = [
-        Path.cwd(),
-        Path(__file__).resolve().parent,
-        Path(__file__).resolve().parents[1],
-        Path(__file__).resolve().parents[2],
-        Path(__file__).resolve().parents[3],
-        Path(__file__).resolve().parents[4],
-        Path.home() / ".unsql",
-    ]
-    curr = Path.cwd()
-    for _ in range(4):
-        search_dirs.append(curr)
-        curr = curr.parent
-
-    seen_paths: set[Path] = set()
-    for d in search_dirs:
-        for env_name in (".env", ".env.test", "tests/docker/.env"):
-            env_path = d / env_name
-            try:
-                resolved = env_path.resolve()
-            except OSError:
-                continue
-            if resolved in seen_paths or not env_path.is_file():
-                continue
-            seen_paths.add(resolved)
-            try:
-                for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-                    line = raw_line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    k = k.strip()
-                    v = v.strip().strip("\"'")
-                    if not k or not v:
-                        continue
-                    if not os.environ.get(k):
-                        os.environ[k] = v
-                    if k.startswith("UNSQL_TEST_"):
-                        std_k = k.replace("UNSQL_TEST_", "")
-                        if not os.environ.get(std_k):
-                            os.environ[std_k] = v
-                    elif k.endswith("_KEY") or k.endswith("_DSN"):
-                        test_k = f"UNSQL_TEST_{k}"
-                        if not os.environ.get(test_k):
-                            os.environ[test_k] = v
-            except OSError:
-                pass
-
-
 def resolve_provider_for_model(model_name: str) -> OpenAICompatibleAdapter | None:
     """Resolve an OpenAICompatibleAdapter for a given model identifier using environment keys."""
-    _load_env_keys()
+    # The launch directory can be an untrusted checkout. Never source its environment.
+    if not model_name or len(model_name) > 256 or not model_name.isprintable():
+        return None
+    if is_credential_shaped(model_name) or any(c in model_name for c in "@=?\\"):
+        return None
     model_lower = model_name.lower().strip()
+    if model_lower.startswith(("sk-", "nvapi-", "ghp_", "npm_")):
+        return None
 
     # Collect configured NVIDIA keys:
     # If UNSQL_PINNED_NVIDIA_KEY is set (Option B dedicated key pinning), pin exclusively to that key.

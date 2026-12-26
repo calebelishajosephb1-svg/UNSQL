@@ -140,7 +140,7 @@ with `/model`. For example, NVIDIA uses `NVIDIA_API_KEY` and OpenRouter uses
 `OPENROUTER_API_KEY`. You can set `UNSQL_MODEL` before launch to select a
 model for the command-line workflow. The TUI remembers a successful model
 selection and restores it at launch when its provider credentials are available.
-Press **F6** to change models. Keep credentials out of Git.
+Press **F6** to change models. UNSQL never imports .env files from your project or its parent directories. Keep credentials out of Git.
 
 ## Security and privacy
 

@@ -156,8 +156,13 @@ def get_session_transcript(
     base_dir = Path(data_dir) if data_dir is not None else get_default_user_data_dir()
     audit_dir = base_dir / "audit"
     log_path = audit_dir / f"{session_id}.jsonl"
-    if not log_path.exists():
-        msg = f"Audit log for session '{session_id}' not found."
+    if (
+        log_path.parent != audit_dir
+        or audit_dir.is_symlink()
+        or log_path.is_symlink()
+        or not log_path.is_file()
+    ):
+        msg = "Session audit log not found."
         raise FileNotFoundError(msg)
 
     reader = AuditReader(session_id=session_id, base_dir=audit_dir)
