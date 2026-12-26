@@ -23,7 +23,15 @@ def terminal(launcher, *arguments):
     if WIN:
         from winpty import PtyProcess
 
-        tty = PtyProcess.spawn(["cmd.exe", "/d", "/c", str(launcher), *arguments], dimensions=(32,118))
+        # cmd /c strips the first and last quotes when both the executable
+        # and tarball contain spaces. A one-line batch file preserves each
+        # argument under ConPTY (the launchers themselves are .cmd files).
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".cmd", encoding="utf-8", delete=False
+        ) as wrapper:
+            command = subprocess.list2cmdline([str(launcher), *arguments])
+            wrapper.write("@echo off\n" + command + "\n")
+        tty = PtyProcess.spawn(["cmd.exe", "/d", "/c", wrapper.name], dimensions=(32,118))
         chunks = queue.Queue()
         def consume():
             try:
@@ -36,6 +44,8 @@ def terminal(launcher, *arguments):
             try:
                 return chunks.get(timeout=.3)
             except queue.Empty:
+                if not tty.isalive():
+                    raise EOFError
                 return ""
         def send(line):
             tty.write(line + "\r")
@@ -84,6 +94,8 @@ def terminal(launcher, *arguments):
     finally:
         if tty.isalive():
             tty.close(force=True)
+        if WIN:
+            Path(wrapper.name).unlink(missing_ok=True)
         os.chdir(ROOT)
 
 
