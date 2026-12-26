@@ -122,7 +122,7 @@ class Terminal:
         self.frames: list[tuple[float, str, str]] = []
         # A dedicated shell prints a sentinel after the binary returns.
         launcher = directory / "launch.cmd"
-        command = f'call "{binary}"' if checkout_launcher else f'"{binary}" --color'
+        command = f'call "{binary}"' if checkout_launcher else f'"{binary}"'
         launcher.write_text(
             f'@echo off\n{command}\nif errorlevel 1 exit /b 1\n'
             "echo UNSQL_E2E_SHELL_RESTORED\n",

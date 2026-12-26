@@ -1,5 +1,4 @@
 """Complete an interrupted upload without overwriting a published asset."""
-import hashlib
 import json
 import os
 import subprocess

@@ -39,7 +39,7 @@ def test_password_redaction_in_repr() -> None:
 def test_resolve_secret_reference_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Secret references in password (env:) resolve dynamically."""
     monkeypatch.setenv("MANAGED_PG_SECRET", sample("password", 30))
-    reference = "[removed]"
+    reference = "env:MANAGED_PG_SECRET"
     dsn = f"{scheme('postgresql')}unsql_app:{reference}@ep-demo.neon.tech:5432/unsql_test_db?sslmode=require"
 
     config = parse_managed_pg_dsn(dsn)

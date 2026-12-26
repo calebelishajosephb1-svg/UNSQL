@@ -42,8 +42,7 @@ Look for **North 60** and **South 19**. The default SQLite database lives in
 memory for this session. For a persistent file, use `unsql --db ./shop.sqlite`.
 In a script, try `unsql run --db :memory: "SELECT 6 * 7 AS answer;"`.
 
-Type
-`/help` to find commands and `/tables` to inspect your database. Use
+Type `/help` to find commands and `/tables` to inspect your database. Use
 **Up** from an empty composer to focus results, **Enter** to inspect a row,
 and **Esc** to return to the composer. **F3** opens the full SQL.
 [NOVELTY.md](NOVELTY.md) describes the execution model.
@@ -67,6 +66,8 @@ to go back. The menu and `/help` share one command list.
 | Close the database | `/disconnect` | |
 | Quit UNSQL | `/exit` | |
 
+![Searchable command menu](docs/images/tutorial/commands.png)
+
 ## Add a database
 
 1. Type `/connect`, select **Add a connection** and press **Enter**. **F5** opens the form directly.
@@ -81,6 +82,8 @@ to go back. The menu and `/help` share one command list.
 4. Give the profile a name and press **Ctrl+S** to save and connect. Use **F4** to
    connect for this session without storing the password. **Ctrl+O** opens saved
    profiles after a restart.
+
+![Engine picker with local driver discovery](docs/images/tutorial/discovery.png)
 
 UNSQL saves server credentials in the OS credential store through
 [Python keyring](https://keyring.readthedocs.io/en/stable/). The local profile

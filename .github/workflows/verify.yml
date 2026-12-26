@@ -11,7 +11,10 @@ permissions:
   contents: read
 
 jobs:
+  secrets:
+    uses: ./.github/workflows/secrets.yml
   python:
+    needs: secrets
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +33,7 @@ jobs:
       - run: uv sync --locked --extra mcp --extra xlsx --extra duckdb --extra postgres --extra clickhouse --python "${{ matrix.python }}"
       - run: uv run --no-sync pytest -q -m "not real_engine and not live_provider and not release_artifacts"
   terminal:
+    needs: secrets
     strategy:
       fail-fast: false
       matrix:

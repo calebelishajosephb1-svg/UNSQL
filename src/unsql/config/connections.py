@@ -7,16 +7,12 @@ import ipaddress
 import re
 import socket
 import sys
-from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-
 
 
 class ConnectionSetupError(ValueError):

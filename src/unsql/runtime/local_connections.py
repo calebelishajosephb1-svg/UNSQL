@@ -8,7 +8,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from unsql.config.connections import (
-    ENGINES, ConnectionDraft, ConnectionSetupError, _ALIAS, _VAULT_SERVICE, _native_vault,
+    _ALIAS,
+    _VAULT_SERVICE,
+    ENGINES,
+    ConnectionDraft,
+    ConnectionSetupError,
+    _native_vault,
 )
 from unsql.config.local_state import read_local_json, write_local_json
 from unsql.engines.base import EngineAdapter

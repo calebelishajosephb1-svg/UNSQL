@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,21 @@ def build(app: Path) -> None:
     for cache in list(app.rglob("__pycache__")):
         if cache.exists():
             shutil.rmtree(cache)
+    # Omit unused GUI toolkits, development stubs, and embedded userinfo examples
+    # in vendor documentation. Preserve code, copyright and license notices.
+    for path in (app / "runtime" / "tcl", python.parent.parent / "lib" / "tcl8.6"):
+        if path.is_dir():
+            shutil.rmtree(path)
+    for stub in vendor.rglob("*.pyi"):
+        stub.unlink()
+    userinfo = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/@:\s'\"`]+:[^/\s`'\"]{1,150}@")
+    for filename in ("httpx/_urls.py", "pydantic/networks.py", "urllib3/util/url.py"):
+        path = vendor / filename
+        if path.is_file():
+            old = path.read_text(encoding="utf-8")
+            new = userinfo.sub(r"\1", old)
+            compile(new, filename, "exec")
+            path.write_text(new, encoding="utf-8")
     for path in list(app.rglob("*")):
         if path.is_symlink():
             if not path.resolve().is_relative_to(app) or os.path.isabs(os.readlink(path)):

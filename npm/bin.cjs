@@ -75,7 +75,7 @@ async function main() {
   const env = {...process.env, UNSQL_CORE_PYTHON:python, UNSQL_BUNDLED_ENTRY:entry};
   delete env.UNSQL_CORE;
   if (args[0] === 'ui') args.shift();
-  const interactive = !args.length || ['--db','--color','--color=false','--color=true'].includes(args[0]);
+  const interactive = !args.length || ['--db'].includes(args[0]);
   process.exitCode = interactive
     ? execute(client, args, {env})
     : execute(python, ['-I','-S','-B',entry,...args], {env});

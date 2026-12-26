@@ -114,7 +114,7 @@ def main() -> int:
         terminal.wait("Session ready.", timeout=40)
         terminal.capture("home")
         terminal.type("/")
-        terminal.wait("Navigate")
+        terminal.wait("Commands 1/")
         terminal.capture("command-palette")
         terminal.dismiss()
         verify_read(terminal, fixture)

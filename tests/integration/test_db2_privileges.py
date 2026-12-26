@@ -25,7 +25,7 @@ from unsql.engines.db2 import Db2ConnectionConfig, Db2EngineAdapter
 DB2_HOST = "127.0.0.1"
 DB2_PORT = 50000
 DB2_PASS = os.environ.get("DB2_TEST_PASSWORD", "")
-USER_PASS = __import__("secrets").token_hex(12)
+USER_PASS = "Qa9!" + secrets.token_hex(7)
 
 
 def _ensure_container_users() -> None:

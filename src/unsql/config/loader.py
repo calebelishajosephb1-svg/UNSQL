@@ -143,18 +143,18 @@ def resolve_secret_reference(reference: str) -> str:
     ref = reference.strip()
     if ref.startswith("env:"):
         var_name = ref[4:].strip()
-        if var_name not in os.environ:
+        if not var_name.isidentifier() or var_name not in os.environ:
             raise ConfigurationError(
-                f"Secret environment variable '{var_name}' is not set",
+                "Referenced environment variable is not set",
                 error_code=ErrorCode.CONFIG_INVALID,
             )
         return os.environ[var_name]
 
     if ref.startswith("${") and ref.endswith("}"):
         var_name = ref[2:-1].strip()
-        if var_name not in os.environ:
+        if not var_name.isidentifier() or var_name not in os.environ:
             raise ConfigurationError(
-                f"Secret environment variable '{var_name}' is not set",
+                "Referenced environment variable is not set",
                 error_code=ErrorCode.CONFIG_INVALID,
             )
         return os.environ[var_name]
@@ -164,7 +164,7 @@ def resolve_secret_reference(reference: str) -> str:
         parts = target.split("/", 1)
         if len(parts) != KEYRING_TARGET_PARTS:
             raise ConfigurationError(
-                f"Invalid keyring reference format '{ref}'; expected 'keyring:service/user'",
+                "Invalid keyring reference format; expected 'keyring:service/user'",
                 error_code=ErrorCode.CONFIG_INVALID,
             )
         service, username = parts
@@ -174,16 +174,22 @@ def resolve_secret_reference(reference: str) -> str:
                 error_code=ErrorCode.CONFIG_INVALID,
             )
 
-        val = keyring.get_password(service, username)
+        try:
+            val = keyring.get_password(service, username)
+        except Exception:
+            raise ConfigurationError(
+                "Unable to unlock the configured OS credential store.",
+                error_code=ErrorCode.CONFIG_INVALID,
+            ) from None
         if val is None:
             raise ConfigurationError(
-                f"No secret found in keyring for service '{service}' user '{username}'",
+                "No credential found in the OS keyring",
                 error_code=ErrorCode.CONFIG_INVALID,
             )
         return str(val)
 
     raise ConfigurationError(
-        f"Invalid secret reference '{reference}'; expected 'env:NAME' or 'keyring:service/user'",
+        "Invalid secret reference; expected 'env:NAME' or 'keyring:service/user'",
         error_code=ErrorCode.CONFIG_INVALID,
     )
 

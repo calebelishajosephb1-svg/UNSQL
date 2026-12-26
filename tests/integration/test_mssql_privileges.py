@@ -15,7 +15,7 @@ from unsql.engines.mssql import MSSQLConnectionConfig, MSSQLEngineAdapter
 MSSQL_HOST = "127.0.0.1"
 MSSQL_PORT = 1433
 MSSQL_PASS = os.environ.get("MSSQL_TEST_PASSWORD", "")
-USER_PASS = __import__("secrets").token_hex(12)
+USER_PASS = "Qa9!" + secrets.token_hex(7)
 
 
 def _create_adapter(

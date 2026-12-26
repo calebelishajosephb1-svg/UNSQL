@@ -50,3 +50,26 @@ scratch/
 /docs/HANDOFF.md
 /docs/evidence/**/*.md
 /.gemini/
+
+# Local authorizations, runtime captures, archives and private databases
+.npmrc
+.pypirc
+.netrc
+*.pfx
+*.p12
+*.pgpass
+*.kdbx
+*.dump
+*.bak
+*.accdb
+*.mdb
+*.db-wal
+*.db-shm
+*.tar.gz
+*.tgz
+*.zip
+*.log
+*.cast
+*.jsonl
+*.pyc
+node_modules/

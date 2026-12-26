@@ -21,7 +21,6 @@ var (
 func main() {
 	versionFlag := flag.Bool("version", false, "Print client version and exit")
 	dbFlag := flag.String("db", "", "Path to SQLite database or database DSN")
-	colorFlag := flag.Bool("color", true, "Use the blue-accent workspace theme")
 	flag.Parse()
 
 	if *versionFlag {
@@ -46,13 +45,11 @@ func main() {
 	}()
 
 	m := app.New(sess)
-	var options []tea.ProgramOption
-	if !*colorFlag || os.Getenv("NO_COLOR") != "" {
-		options = append(options, tea.WithColorProfile(colorprofile.ASCII))
-	}
-	p := tea.NewProgram(m, options...)
+	// Use one palette on Windows, macOS and Linux, including npm shim PTYs.
+    // Capability probes can report ASCII when terminals start under npx.
+    p := tea.NewProgram(m, tea.WithColorProfile(colorprofile.TrueColor))
 
-	if _, err := p.Run(); err != nil {
+    if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 		os.Exit(1)
 	}

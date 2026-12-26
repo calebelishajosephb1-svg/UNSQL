@@ -1,12 +1,12 @@
 """Exercise the packed npm CLI from an isolated prefix and a separate npx cache."""
 import os
-import re
 import queue
-import threading
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -60,6 +60,10 @@ def terminal(launcher):
                 if not tty.isalive():
                     break
                 raise
+            if phrase == "Session ready." and not re.search(
+                r"\x1b\[[0-9;:]*38[;:]2[;:]+121[;:]175[;:]255(?:[;:]|m)", data
+            ):
+                continue
             if phrase in re.sub(r"\x1b\[[0-9;?<>:]*[ -/]*[@-~]","",data):
                 return
             time.sleep(.035)

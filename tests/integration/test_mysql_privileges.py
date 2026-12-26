@@ -200,7 +200,7 @@ def test_native_read_only_user_permissions(
         pytest.skip(f"{engine_type} unreachable: {exc}")
 
     ro_user = "unsql_ro_user"
-    ro_pass = __import__("secrets").token_hex(12)
+    ro_pass = "Qa9!" + secrets.token_hex(7)
 
     # 1. Create table as admin
     admin.execute_unit("DROP TABLE IF EXISTS ro_native_test;", raise_on_error=True)
