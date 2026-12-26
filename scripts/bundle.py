@@ -85,8 +85,8 @@ def build(app: Path) -> None:
             shutil.rmtree(cache)
     # Omit unused GUI toolkits, development stubs, and embedded userinfo examples
     # in vendor documentation. Preserve code, copyright and license notices.
-    for path in (app / "runtime" / "tcl", python.parent.parent / "lib" / "tcl8.6"):
-        if path.is_dir():
+    for path in (app / "runtime" / "tcl", *(app / "runtime" / "lib").glob("tcl*")):
+        if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
     for stub in vendor.rglob("*.pyi"):
         stub.unlink()

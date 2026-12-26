@@ -44,6 +44,28 @@ def run(*cmd: str, cwd: Path = ROOT, stdin: bytes | None = None) -> bytes:
     return result.stdout
 
 
+def openssh_syntax(path: Path, match: re.Match[bytes]) -> bool:
+    """Recognize the SSH security-key algorithm and the parser's empty PEM header.
+
+    Only a complete upstream syntax line qualifies. Keep scanning the rest of
+    this file, and always run both independent scanners on all original bytes.
+    """
+    if path.as_posix() != "app/vendor/cryptography/hazmat/primitives/serialization/ssh.py":
+        return False
+    algorithm = b"sk-" + b"ecdsa-sha2-nistp256"
+    start = match.string.rfind(b"\n", 0, match.start()) + 1
+    line = match.string[start:match.end()+64].partition(b"\n")[0].strip()
+    if match[0] == algorithm:
+        return line.split() in (
+            [b"_SK_SSH_ECDSA_NISTP256", b"=", b'b"' + algorithm + b'@openssh.com"'],
+            [b"The", b"format", b"of", b"a", algorithm + b"@openssh.com", b"public", b"key", b"is:"],
+            [b"string", b'"' + algorithm + b'@openssh.com"'],
+            [b'"' + algorithm, b"private", b"keys", b"cannot", b'be', b'loaded"'],
+        )
+    header = b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----"
+    return match[0] == header and line == b'_SK_START = b"' + header + b'"'
+
+
 def audit(path: str, data: bytes) -> None:
     name = Path(path)
     if {n.lower() for n in name.parts} & FORBIDDEN or name.suffix.lower() in PRIVATE_EXT or (
@@ -51,8 +73,9 @@ def audit(path: str, data: bytes) -> None:
     ):
         raise ValueError(f"Forbidden path in distribution: {name.name}")
     for label, pattern in RULES.items():
-        match = pattern.search(data)
-        if match:
+        for match in pattern.finditer(data):
+            if openssh_syntax(name, match):
+                continue
             line = data.count(b"\n", 0, match.start()) + 1
             raise ValueError(f"{label} detected in {path}, line {line}. No value printed.")
 

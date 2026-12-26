@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -153,13 +154,21 @@ class AuditWriter:
 
     def _write_head_atomic(self, seq: int, event_hash: str) -> None:
         """Write sibling .head file atomically using temp file and os.replace (D-66)."""
-        head_data = {"seq": seq, "hash": event_hash}
-        tmp_path = self.base_dir / f"{self.session_id}.head.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(head_data, f, separators=(",", ":"))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, self.head_path)
+        head = canonical_json_bytes({"seq": seq, "hash": event_hash})
+        # A fresh, private sibling avoids races through a predictable .tmp
+        # name and writes the entire small head in a single unbuffered call.
+        fd, name = tempfile.mkstemp(dir=self.base_dir, suffix=".tmp", prefix=".head-")
+        try:
+            try:
+                if os.write(fd, head) != len(head):
+                    raise OSError("Incomplete audit head write")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(name, self.head_path)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
 
     def append(  # noqa: PLR0913, PLR0917
         self,
