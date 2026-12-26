@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
-if command -v python3 >/dev/null 2>&1; then
-    exec python3 scripts/secret_gate.py --staged
-fi
-exec python scripts/secret_gate.py --staged
+# The Windows Store alias can be discoverable even without a usable interpreter.
+for runtime in python3 python; do
+    if "$runtime" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+        exec "$runtime" scripts/secret_gate.py --staged
+    fi
+done
+echo "UNSQL pre-commit requires Python 3.11 or newer." >&2
+exit 1

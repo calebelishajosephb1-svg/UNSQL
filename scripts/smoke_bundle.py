@@ -19,11 +19,11 @@ def run(*args):
     return subprocess.check_output(args, text=True, encoding="utf-8", timeout=240)
 
 
-def terminal(launcher):
+def terminal(launcher, *arguments):
     if WIN:
         from winpty import PtyProcess
 
-        tty = PtyProcess.spawn(["cmd.exe", "/d", "/c", str(launcher)], dimensions=(32,118))
+        tty = PtyProcess.spawn(["cmd.exe", "/d", "/c", str(launcher), *arguments], dimensions=(32,118))
         chunks = queue.Queue()
         def consume():
             try:
@@ -41,7 +41,7 @@ def terminal(launcher):
             tty.write(line + "\r")
     else:
         import pexpect
-        tty = pexpect.spawn(str(launcher), dimensions=(32,118), encoding="utf-8", timeout=1)
+        tty = pexpect.spawn(str(launcher), list(arguments), dimensions=(32,118), encoding="utf-8", timeout=1)
         def read():
             try:
                 return tty.read_nonblocking(4096,0.3)
@@ -67,7 +67,7 @@ def terminal(launcher):
             if phrase in re.sub(r"\x1b\[[0-9;?<>:]*[ -/]*[@-~]","",data):
                 return
             time.sleep(.035)
-        raise RuntimeError(f"Missing terminal text {phrase!r}. Last screen: {ascii(data[-600:])}")
+        raise RuntimeError(f"Missing terminal text or colour check for {phrase!r}")
 
     try:
         wait_for("Session ready.")
@@ -119,12 +119,17 @@ def smoke():
         os.environ["PATH"] = os.environ["PATH"].split(os.pathsep,1)[1]
         os.environ["npm_config_cache"] = str(base/"npx-cache")
         os.environ["npm_config_update_notifier"] = "false"
+        # A new runtime cache exercises verification and extraction through npx again.
+        fresh = base / "npx-home"
+        fresh.mkdir()
+        os.environ.update(HOME=str(fresh), USERPROFILE=str(fresh), UNSQL_DATA_DIR=str(fresh/"data"))
         (base/"probe").mkdir()
         os.chdir(base/"probe")
         target = [package] if published else ["--package="+package,"unsql-tui"]
         answer = run(npx,"--yes",*target,"run","--db",":memory:","SELECT 9 * 13 AS probe;")
         assert re.search(r"\b117\b", answer), answer
-        print("PASS npx", flush=True)
+        terminal(npx, "--yes", *target)
+        print("PASS npx launch, RGB palette, SQLite and clean exit", flush=True)
         os.chdir(ROOT)
 
 

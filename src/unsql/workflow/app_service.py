@@ -791,7 +791,7 @@ class AppService:
             )
             return CommandResult(
                 success=True,
-                output=f"Initialized UNSQL.md at '{path}' and recorded hash trust.",
+                output=f"Initialized {path.name} and recorded hash trust.",
                 command_name="/init",
             )
         except Exception as exc:

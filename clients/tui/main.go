@@ -46,10 +46,10 @@ func main() {
 
 	m := app.New(sess)
 	// Use one palette on Windows, macOS and Linux, including npm shim PTYs.
-    // Capability probes can report ASCII when terminals start under npx.
-    p := tea.NewProgram(m, tea.WithColorProfile(colorprofile.TrueColor))
+	// Capability probes can report ASCII when terminals start under npx.
+	p := tea.NewProgram(m, tea.WithColorProfile(colorprofile.TrueColor))
 
-    if _, err := p.Run(); err != nil {
+	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 		os.Exit(1)
 	}

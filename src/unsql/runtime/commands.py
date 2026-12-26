@@ -469,10 +469,10 @@ class CommandHandler:
                     command_name=cmd,
                 )
             return CommandResult(
-                success=True,
+                success=False,
                 output=(
-                    "Use /trust-function <schema.name> to pin a function "
-                    "in user-global config (D-124)."
+                    "Function pinning requires a separate verified approval. "
+                    "Use /source <object> to inspect its definition. No trust settings changed."
                 ),
                 command_name=cmd,
                 args=args,
@@ -931,7 +931,7 @@ class CommandHandler:
             "  /explain <query>      Show execution plan for a SQL statement\n"
             "  /more                 Page forward in query results (60s idle limit)\n"
             "  /prev                 Page backward in query results\n"
-            "  /trust-function <f>   Pin a function source hash in user-global config\n"
+            "  /trust-function <f>   Unavailable: requires verified approval\n"
             "  /schema, .schema      Show schema DDL definitions\n"
             "  /help, .help          Show this help overview\n"
             "  .quit                 Exit the session"

@@ -773,7 +773,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if len(matched) > 0 && m.CommandPopoverIndex < len(matched) &&
 						(m.CommandPopoverIndex > 0 || !exactAlias(inputVal)) {
 						selected := matched[m.CommandPopoverIndex].Command
-						if (selected == "/exit" || selected == "/disconnect" || selected == "/clear" || selected == "/init") && !strings.EqualFold(selected, inputVal) {
+						if (selected == "/exit" || selected == "/disconnect" || selected == "/clear" || selected == "/init" || selected == "/resume") && !strings.EqualFold(selected, inputVal) {
 							m.Input.SetValue(selected)
 							m.Input.CursorEnd()
 							m.CommandPopoverIndex = 0
@@ -781,6 +781,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						}
 						inputVal = selected
 					}
+				}
+				if problem := commandProblem(inputVal); problem != "" {
+					m.CommandPanel = &commandPanel{command: "Command unavailable", output: problem}
+					return m, nil
 				}
 				inputVal = canonicalCommand(inputVal)
 				cleanLower := strings.ToLower(inputVal)

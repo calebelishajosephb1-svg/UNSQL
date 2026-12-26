@@ -1,10 +1,14 @@
-# UNSQL
+# UNSQL · 1.0
+
+**Query a database from your terminal. Start with SQLite, follow a row into its details, and review a change before it touches a table.**
+
+[Install](#quick-start) · [Illustrated tutorial](TUTORIAL.md) · [All commands](TUTORIAL.md#command-reference) · [What’s different](NOVELTY.md) · [Release downloads](https://github.com/calebelishajosephb1-svg/UNSQL/releases)
 
 UNSQL is a terminal workspace for querying relational databases with SQL or
 plain language. Inspect generated SQL, browse and export results, review
 proposed changes, and read the audit trail from the same session.
 
-![UNSQL home screen](docs/images/tutorial/home.png)
+![UNSQL home screen](docs/screenshots/home.png)
 
 ## Quick start
 
@@ -66,11 +70,21 @@ to go back. The menu and `/help` share one command list.
 | Close the database | `/disconnect` | |
 | Quit UNSQL | `/exit` | |
 
-![Searchable command menu](docs/images/tutorial/commands.png)
+![Searchable command menu](docs/screenshots/palette.png)
+
+## Read the result, then decide
+
+Run a join, move through the grid and press **Enter** on a row. Press **F3** to inspect the SQL. For slow reads, try `/explain SELECT …` before you add an index.
+
+![Synthetic shipment totals with SQL, workflow and results](docs/screenshots/query-results.png)
+
+**Plan** applies a read-only policy. **Build** can request changes. Inspect the target, SQL, affected scope and reversal information. **Deny** starts selected. A destructive request can also require the displayed confirmation text. **Esc** declines it.
+
+![An update awaits a decision with Deny selected](docs/screenshots/approval.png)
 
 ## Add a database
 
-1. Type `/connect`, select **Add a connection** and press **Enter**. **F5** opens the form directly.
+1. Type `/connect`, select **Add a connection** and press **Enter**. **F5** opens the engine picker directly.
    The engine picker shows which drivers are installed and which standard localhost
    ports are open. A listener is a hint. Sign in to verify the engine and account.
 2. Choose your engine. For SQLite, DuckDB, or Access, give the path to an existing
@@ -83,7 +97,7 @@ to go back. The menu and `/help` share one command list.
    connect for this session without storing the password. **Ctrl+O** opens saved
    profiles after a restart.
 
-![Engine picker with local driver discovery](docs/images/tutorial/discovery.png)
+![Engine picker with local driver discovery](docs/screenshots/engines.png)
 
 UNSQL saves server credentials in the OS credential store through
 [Python keyring](https://keyring.readthedocs.io/en/stable/). The local profile
@@ -127,6 +141,14 @@ with `/model`. For example, NVIDIA uses `NVIDIA_API_KEY` and OpenRouter uses
 model for the command-line workflow. The TUI remembers a successful model
 selection and restores it at launch when its provider credentials are available.
 Press **F6** to change models. Keep credentials out of Git.
+
+## Security and privacy
+
+- Start with a database role that can read only the objects you need. Database permissions apply in both workflows. Check `/status` after switching profiles.
+- Local SQL and SQLite work without a provider. Natural language can send your prompt and schema context to the selected provider. Use synthetic data for demos. Never put passwords or provider keys in the composer.
+- Reopen the model chooser after changing credentials. A saved model name is a preference, and the operating system controls access to saved server credentials.
+- Treat reports, CSVs and session transcripts as private data. Review files before sharing. Review SQL and keep a backup before approving a write. Transactional rollback varies by statement and engine.
+- The first launch verifies the native archive before extraction. Keep your home directory private. [Release security and review](TUTORIAL.md#security-and-release-checks) explains the checks and their limits.
 
 ## Upgrade and troubleshoot
 
@@ -196,5 +218,7 @@ uv run --no-sync pytest -q -m release_artifacts tests/integration/test_packaging
 Live-engine tests use dedicated test targets. The [GitHub workflow](.github/workflows/verify.yml)
 contains the build and verification matrix. Windows binaries are unsigned.
 Compare downloaded artifacts against the release SHA-256 checksums.
+
+Read the [tutorial and troubleshooting guide](TUTORIAL.md) for the full keyboard reference and a reproducible sample database.
 
 UNSQL is distributed under the [MIT license](LICENSE).

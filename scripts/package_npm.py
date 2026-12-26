@@ -46,6 +46,16 @@ def pack():
         for filename in ("README.md","LICENSE"):
             shutil.copyfile(ROOT / filename, stage / filename)
         pkg = json.loads((stage/"package.json").read_text())
+        # npm renders README outside the repository. Pin every relative link
+        # to this version so an upgrade on main cannot invalidate old guides.
+        readme = stage / "README.md"
+        text = readme.read_text(encoding="utf-8")
+        for relative in ("TUTORIAL.md", "NOVELTY.md", "LICENSE", "env.example", "scripts/demo.cjs",
+                         ".github/workflows/verify.yml", ".github/workflows/release.yml"):
+            text = text.replace("](" + relative, f"]({pkg['homepage']}/blob/v{VERSION}/{relative}")
+        images = pkg["homepage"].replace("github.com", "raw.githubusercontent.com")
+        text = text.replace("](docs/screenshots/", f"]({images}/v{VERSION}/docs/screenshots/")
+        readme.write_text(text, encoding="utf-8")
         assert pkg["version"] == VERSION and pkg["name"] == "unsql-tui"
         if os.environ.get("GITHUB_REPOSITORY"):
             assert pkg["homepage"].lower() == "https://github.com/" + os.environ["GITHUB_REPOSITORY"].lower()
