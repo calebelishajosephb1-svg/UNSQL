@@ -51,7 +51,12 @@ def terminal(launcher, *arguments):
             tty.write(line + "\r")
     else:
         import pexpect
-        tty = pexpect.spawn(str(launcher), list(arguments), dimensions=(32,118), encoding="utf-8", timeout=1)
+        # pexpect tokenizes a command string when args is empty. Use argv even
+        # for a bare launch, preserving spaces in the global npm prefix.
+        tty = pexpect.spawn(
+            "/usr/bin/env", [str(launcher), *arguments],
+            dimensions=(32, 118), encoding="utf-8", timeout=1,
+        )
         def read():
             try:
                 return tty.read_nonblocking(4096,0.3)
