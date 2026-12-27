@@ -75,16 +75,22 @@ class ResumeCoordinator:
         # 2. Step has declared postconditions: verify live database state with read-only inspection
         if step.postconditions:
             try:
-                report = verify_postconditions(adapter, step.postconditions)
+                report = verify_postconditions(adapter, step.postconditions, step_id=step.step_id)
                 if report.passed:
                     # Postconditions already hold in live database: never re-run (D-93, INV-11)
                     return StepResumeStatus.SATISFIED_BY_INSPECTION
+                if prior_status == "outcome_unknown":
+                    # Only a definitive negative observation can establish that
+                    # the requested effect is missing. A failed probe cannot.
+                    if len(step.postconditions) == 1 and report.failures[0].observed_mismatch:
+                        return StepResumeStatus.READY_TO_RUN
+                    return StepResumeStatus.BLOCKED_UNKNOWN
             except Exception as exc:
-                logger.warning(f"Postcondition inspection error for step {step.step_id}: {exc}")
+                logger.warning("Verification unavailable for %s (%s)", step.step_id, type(exc).__name__)
                 if prior_status == "outcome_unknown":
                     # Cannot confirm outcome: fail closed
                     return StepResumeStatus.BLOCKED_UNKNOWN
-        elif prior_status == "outcome_unknown":
+        if prior_status == "outcome_unknown":
             # An unknown-outcome mutation without verifiable postconditions cannot be retried (D-93)
             return StepResumeStatus.BLOCKED_UNKNOWN
 

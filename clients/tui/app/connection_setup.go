@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,12 +18,16 @@ import (
 const addConnection = "+ Add a connection"
 
 type connectionEngine struct {
-	Engine    string
-	Label     string
-	Port      int
-	Installed bool
-	Listener  bool
-	CanBrowse bool `json:"can_browse"`
+	InitialDatabase string `json:"initial_database"`
+	Issue           string
+	ServerDetected  bool  `json:"server_detected"`
+	ObservedPorts   []int `json:"observed_ports"`
+	Engine          string
+	Label           string
+	Port            int
+	Installed       bool
+	Listener        bool
+	CanBrowse       bool `json:"can_browse"`
 }
 
 type setupField struct {
@@ -38,6 +43,7 @@ type setupClipboardMsg struct {
 }
 
 type connectionSetup struct {
+	initialAlias string
 	engine       connectionEngine
 	options      []connectionEngine
 	engines      map[string]connectionEngine
@@ -68,26 +74,62 @@ func (m *Model) startConnectionSetup() tea.Cmd {
 	return m.ConnectionSetup.send(m.Sess, "discover", nil)
 }
 
+func enginePriority(e connectionEngine) int {
+	switch {
+	case !e.Installed:
+		return 4
+	case len(e.ObservedPorts) > 0:
+		return 0
+	case e.Port == 0:
+		return 1
+	case e.Listener || e.ServerDetected:
+		return 2
+	default:
+		return 3
+	}
+}
+
 func (s *connectionSetup) setEngines(options []connectionEngine) {
-	s.options = options
+	s.options = slices.Clone(options)
+	slices.SortStableFunc(s.options, func(a, b connectionEngine) int {
+		return enginePriority(a) - enginePriority(b)
+	})
 	s.fields, s.message = nil, ""
 	s.engines = make(map[string]connectionEngine, len(options))
-	names := make([]string, 0, len(options))
-	for _, engine := range options {
-		status := "manual setup"
+	labels := make([]string, 0, len(options))
+	add := func(engine connectionEngine, status string) {
+		name := engine.Label + " · " + status
+		s.engines[name] = engine
+		labels = append(labels, name)
+	}
+	for _, engine := range s.options {
 		switch {
 		case !engine.Installed:
-			status = "driver needed"
+			issue := engine.Issue
+			if issue == "" {
+				issue = "driver needed"
+			}
+			add(engine, issue)
+		case len(engine.ObservedPorts) > 0:
+			add(engine, "local service · "+strconv.Itoa(engine.Port))
+			for _, port := range engine.ObservedPorts {
+				if port != engine.Port {
+					variant := engine
+					variant.Port = port
+					add(variant, "local service · "+strconv.Itoa(port))
+				}
+			}
 		case engine.Listener:
-			status = "local port open · " + strconv.Itoa(engine.Port)
+			add(engine, "port open · "+strconv.Itoa(engine.Port))
+		case engine.ServerDetected:
+			add(engine, "installed · check service")
 		case engine.Port == 0:
-			status = "local file"
+			add(engine, "browse files")
+		default:
+			add(engine, "enter a host")
 		}
-		label := engine.Label + " · " + status
-		s.engines[label] = engine
-		names = append(names, label)
 	}
-	s.enginePicker = newPicker(names, "Choose a database engine", "Filter engines…")
+	s.enginePicker = newPicker(labels, "Choose a database engine", "Type an engine name…")
 }
 
 func newSetupField(label, value, hint string) setupField {
@@ -116,6 +158,9 @@ func (s *connectionSetup) edit(engine connectionEngine) {
 		s.message = "Source install: uv sync --locked --inexact --extra " + extra
 		if os.Getenv("UNSQL_BUNDLED_ENTRY") != "" {
 			s.message = "This build omits that driver. Check the README platform table or use a source install."
+			if engine.Issue != "" && (engine.Engine == "access" || engine.Engine == "mssql") {
+				s.message = engine.Issue + ". Install the matching system driver, then reopen F5."
+			}
 		}
 		return
 	}
@@ -129,14 +174,14 @@ func (s *connectionSetup) edit(engine connectionEngine) {
 	}
 	label, hint := "Database", "Enter a name or press F2 to browse"
 	if engine.Port == 0 {
-		label, hint = "Database file", "Existing file path or :memory:"
+		label, hint = "Database file", "F2 Browse files · path or :memory:"
 	} else if !engine.CanBrowse {
 		hint = "Service name or database alias"
 	}
 	if engine.Engine == "access" {
-		hint = "Existing .accdb or .mdb file"
+		hint = "F2 Browse files · .accdb or .mdb path"
 	}
-	s.fields = append(s.fields, newSetupField(label, "", hint), newSetupField("Profile name", "", "e.g. reporting-db"))
+	s.fields = append(s.fields, newSetupField(label, engine.InitialDatabase, hint), newSetupField("Profile name", s.initialAlias, "e.g. reporting-db"))
 	s.fields[0].input.Focus()
 	s.enginePicker = nil
 }
@@ -169,6 +214,9 @@ func (s *connectionSetup) update(msg tea.Msg, key string, sess session.Session) 
 		return key == "esc" && s.action == "discover", nil
 	}
 	if s.enginePicker != nil {
+		if key == "ctrl+r" {
+			return false, s.send(sess, "discover", nil)
+		}
 		name, closed, cmd := s.enginePicker.Update(msg)
 		if engine, ok := s.engines[name]; ok {
 			s.edit(engine)
@@ -233,7 +281,7 @@ func (s *connectionSetup) update(msg tea.Msg, key string, sess session.Session) 
 }
 
 func (s *connectionSetup) receive(payload map[string]any) {
-	if payload["request"] != s.request {
+	if s.request == "" || payload["request"] != s.request {
 		return
 	}
 	s.request = ""
@@ -253,9 +301,16 @@ func (s *connectionSetup) receive(payload map[string]any) {
 			}
 		}
 		if len(names) > 0 {
-			s.databases = newPicker(names, "Choose a database", "Filter accessible databases…")
+			if s.engine.Port == 0 {
+				s.databases = newPicker(names, "Database files in this folder", "Filter files…")
+			} else {
+				s.databases = newPicker(names, "Choose a database", "Filter accessible databases…")
+			}
 		} else {
 			s.message = "No databases were returned. Enter a name directly."
+			if s.engine.Port == 0 {
+				s.message = "No matching files here. Enter a path to an existing file."
+			}
 		}
 	}
 }
@@ -263,7 +318,13 @@ func (s *connectionSetup) receive(payload map[string]any) {
 func (s *connectionSetup) render(width, height int) string {
 	width = min(82, width)
 	if s.enginePicker != nil {
-		return s.enginePicker.render(width, height)
+		hint := "Ctrl+R Rescan   Esc Back"
+		if s.request != "" {
+			hint = "Checking local drivers and services…   Esc Close"
+		} else if s.message != "" {
+			hint = s.message
+		}
+		return s.enginePicker.render(width, height-1) + "\n" + StyleMuted.Render(ansi.Truncate("  "+hint, width, "…"))
 	}
 	if s.databases != nil {
 		return s.databases.render(width, height)
@@ -294,6 +355,9 @@ func (s *connectionSetup) render(width, height int) string {
 			status = "Checking installed drivers and local ports…"
 		} else if s.action == "browse" {
 			status = "Signing in to list accessible databases…"
+			if s.engine.Port == 0 {
+				status = "Finding database files in this folder…"
+			}
 		}
 		rows = append(rows, "", StylePlan.Render(status))
 	} else if s.message != "" {
@@ -307,7 +371,9 @@ func (s *connectionSetup) render(width, height int) string {
 			enter = "Enter Save & connect"
 		}
 		rows = append(rows, "", StyleMuted.Render(enter+"   Tab Field   F4 Connect once"))
-		if s.engine.CanBrowse {
+		if s.engine.CanBrowse && s.engine.Port == 0 {
+			rows = append(rows, StyleMuted.Render("F2 Browse files   Ctrl+S Save & connect   Esc Back"))
+		} else if s.engine.CanBrowse {
 			rows = append(rows, StyleMuted.Render("F2 Browse databases   Ctrl+S Save & connect   Esc Back"))
 		} else {
 			rows = append(rows, StyleMuted.Render("Ctrl+S Save & connect   Esc Back"))

@@ -21,10 +21,10 @@ from unsql.domain.contracts import Actor, Plan, TurnResult
 from unsql.domain.errors import ConfigurationError
 from unsql.policy.managed import load_managed_policy
 from unsql.providers.adapters import resolve_provider_for_model
+from unsql.providers.profile import ProviderOperation, ProviderStore
 from unsql.runtime.cancellation import CancellationToken
 from unsql.runtime.commands import CommandResult, validate_explain_query
 from unsql.runtime.gateway import ExecutionGateway, ExecutionGatewayResponse
-from unsql.runtime.grounding import GroundingManager
 from unsql.runtime.orchestrator import SessionOrchestrator
 from unsql.runtime.resume import ResumeCoordinator
 from unsql.workflow.modes import (
@@ -95,8 +95,11 @@ class AppService:
         self.external_connection_profiles: set[str] = set()
         self.startup_notice = ""
         self.database_connected = True
+        self.active_profile: str | None = None
         self.last_turn: TurnResult | None = None
         self._generated_reports: set[Path] = set()
+        if isinstance(self.orchestrator, SessionOrchestrator):
+            self.orchestrator.workflow_dir = self.user_data_dir
 
     def get_model(self) -> str:
         """Return the active AI model name."""
@@ -104,19 +107,38 @@ class AppService:
 
     def set_model(self, model_name: str) -> bool:
         """Switch active AI model while preserving connection, schema, history, policy and plans."""
-        resolved = resolve_provider_for_model(model_name)
+        store = ProviderStore(self.user_data_dir)
+        selected = store.selected()
+        if selected:
+            try:
+                item = store.records()[selected]
+                _, resolved = store.operate(ProviderOperation(
+                    action="save", alias=selected, endpoint=item["endpoint"], model=model_name,
+                ))
+            except (ValueError, KeyError, OSError, TypeError):
+                return False
+        else:
+            resolved = resolve_provider_for_model(model_name)
         if resolved is None:
             return False
-        if self.remember_model:
+        if self.remember_model and not selected:
             try:
                 write_local_json(self.user_data_dir / "tui-model.json", resolved.model_name)
             except OSError as exc:
                 raise ConfigurationError(
                     "The model preference could not be saved to UNSQL's local settings directory."
                 ) from exc
-        self.orchestrator.default_provider = resolved
-        self.model_name = resolved.model_name
+        self.install_provider(resolved)
         return True
+
+    def install_provider(self, provider: Any) -> None:
+        """Update both the planner and the audit/UI redactor before the next request."""
+        if provider is not None:
+            bus = self.orchestrator.event_bus
+            if bus is not None and provider.api_key:
+                bus.redactor.add_secret(provider.api_key)
+        self.orchestrator.default_provider = provider
+        self.model_name = provider.model_name if provider else "unconfigured"
 
     def get_connection_info(self, *, include_tables: bool = True) -> dict[str, Any]:
         """Return safe, credential-free connection details for UI presentation."""
@@ -170,7 +192,11 @@ class AppService:
         active = self.get_connection_info(include_tables=False)
         factory = self.connection_profiles.get(alias)
         if factory is None:
-            same = alias in {active["connection_id"], active["database"]}
+            same = self.database_connected and (
+                alias == active["connection_id"] or (
+                    alias == active["database"] and not re.fullmatch(r"db\d+", alias, re.I)
+                )
+            )
             return CommandResult(
                 success=same,
                 output=f"Already connected to {active['database']}."
@@ -192,16 +218,19 @@ class AppService:
                 or "Could not authenticate to that profile. Check its local credential reference.",
                 command_name="/use",
             )
-        self.activate_connection(candidate)
+        self.activate_connection(candidate, alias=alias)
+        if self.local_connections is not None and alias not in self.external_connection_profiles:
+            with contextlib.suppress(OSError):
+                self.local_connections.remember(alias)
         return CommandResult(
             success=True, output=f"Connected to profile {alias}.", command_name="/use"
         )
 
-    def activate_connection(self, candidate: EngineAdapter) -> None:
+    def activate_connection(self, candidate: EngineAdapter, *, alias: str | None = None) -> None:
         self.gateway.activate_adapter(candidate)
         self.database_connected = True
-        self.orchestrator.grounding_manager = GroundingManager()
-        self.orchestrator.command_handler.paging.close()
+        self.active_profile = alias
+        self.orchestrator.reset_connection_state()
         self.last_turn = None
 
     def get_status(self) -> TwoAxisStatus:
@@ -267,7 +296,6 @@ class AppService:
             "/sessions",
             "/session",
             "/init",
-            "/resume",
         }:
             return CommandResult(
                 success=False,
@@ -307,9 +335,14 @@ class AppService:
 
     def _handle_disconnect_command(self, _args: list[str]) -> CommandResult:
         if self.database_connected:
+            if self.local_connections is not None:
+                with contextlib.suppress(OSError):
+                    self.local_connections.remember(None)
             self.gateway.adapter.disconnect()
             self.database_connected = False
-            self.orchestrator.command_handler.paging.close()
+            self.active_profile = None
+            self.orchestrator.reset_connection_state()
+            self.gateway.trusted_session.clear()
             self.last_turn = None
         return CommandResult(
             success=True, output="Database disconnected.", command_name="/disconnect"

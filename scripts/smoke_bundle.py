@@ -47,8 +47,8 @@ def terminal(launcher, *arguments):
                 if not tty.isalive():
                     raise EOFError
                 return ""
-        def send(line):
-            tty.write(line + "\r")
+        def send(text):
+            tty.write(text)
     else:
         import pexpect
         # pexpect tokenizes a command string when args is empty. Use argv even
@@ -62,8 +62,8 @@ def terminal(launcher, *arguments):
                 return tty.read_nonblocking(4096,0.3)
             except pexpect.TIMEOUT:
                 return ""
-        def send(line):
-            tty.send(line + "\r")
+        def send(text):
+            tty.send(text)
 
     def wait_for(phrase):
         deadline = time.monotonic() + 70
@@ -87,11 +87,24 @@ def terminal(launcher, *arguments):
     try:
         wait_for("Session ready.")
         send("SELECT 86753 AS bundled_result;")
+        send("\r")
         wait_for("1 row")
+        # Observe that the composer accepted the command before submitting it.
+        # A PTY can coalesce the last row paint with the next keypress.
         send("/exit")
+        wait_for("/exit")
+        send("\r")
         deadline = time.monotonic()+18
+        # Consume the final screen and terminal reset. macOS can block the
+        # child writing the PTY if no reader remains while npx exits.
         while tty.isalive() and time.monotonic() < deadline:
-            time.sleep(.1)
+            if WIN:
+                time.sleep(.08)
+            else:
+                try:
+                    read()
+                except pexpect.EOF:
+                    time.sleep(.06)
         assert not tty.isalive(), "TUI failed to exit"
         if not WIN:
             tty.close()

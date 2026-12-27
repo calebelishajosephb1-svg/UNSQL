@@ -85,17 +85,17 @@ Run a join, move through the grid and press **Enter** on a row. Press **F3** to 
 ## Add a database
 
 1. Type `/connect`, select **Add a connection** and press **Enter**. **F5** opens the engine picker directly.
-   The engine picker shows which drivers are installed and which standard localhost
-   ports are open. A listener is a hint. Sign in to verify the engine and account.
-2. Choose your engine. For SQLite, DuckDB, or Access, give the path to an existing
-   file. SQLite and DuckDB also accept `:memory:` for a temporary workspace.
+   The engine picker shows which drivers are installed and which local service
+   ports are open. It also checks visible services and nonstandard local ports. Press **Ctrl+R** to rescan. A listener is a hint. Sign in to verify the engine and account.
+2. Choose your engine. For SQLite, DuckDB, or Access, press **F2** to pick a file in the launch directory or enter an existing path. SQLite and DuckDB also accept `:memory:` for a temporary workspace.
    For a server, fill in the host, port, database account, and password.
 3. Press **F2** in the form to list databases your account can see on PostgreSQL,
    MySQL, MariaDB, SQL Server, or ClickHouse. Select one with **Enter**, or type the
    name directly. For Oracle, enter the service name. For Db2, enter the database alias.
 4. Give the profile a name and press **Ctrl+S** to save and connect. Use **F4** to
    connect for this session without storing the password. **Ctrl+O** opens saved
-   profiles after a restart.
+   profiles after a restart. UNSQL reopens your last saved connection on startup.
+   Use `/disconnect` to clear that preference.
 
 ![Engine picker with local driver discovery](docs/screenshots/engines.png)
 
@@ -119,14 +119,24 @@ Use native Node.js. Alpine/musl and 32-bit terminals are outside the matrix.
 **SQL Server** requires Microsoft ODBC Driver 18 and an ODBC manager (unixODBC
 on Linux/macOS). **Access** on Windows x64 requires the corresponding Microsoft
 Access Database Engine ODBC driver. **Oracle** uses thin mode. **IBM Db2** needs
-a source install with the IBM driver and platform-specific client prerequisites.
+the IBM CLI runtime. The packaging candidate includes Db2 on x64 and Apple Silicon, pending native validation.
 
 Set `UNSQL_DB` to a SQLite file or a database connection locator before
 launching. To use several connections, set `UNSQL_CONNECTION_PROFILES` to a
 JSON map from profile names to environment variable names and open the picker
 with `/connect`. [env.example](env.example) lists configuration options.
 Use environment-backed profiles when your server needs connection options
-outside the setup form, including remote MySQL, MariaDB, Oracle, and Db2.
+outside the setup form, including remote Oracle and Db2.
+
+**Aurora** uses the PostgreSQL or MySQL picker entry. Enter the cluster
+endpoint, port, account and database. For a private certificate authority,
+point `PGSSLROOTCERT` or `UNSQL_MYSQL_CA` at the trusted CA file before launch.
+Remote connections from these two forms verify the server certificate and
+hostname. [AWS connection guide](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Connecting.html)
+
+**Snowflake** currently has a static dialect sandbox. It cannot authenticate
+to a warehouse. The release gate requires separate live evidence for Snowflake
+and both Aurora protocols.
 
 Start with a scratch database or a read-only account. Plan mode uses a
 read-only policy. Build mode permits changes subject to the database account,
@@ -134,13 +144,20 @@ policy, and approval requirements.
 
 ## Model configuration
 
-You can run SQL and local commands without a model. To use natural language,
-set your provider credential in the launch environment, then select a model
-with `/model`. For example, NVIDIA uses `NVIDIA_API_KEY` and OpenRouter uses
-`OPENROUTER_API_KEY`. You can set `UNSQL_MODEL` before launch to select a
-model for the command-line workflow. The TUI remembers a successful model
-selection and restores it at launch when its provider credentials are available.
-Press **F6** to change models. UNSQL never imports .env files from your project or its parent directories. Keep credentials out of Git.
+**SQL works immediately.** For natural language, press **F6** or type `/model`.
+Choose **Add an AI provider**. Name the profile, enter the API base and paste
+a key into the masked field. **F2** fetches available IDs from the provider.
+Choose one with Enter, or type the model ID yourself. **Ctrl+S** saves and
+selects it. **F4** uses it for this session only.
+
+![The UNSQL provider editor with a blank masked credential field](docs/screenshots/provider-edit.png)
+
+**Ctrl+E** edits a saved profile. **Ctrl+D**, then **Y**, removes it and its
+credential. Hosted providers need an HTTPS OpenAI-compatible base. A local
+service can use loopback HTTP without a key. Keys go into the OS vault.
+Profile names, API bases, model IDs and the last selection stay in local settings.
+For existing environment credentials, choose **Environment models**.
+See the [provider walkthrough](TUTORIAL.md#models) for troubleshooting.
 
 ## Security and privacy
 
@@ -188,18 +205,29 @@ go -C clients/tui build -o ../../.venv/bin/unsql-tui .
 uv run --no-sync unsql
 ~~~
 
-In a source checkout, add drivers with
+For a source install, add service detection with `--extra discovery` and drivers with
 `uv sync --locked --inexact --extra <driver> --extra keyring`. Extras include
-`postgres`, `mysql`, `mssql`, `duckdb`, `clickhouse`, `oracle` and `db2`.
+`discovery`, `postgres`, `mysql`, `mssql`, `duckdb`, `clickhouse`, `oracle` and `db2`.
 
 ## Releases
 
 Run [Release UNSQL](https://github.com/calebelishajosephb1-svg/UNSQL/actions/workflows/release.yml) manually for a dry
 run. The workflow builds native runtimes, verifies checksums and tests
 the packed launcher in fresh terminals. Pushing a matching version tag such
-as `v1.0.0` enables publication after the gates pass. GitHub Releases includes
+as `v1.0.0` enables publication after the gates pass. GitHub Releases include
 the npm tarball, platform downloads and `SHA256SUMS`. Reruns verify existing
 artifacts and npm integrity before continuing.
+
+Publication also requires a maintainer review of the private evidence. CASES uses individual natural-language and engine constraint reviews without hosted inference. Run
+`python scripts/check_release_evidence.py CASES reviewed.jsonl <commit>`
+outside CI against the exact candidate. Each row ties an engine, case,
+target, lane and case fingerprint to TUI, SQL policy, adversarial proposals and
+independent result checks. Supply separate Aurora PostgreSQL and MySQL
+proofs. Review the underlying files, discovery and reconnect results,
+provider round-trip and terminal assessment. Record the reviewed commit
+in `UNSQL_QUALIFIED_SHA` and the review digest in `UNSQL_EVIDENCE_SHA256`
+as repository Actions variables. A missing review or a different SHA
+blocks the tag. Keep the manifest and operator data private.
 
 For the npm trusted publisher, select this GitHub repository and `release.yml`
 with direct publishing enabled. Only the npm job requests OIDC publishing

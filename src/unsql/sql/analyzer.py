@@ -338,6 +338,15 @@ def _extract_resources(
                     add_written_table(table)
 
     for tbl in ast.find_all(exp.Table):
+        # These SQLite row sources are functions, not stored schema objects.
+        # Only exempt actual unqualified calls. Keep their arguments visible to
+        # function policy and continue grounding every physical input relation.
+        if (
+            dialect == "sqlite" and not tbl.db and not tbl.catalog
+            and isinstance(tbl.this, exp.Anonymous)
+            and tbl.this.name.casefold() in {"json_each", "json_tree", "jsonb_each", "jsonb_tree"}
+        ):
+            continue
         t_name = _extract_table_name(tbl, dialect=dialect)
         if t_name and not is_cte_reference(tbl) and t_name not in written:
             read.add(t_name)
@@ -678,10 +687,10 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
     if any(node is not ast for node in ast.find_all(exp.Insert, exp.Update, exp.Delete, exp.Merge)):
         findings.append("Multiple mutation scopes detected (broad write)")
         return "broad_write", None
-    if "MERGE" in upper_sql or isinstance(ast, exp.Merge):
+    if isinstance(ast, exp.Merge) or re.match(r"\s*MERGE\b", upper_sql):
         findings.append("MERGE statement detected (broad write)")
         return "broad_write", None
-    if "REFRESH MATERIALIZED VIEW" in upper_sql or "REFRESH" in upper_sql:
+    if re.match(r"\s*REFRESH\b", upper_sql):
         findings.append("REFRESH MATERIALIZED VIEW detected (broad write)")
         return "broad_write", None
 
@@ -722,12 +731,11 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
         if list(ast.find_all(exp.Select)):
             findings.append("INSERT ... SELECT detected (broad write)")
             return "broad_write", None
-        ast_sql = ast.sql().upper()
         if (
-            list(ast.find_all(exp.OnConflict))
-            or "ON CONFLICT" in ast_sql
-            or "REPLACE" in ast_sql
-            or "ON CONFLICT" in upper_sql
+            ast.find(exp.OnConflict) is not None
+            or bool(ast.args.get("overwrite"))
+            or str(ast.args.get("alternative")).upper() == "REPLACE"
+            or re.match(r"\s*REPLACE\b", upper_sql)
         ):
             findings.append("Upsert or REPLACE detected (broad write)")
             return "broad_write", None

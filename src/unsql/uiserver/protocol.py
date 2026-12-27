@@ -16,6 +16,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from unsql.config.connections import ConnectionDraft
+from unsql.providers.profile import ProviderOperation
 
 PROTOCOL_VERSION: Literal["1.0"] = "1.0"
 MAX_FRAME_SIZE = 1_048_576  # 1 MiB maximum frame size
@@ -170,6 +171,15 @@ class ConnectionSetupFrame(BaseModel):
     draft: ConnectionDraft | None = None
 
 
+class ProviderSetupFrame(BaseModel):
+    """Setup data for the private process channel, never a turn or event."""
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, hide_input_in_errors=True)
+    schema_version: Literal["1.0"] = PROTOCOL_VERSION
+    frame_id: str
+    type: Literal["provider_setup"] = "provider_setup"
+    draft: ProviderOperation = Field(repr=False)
+
+
 ClientFrame = Annotated[
     ClientHelloFrame
     | SubmitRequestFrame
@@ -179,7 +189,8 @@ ClientFrame = Annotated[
     | CommandFrame
     | SwitchModelFrame
     | SwitchConnectionFrame
-    | ConnectionSetupFrame,
+    | ConnectionSetupFrame
+    | ProviderSetupFrame,
     Field(discriminator="type"),
 ]
 
@@ -193,6 +204,7 @@ CLIENT_FRAME_TYPES = (
     SwitchModelFrame,
     SwitchConnectionFrame,
     ConnectionSetupFrame,
+    ProviderSetupFrame,
 )
 
 client_frame_adapter: TypeAdapter[ClientFrame] = TypeAdapter(ClientFrame)

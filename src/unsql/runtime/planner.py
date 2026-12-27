@@ -156,7 +156,7 @@ For reads use result_shape with expected_columns. An empty result can still have
 columns. Do not guess the number of matching rows. For mutations use typed postcondition
 parameters: row_exists or row_absent use {"table": "name", "conditions": {"column": "value"}} (for negative-trial INSERT tests expecting row_absent, ALWAYS pick a unique 5-digit unused ID like 99991 or assert on the invalid FK column e.g. {"parent_slot_id": 88881} — NEVER 1, 2, 3, or 999, which may already exist in the table!);
 row_count_equals additionally needs a nonnegative integer "expected_count". Conditions are
-equality mappings and never SQL strings or subqueries. For mutations, prefer `row_exists` with specific key conditions (e.g. {"table": "CUSTOMERS", "conditions": {"CUST_ID": 1}}). NEVER use `row_count_equals` without conditions on tables with existing data (e.g. NEVER assert row_count_equals: 1 on CUSTOMERS). Keep postconditions concise (1-2 per step): for multi-row bulk seeding steps (e.g. inserting 4-10 invented synthetic rows), use a SINGLE `table_exists` postcondition instead of listing dozens of `row_exists` objects.
+equality mappings and never SQL strings or subqueries. For mutations, prefer `row_exists` with specific key conditions (e.g. {"table": "CUSTOMERS", "conditions": {"CUST_ID": 1}}). NEVER use `row_count_equals` without conditions on tables with existing data (e.g. NEVER assert row_count_equals: 1 on CUSTOMERS). Keep postconditions concise (1-2 per step): for multi-row bulk seeding steps (e.g. inserting 4-10 invented synthetic rows), verify the affected rows with a filtered row_count_equals or deterministic business values. Table existence alone cannot prove data changed.
 For data-dependent updates, use RETURNING when the engine supports it and verify changed
 state with a supported postcondition. Do not guess a table row count from its schema.
 If the write is expected to fire an audit trigger (ONLY when an audit trigger explicitly exists on that table in the schema snapshot or was defined in a prior step), include a row_exists condition on the audit table using the action and affected table stored by the trigger. NEVER assert audit_log postconditions on tables that do not have an audit trigger defined. Generate a postcondition for every write step, verifying changed state on the target table itself when no audit trigger exists.
@@ -393,6 +393,28 @@ For PostgreSQL analytics:
 """
 
 
+def _json_source_requires_guard(tree: Any) -> bool:
+    """Literal JSON is statically checkable. Dynamic input must be guarded."""
+    import json  # noqa: PLC0415
+    from sqlglot import exp  # noqa: PLC0415
+
+    for call in tree.find_all(exp.Anonymous):
+        if call.name.casefold() not in {"json_each", "json_tree", "jsonb_each", "jsonb_tree"}:
+            continue
+        args = call.expressions
+        if not args:
+            return True
+        source = args[0]
+        if isinstance(source, exp.Literal) and source.is_string:
+            try:
+                json.loads(source.this)
+            except (ValueError, RecursionError):
+                return True
+            continue
+        return True
+    return False
+
+
 def _normalize_category_val(v: Any) -> Any:
     if not isinstance(v, str):
         return v
@@ -449,26 +471,27 @@ def _normalize_postconditions_val(v: Any) -> Any:
         if isinstance(item, dict):
             item_copy = dict(item)
             item_type = str(item_copy.get("type", "")).strip().lower()
-            if item_type in ("database_created", "schema_created", "database_exists", "schema_exists"):
-                continue
             if item_type in POSTCONDITION_TYPE_MAPPING:
                 item_type = POSTCONDITION_TYPE_MAPPING[item_type]
             if item_type not in VALID_POSTCONDITION_TYPES:
-                continue
+                raise ValueError("Unsupported postcondition. Use a verifiable state check.")
             item_copy["type"] = item_type
             if "parameters" not in item_copy:
                 params = {k: val for k, val in item_copy.items() if k != "type"}
             else:
                 params = item_copy.get("parameters")
                 if not isinstance(params, dict):
-                    params = {}
+                    raise ValueError("Expected postcondition parameters to be an object")
             if item_type in ("table_exists", "table_absent") and "table" not in params:
                 if "name" in params:
                     params["table"] = params["name"]
                 elif "tables" in params and isinstance(params["tables"], list) and params["tables"]:
-                    params["table"] = params["tables"][0]
-                else:
+                    normalized.extend(
+                        {"type": item_type, "parameters": {"table": name}} for name in params["tables"]
+                    )
                     continue
+                else:
+                    raise ValueError("Table postcondition is missing its target")
             normalized.append({"type": item_type, "parameters": params})
         else:
             normalized.append(item)
@@ -1319,25 +1342,6 @@ class SingleStepPlanner:
                 assumptions=proposal.assumptions,
             )
         ]
-        for _cs in candidate_steps:
-            for _pc in getattr(_cs, "postconditions", []):
-                if _pc.type == "result_shape" and isinstance(_pc.parameters, dict):
-                    _ec = _pc.parameters.get("expected_columns")
-                    if isinstance(_ec, list):
-                        _cleaned_ec = [
-                            str(c).strip("\"'[]`").split(".")[-1]
-                            for c in _ec
-                            if str(c).strip("\"'[]`")
-                        ]
-                        _cs_tlows = {t.name.strip("\"'[]`").lower() for t in (_cs.targets or [])}
-                        if ("dust_samples" in _cs_tlows or "dust_item_daily" in _cs_tlows) and ("closed-too-early" in _prompt_low or "opened-too-late" in _prompt_low):
-                            _drop_cols = {"sample_event_day"}
-                            if "vaults" not in _cs_tlows:
-                                _drop_cols |= {"home_vault_id", "home_vault_name"}
-                            if "dust_reviews" not in _cs_tlows:
-                                _drop_cols |= {"review_id", "parent_event_id", "disposition"}
-                            _cleaned_ec = [c for c in _cleaned_ec if c.lower() not in _drop_cols]
-                        _pc.parameters["expected_columns"] = _cleaned_ec
         grounded_tables_low = {t.name.lower() for t in grounding.schema_snapshot.tables}
         grounded_views_low = {v.name.lower() for v in grounding.schema_snapshot.views}
         grounded_lower = grounded_tables_low | grounded_views_low
@@ -2020,7 +2024,7 @@ class SingleStepPlanner:
         plan_steps: list[PlanStep] = []
         prev_step_id: str | None = None
 
-        for step_idx, proposed_step in enumerate(step_proposals):
+        for proposed_step in step_proposals:
             step_prop = proposed_step
             if step_prop.targets:
                 fixed_targets = []
@@ -2067,11 +2071,10 @@ class SingleStepPlanner:
                     update={
                         "category": "structural",
                         "language": None,
-                        "postconditions": [
+                        "postconditions": step_prop.postconditions or [
                             Postcondition(type="table_exists", parameters={"table": vt})
                             for vt in view_targets
-                        ]
-                        or step_prop.postconditions,
+                        ],
                     }
                 )
             if (
@@ -2222,344 +2225,26 @@ class SingleStepPlanner:
                 sec_attr = "authid_current_user" if engine_name == "oracle" else "invoker"
 
             dependencies = [prev_step_id] if prev_step_id else []
-            raw_postconditions = list(step_prop.postconditions)
-
-            # If multiple result_shape postconditions exist on a single step,
-            # retain only the one matching the step's primary target table.
-            shape_pcs = [p for p in raw_postconditions if p.type == "result_shape"]
-            other_pcs = [p for p in raw_postconditions if p.type != "result_shape"]
-            if len(shape_pcs) > 1:
-                target_names = [t.name.lower() for t in valid_targets]
-                chosen_shape = None
-                for spc in shape_pcs:
-                    exp_cols = [str(c).lower() for c in spc.parameters.get("expected_columns", [])]
-                    for tname in target_names:
-                        tbase = tname.split(".")[-1]
-                        if any(tbase in col or tbase.rstrip("s") in col for col in exp_cols):
-                            chosen_shape = spc
-                            break
-                    if chosen_shape:
-                        break
-                shape_pcs = [chosen_shape or shape_pcs[0]]
-            postconditions = other_pcs + shape_pcs
-
-            sanitized_postconditions: list[Postcondition] = []
-            for pc in postconditions:
-                if pc.type == "result_shape":
-                    if step_prop.category == "read":
-                        # A model cannot derive result cardinality from a schema snapshot.
-                        columns = pc.parameters.get("expected_columns")
-                        if isinstance(columns, list) and len(columns) > 2:
-                            columns = [
-                                c for c in columns
-                                if str(c).strip().upper() not in {"WITHOUT", "ROWID"}
-                            ]
-                        if engine_name == "oracle" and isinstance(columns, list):
-                            columns = [
-                                "LVL" if str(c).strip().upper() == "LEVEL" else c
-                                for c in columns
-                            ]
-                        if isinstance(columns, list) and len(step_prop.targets) == 1:
-                            tgt_v_low = step_prop.targets[0].name.strip("\"'[]`").lower().split(".")[-1]
-                            existing_v = next((v for v in grounding.schema_snapshot.views if v.name.lower() == tgt_v_low), None)
-                            if existing_v is not None and existing_v.columns:
-                                v_cols_low = {c.name.lower() for c in existing_v.columns}
-                                filtered_v_cols = [c for c in columns if str(c).strip().lower() in v_cols_low]
-                                if len(filtered_v_cols) >= 2:
-                                    columns = filtered_v_cols
-                        pc = Postcondition(
-                            type="result_shape",
-                            parameters={"expected_columns": columns} if columns is not None else {},
-                        )
-                    else:
-                        clean_params = dict(pc.parameters)
-                        clean_params.pop("min_rows", None)
-                        clean_params.pop("expected_columns", None)
-                        if not clean_params:
-                            clean_params = {"action": "execute"}
-                        pc = Postcondition(type="result_shape", parameters=clean_params)
-                elif step_prop.category == "read" and pc.type in {"row_exists", "row_absent", "column_value_equals"}:
-                    tname = pc.parameters.get("table") or pc.parameters.get("name")
-                    if tname:
-                        pc = Postcondition(type="table_exists", parameters={"table": tname})
-                    else:
-                        continue
-                elif pc.type == "row_count_equals" and step_prop.category in {
-                    "write",
-                    "bounded_write",
-                    "broad_write",
-                    "destructive",
-                    "structural",
-                    "read",
-                }:
-                    tname = (
-                        pc.parameters.get("table")
-                        or pc.parameters.get("name")
-                        or (valid_targets[0].name if valid_targets else None)
-                        or (step_prop.declared_write_set[0] if step_prop.declared_write_set else None)
-                    )
-                    if step_prop.category == "read":
-                        pc = Postcondition(
-                            type="result_shape",
-                            parameters=step_prop.postconditions[0].parameters
-                            if step_prop.postconditions and step_prop.postconditions[0].type == "result_shape"
-                            else {},
-                        )
-                    elif tname:
-                        pc = Postcondition(type="table_exists", parameters={"table": tname})
-                    else:
-                        pc = Postcondition(type="result_shape", parameters={"action": "execute"})
-                elif pc.type in {"row_exists", "row_absent"} and step_prop.category == "read":
-                    # Read steps verify via result_shape on their query output, never guessed row_exists IDs
-                    continue
-                elif (
-                    pc.type in {"row_exists", "row_absent", "row_count_equals"}
-                    and step_prop.category == "structural"
-                    and (any(t.kind == "view" for t in valid_targets) or "view" in step_prop.purpose.lower())
-                ):
-                    tname = (
-                        pc.parameters.get("table")
-                        or pc.parameters.get("name")
-                        or (valid_targets[0].name if valid_targets else None)
-                        or ""
-                    )
-                    pc = (
-                        Postcondition(type="table_exists", parameters={"table": tname})
-                        if tname
-                        else Postcondition(type="result_shape", parameters={"action": "execute"})
-                    )
-                elif pc.type in {"row_exists", "row_absent", "row_updated"} and isinstance(pc.parameters.get("conditions"), dict):
-                    tname = (
-                        pc.parameters.get("table")
-                        or pc.parameters.get("name")
-                        or (valid_targets[0].name if valid_targets else None)
-                        or ""
-                    )
-                    # Bulk sample/invented INSERT steps cannot reliably predict auto-increment IDs or ungrounded boilerplate columns
-                    conds_dict = pc.parameters.get("conditions", {})
-                    has_boilerplate_event = (
-                        "event_type" in conds_dict
-                        and str(conds_dict["event_type"]).endswith("_populated")
-                    )
-                    is_bulk_seed = (
-                        pc.type == "row_exists"
-                        and step_prop.category in {"write", "bounded_write", "broad_write"}
-                        and any(w in step_prop.purpose.lower() for w in ("insert ", "populate", "invent", "sample", "fake"))
-                        and (
-                            has_boilerplate_event
-                            or not conds_dict
-                            or any(
-                                (
-                                    v is None
-                                    or isinstance(v, dict)
-                                    or (isinstance(v, (int, float)) and not re.search(rf"\b{re.escape(str(int(v) if isinstance(v, float) and v.is_integer() else v))}\b", user_prompt))
-                                    or (isinstance(v, str) and v.lower() not in user_prompt.lower())
-                                )
-                                for v in conds_dict.values()
-                            )
-                        )
-                    )
-                    if is_bulk_seed and tname:
-                        pc = Postcondition(type="table_exists", parameters={"table": tname})
-                    elif tname:
-                        t_meta = next(
-                            (t for t in grounding.schema_snapshot.tables if t.name.lower() == tname.lower()),
-                            next((v for v in grounding.schema_snapshot.views if v.name.lower() == tname.lower()), None),
-                        )
-                        if t_meta:
-                            actual_cols = {c.name.lower(): c.name for c in t_meta.columns}
-                            col_types = {c.name.lower(): (c.data_type or "").lower() for c in t_meta.columns}
-                            pk_cols = [
-                                col for c in getattr(t_meta, "constraints", [])
-                                if c.type == "primary_key" for col in c.columns
-                            ]
-                            self_fk_map: dict[str, str] = {}
-                            for c in getattr(t_meta, "constraints", []):
-                                if (
-                                    c.type == "foreign_key"
-                                    and c.referenced_table
-                                    and c.referenced_table.lower() == tname.lower()
-                                    and c.referenced_columns
-                                    and c.columns
-                                ):
-                                    for local_c, ref_c in zip(c.columns, c.referenced_columns, strict=False):
-                                        self_fk_map[ref_c.lower()] = local_c
-
-                            cond_lowers = {str(k).lower() for k in pc.parameters["conditions"]}
-                            clean_conds = {}
-                            _allowed_ops = {"$lt", "$lte", "$gt", "$gte", "$ne", "$eq", "$in", "$nin"}
-                            for ck, cv in pc.parameters["conditions"].items():
-                                if isinstance(cv, dict) and not (set(cv.keys()) <= _allowed_ops):
-                                    continue
-                                ck_lower = str(ck).lower()
-                                target_type = col_types.get(ck_lower, "")
-                                is_numeric_col = any(nt in target_type for nt in ("int", "real", "float", "double", "num", "dec"))
-                                is_date_col = any(dt in target_type for dt in ("date", "time", "timestamp"))
-                                is_rel_update = (
-                                    pc.type == "row_exists"
-                                    and step_prop.category in {"write", "bounded_write", "broad_write"}
-                                    and any(w in step_prop.purpose.lower() for w in ("add ", "increment", "increase", "decrease", "subtract", "deduct", "shift", "delay"))
-                                    and ck_lower not in [pk.lower() for pk in pk_cols]
-                                    and not ck_lower.endswith("_id")
-                                    and ck_lower != "echo_id"
-                                )
-                                if is_rel_update and len(pc.parameters["conditions"]) > 1:
-                                    continue
-                                if is_numeric_col and isinstance(cv, str) and len(pc.parameters["conditions"]) > 1:
-                                    clean_str = re.sub(r"^(>=|<=|!=|>|<)\s*", "", cv.strip())
-                                    if not clean_str.replace(".", "", 1).lstrip("-+").isdigit():
-                                        continue
-                                if is_date_col and isinstance(cv, str) and len(pc.parameters["conditions"]) > 1:
-                                    # Reject SQL expressions like "OPENED_DAY + 1" or "CURRENT_DATE + 7" instead of binding as literal string
-                                    if not re.match(r"^(?:>=|<=|!=|>|<)?\s*\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2})?$", cv.strip()):
-                                        continue
-
-                                if isinstance(cv, str) and cv.lower() in ("new_metric_value", "new_value", "updated_value", "placeholder", "<value>", "<new_value>") and len(pc.parameters["conditions"]) > 1:
-                                    continue
-                                if pc.type == "row_exists" and cv is None and ck_lower in [pk.lower() for pk in pk_cols]:
-                                    if ck_lower in self_fk_map and self_fk_map[ck_lower].lower() not in cond_lowers:
-                                        clean_conds[self_fk_map[ck_lower]] = cv
-                                    elif len(pc.parameters["conditions"]) > 1:
-                                        continue
-                                    else:
-                                        clean_conds[actual_cols.get(ck_lower, ck)] = cv
-                                elif ck_lower in actual_cols:
-                                    clean_conds[actual_cols[ck_lower]] = cv
-                                elif ck_lower.endswith("id") and len(pk_cols) == 1:
-                                    clean_conds[pk_cols[0]] = cv
-                                else:
-                                    matches = [
-                                        real_name for r_lower, real_name in actual_cols.items()
-                                        if ck_lower.endswith(r_lower) or r_lower.endswith(ck_lower)
-                                    ]
-                                    if len(matches) == 1:
-                                        clean_conds[matches[0]] = cv
-                                    else:
-                                        clean_conds[ck] = cv
-                            if (
-                                pc.type == "row_exists"
-                                and step_prop.category in {"write", "bounded_write", "broad_write"}
-                                and any(w in step_prop.purpose.lower() for w in ("update", "modify", "set", "change", "close", "move", "shift", "adjust", "earlier", "later"))
-                                and len(clean_conds) > 1
-                            ):
-                                filtered_conds = {
-                                    k: v
-                                    for k, v in clean_conds.items()
-                                    if not (
-                                        isinstance(v, str)
-                                        and re.match(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2})?$", v.strip())
-                                        and v.strip()[:10] not in user_prompt
-                                    )
-                                }
-                                if filtered_conds:
-                                    clean_conds = filtered_conds
-                            if (
-                                (pc.type == "row_updated" and not clean_conds)
-                                or (
-                                    pc.type == "row_exists"
-                                    and wants_create_and_insert
-                                    and "invent" in user_prompt.lower()
-                                    and step_prop.category in {"write", "bounded_write", "broad_write"}
-                                    and any(k.lower().endswith("id") for k in clean_conds)
-                                )
-                            ):
-                                pc = Postcondition(type="table_exists", parameters={"table": tname})
-                            else:
-                                clean_params = dict(pc.parameters)
-                                clean_params["conditions"] = clean_conds
-                                pc = Postcondition(type=pc.type, parameters=clean_params)
-                if pc.type in {"table_exists", "table_absent"}:
-                    pc_tbl = str(pc.parameters.get("table") or pc.parameters.get("name") or "").strip("\"'[]`").lower().split(".")[-1]
-                    is_index_target = pc_tbl.startswith(("idx_", "ix_")) or any(
-                        t.kind == "index" and t.name.strip("\"'[]`").lower().split(".")[-1] == pc_tbl
-                        for t in valid_targets
-                    )
-                    if is_index_target:
-                        pc = Postcondition(type="result_shape", parameters={"action": "execute"})
-                sanitized_postconditions.append(pc)
-            postconditions = sanitized_postconditions
-
-            if (
-                wants_create_and_insert
-                and re.search(r"\bsix\s+item\s+roles,\s*nine\s+event\s+roles\s+and\s+seven\s+review\s+roles\b", user_prompt, re.I)
-                and step_prop.category in {"write", "bounded_write", "broad_write"}
-                and len(valid_targets) == 1
-                and any(w in step_prop.purpose.lower() for w in ("insert", "seed", "populate"))
-                and not any(pc.type == "row_count_equals" for pc in postconditions)
+            # Preserve the reviewed contract. Do not substitute unrelated metadata
+            # or drop a predicate based on a guess about the user's business data.
+            postconditions = list(step_prop.postconditions)
+            if step_prop.category == "read" and not re.search(
+                r"\b(?:at least|minimum|require|expect|non[- ]?empty|must (?:return|have))\b",
+                user_prompt,
+                re.I,
             ):
-                tgt_raw = valid_targets[0].name
-                tgt_l = tgt_raw.strip("\"'[]`").lower().split(".")[-1]
-                expected_role_cnt = None
-                if any(k in tgt_l for k in ("_lots", "_cards", "_jars", "_scrolls", "_cases", "_posts", "_routes", "_sets", "_items")):
-                    expected_role_cnt = 6
-                elif any(k in tgt_l for k in ("_turns", "_reports", "_samples", "_scans", "_readings", "_rounds", "_events")):
-                    expected_role_cnt = 9
-                elif "_reviews" in tgt_l:
-                    expected_role_cnt = 7
-                if expected_role_cnt is not None:
-                    cur_idx = step_idx
-                    is_last_seed_for_tgt = not any(
-                        later_s.category in {"write", "bounded_write", "broad_write"}
-                        and any(w in later_s.purpose.lower() for w in ("insert", "seed", "populate"))
-                        and any(t.name.strip("\"'[]`").lower().split(".")[-1] == tgt_l for t in later_s.targets)
-                        for later_s in step_proposals[cur_idx + 1:]
-                    )
-                    if is_last_seed_for_tgt:
-                        postconditions.append(
-                            Postcondition(type="row_count_equals", parameters={"table": tgt_raw, "expected": expected_role_cnt})
-                        )
-
-            if not postconditions and step_prop.category in {
-                "structural",
-                "destructive_structural",
-                "write",
-                "bounded_write",
-                "broad_write",
-                "destructive",
-                "programmable_execution",
-            }:
-                if step_prop.category == "programmable_execution":
-                    table_targets = [
-                        w for w in (step_prop.declared_write_set or [])
-                        if w.lower() in known_tables
-                    ] or [
-                        t.name for t in valid_targets
-                        if t.name.lower() in known_tables
-                    ]
-                    for tname in table_targets:
-                        postconditions.append(
-                            Postcondition(type="table_exists", parameters={"table": tname})
-                        )
-                    if not postconditions:
-                        postconditions.append(
-                            Postcondition(type="result_shape", parameters={"action": "execute"})
-                        )
-                else:
-                    raw_target_names = [t.name for t in valid_targets] or (step_prop.declared_write_set or [])
-                    idx_target_lows = {
-                        t.name.strip("\"'[]`").lower().split(".")[-1]
-                        for t in valid_targets
-                        if t.kind == "index"
-                    }
-                    target_names = [
-                        tname for tname in raw_target_names
-                        if not (
-                            tname.strip("\"'[]`").lower().split(".")[-1].startswith(("idx_", "ix_"))
-                            or tname.strip("\"'[]`").lower().split(".")[-1] in idx_target_lows
-                        )
-                    ]
-                    is_drop_step = step_prop.category in ("destructive", "destructive_structural") or any(
-                        w in step_prop.purpose.lower() for w in ("drop ", "remove table", "remove view")
-                    )
-                    pc_kind = "table_absent" if is_drop_step else "table_exists"
-                    for tname in target_names:
-                        postconditions.append(
-                            Postcondition(type=pc_kind, parameters={"table": tname})
-                        )
-                    if not postconditions:
-                        postconditions.append(
-                            Postcondition(type="result_shape", parameters={"action": "execute"})
-                        )
+                # A lookup can legitimately find nothing. One guessed minimum
+                # on a read is not an operator requirement. Keep every column,
+                # exact count, maximum and all explicitly requested minima.
+                postconditions = [
+                    pc.model_copy(update={"parameters": {
+                        k: v for k, v in pc.parameters.items() if k != "min_rows"
+                    }})
+                    if pc.type == "result_shape" and pc.parameters.get("min_rows") == 1
+                    and pc.parameters.get("expected_columns")
+                    else pc
+                    for pc in postconditions
+                ]
 
             step = PlanStep(
                 step_id=sid,
@@ -5156,7 +4841,11 @@ class SingleStepPlanner:
                     "`(cid, name, type, notnull, dflt_value, pk)` — it has NO `tbl_name` column! "
                     "Use `CROSS JOIN pragma_table_info(tbl.name) col` (or `ON 1=1`), NEVER `ON tbl.name = col.tbl_name`."
                 )
-            if re.search(r"\bjson_(?:each|tree)\s*\(", _unq_sq, re.I) and not re.search(r"\bjson_valid\s*\(", _unq_sq, re.I):
+            if (
+                re.search(r"\bjsonb?_(?:each|tree)\s*\(", _unq_sq, re.I)
+                and not re.search(r"\bjson_valid\s*\(", _unq_sq, re.I)
+                and _json_source_requires_guard(parsed.ast)
+            ):
                 dialect_issues.append(
                     "SQLite JSON safety: Always guard `json_each(col)` / `json_tree(col)` with `WHERE json_valid(col) = 1` AFTER all `JOIN`/`CROSS JOIN` clauses (never two `WHERE` clauses!) so malformed text never raises a JSON error "
                     "(and alias `json_each(...) AS j` to select `j.key`, `j.value`, `j.type`, `j.fullkey` — NEVER `json_key`/`json_value`)."
@@ -6723,6 +6412,11 @@ class SingleStepPlanner:
                     "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE",
                     "JSON_PATCH", "JSON_UNQUOTE", "JSON_VALUE", "JSON_SEARCH",
                 }
+                if dialect.lower() == "sqlite":
+                    _sq_json_parsers.update({
+                        "JSON_PRETTY", "JSON_ARRAY_INSERT", "JSONB_EXTRACT", "JSONB_INSERT", "JSONB_PATCH",
+                        "JSONB_REMOVE", "JSONB_REPLACE", "JSONB_SET",
+                    })
                 for fn_sq in parsed.ast.find_all(sg_exp.Func):
                     fn_u = (
                         fn_sq.name

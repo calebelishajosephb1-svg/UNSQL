@@ -354,3 +354,17 @@ def test_negative_cannot_resume_completed_plan(sqlite_setup: SqliteEngineAdapter
 
     with pytest.raises(ValueError, match="already successfully completed"):
         coordinator.build_resume_plan(plan, prior_turn, adapter)
+
+def test_indeterminate_condition_blocks_retry(sqlite_setup):
+    step = PlanStep(
+        step_id="stp_01ARZ3NDEKTSV4RRFFQ69G5FA4", category="bounded_write",
+        purpose="Insert a user", targets=[PlanTarget(name="users", kind="table")],
+        preconditions=[], consumes_prior_results=False,
+        postconditions=[Postcondition(type="row_exists", parameters={
+            "table": "users", "conditions": {"missing_key": 4},
+        })],
+    )
+    status = ResumeCoordinator().inspect_prior_step(
+        sqlite_setup, step, {"status": "outcome_unknown"},
+    )
+    assert status == StepResumeStatus.BLOCKED_UNKNOWN

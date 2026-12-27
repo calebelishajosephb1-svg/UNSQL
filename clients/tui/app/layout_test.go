@@ -443,3 +443,63 @@ func TestTeatestLayoutGoldenFrames(t *testing.T) {
 		t.Fatalf("wide view divider exceeded the workspace margins:\n%s", vWide)
 	}
 }
+
+func TestBrowseFileKeepsDraftAndNeverOpensOnSelection(t *testing.T) {
+	sess := session.NewMockSession()
+	state := &connectionSetup{initialAlias: "training"}
+	state.edit(connectionEngine{Engine: "sqlite", Label: "SQLite", Installed: true, CanBrowse: true})
+	state.fields[0].input.SetValue("previous.sqlite")
+	closed, cmd := state.update(tea.KeyPressMsg{Code: tea.KeyF2}, "f2", sess)
+	if closed || cmd == nil || state.action != "browse" {
+		t.Fatal("F2 did not request local file discovery")
+	}
+	state.receive(map[string]any{"request": state.request, "databases": []any{"notes.db", "sample data.sqlite"}})
+	if state.databases == nil || state.databases.Title != "Database files in this folder" {
+		t.Fatal("catalog missing or incorrect")
+	}
+	state.update(tea.KeyPressMsg{Code: tea.KeyEsc}, "esc", sess)
+	if state.databases != nil || state.fields[0].input.Value() != "previous.sqlite" {
+		t.Fatal("back changed the database")
+	}
+	state.update(tea.KeyPressMsg{Code: tea.KeyF2}, "f2", sess)
+	state.receive(map[string]any{"request": state.request, "databases": []any{"notes.db", "sample data.sqlite"}})
+	state.update(tea.KeyPressMsg{Code: tea.KeyDown}, "down", sess)
+	closed, _ = state.update(tea.KeyPressMsg{Code: tea.KeyEnter}, "enter", sess)
+	if closed || state.request != "" || state.fields[0].input.Value() != "sample data.sqlite" ||
+		state.fields[1].input.Value() != "training" || state.focus != 1 {
+		t.Fatal("file selection must return to the form, preserving the alias")
+	}
+}
+
+func TestEnginePickerPrioritizesDetectedServicesAndOffersEachPort(t *testing.T) {
+	s := &connectionSetup{}
+	s.setEngines([]connectionEngine{
+		{Engine: "db2", Label: "Db2", Port: 50000},
+		{Engine: "sqlite", Label: "SQLite", Installed: true},
+		{Engine: "postgres", Label: "PostgreSQL", Port: 5432, Installed: true, ObservedPorts: []int{5432, 5440}},
+	})
+	choices := s.enginePicker.AllModels
+	if len(choices) != 4 || s.engines[choices[0]].Port != 5432 || s.engines[choices[1]].Port != 5440 ||
+		s.engines[choices[2]].Engine != "sqlite" || s.engines[choices[3]].Installed {
+		t.Fatal("driver, listener priority or alternate port lost")
+	}
+	s.edit(s.engines[choices[1]])
+	if s.fields[1].input.Value() != "5440" {
+		t.Fatal("selected port not routed to connection draft")
+	}
+}
+
+func TestStartupShowsReconnectOutcomeOnHome(t *testing.T) {
+	for _, message := range []string{
+		"Connected to saved profile training.",
+		"Saved database unavailable. Open /connect to retry.",
+		"Provider unavailable. Unlock your OS keychain.",
+	} {
+		m := New(session.NewMockSession())
+		m.Width, m.Height = 118, 34
+		m.handleCoreFrame(&protocol.StatusFrame{StepSummary: &message, DatabaseName: "training.db"})
+		if !strings.Contains(ansi.Strip(m.RenderHomeScreen(m.Width, m.Height)), message) {
+			t.Fatal("startup outcome missing from home screen")
+		}
+	}
+}

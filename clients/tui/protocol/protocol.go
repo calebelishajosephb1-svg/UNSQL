@@ -373,6 +373,40 @@ func (f *SwitchConnectionFrame) Validate() error {
 	return nil
 }
 
+// ProviderDraft travels on the private core pipe, never via prompts or events.
+type ProviderDraft struct {
+	Action   string `json:"action"`
+	Alias    string `json:"alias,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
+	Model    string `json:"model,omitempty"`
+	APIKey   string `json:"api_key,omitempty"`
+}
+
+func (d ProviderDraft) String() string   { return "[private provider settings]" }
+func (d ProviderDraft) GoString() string { return d.String() }
+
+type ProviderSetupFrame struct {
+	SchemaVersion string        `json:"schema_version"`
+	FrameID       string        `json:"frame_id"`
+	Type          string        `json:"type"`
+	Draft         ProviderDraft `json:"draft"`
+}
+
+func (f *ProviderSetupFrame) GetSchemaVersion() string { return f.SchemaVersion }
+func (f *ProviderSetupFrame) GetFrameID() string       { return f.FrameID }
+func (f *ProviderSetupFrame) GetType() string          { return f.Type }
+func (f *ProviderSetupFrame) isClientFrame()           {}
+func (f *ProviderSetupFrame) Validate() error {
+	if f.FrameID == "" {
+		return errors.New("missing provider request ID")
+	}
+	switch f.Draft.Action {
+	case "list", "fetch", "save", "local", "use", "remove":
+		return nil
+	}
+	return errors.New("unknown provider operation")
+}
+
 type ConnectionDraft struct {
 	Engine   string `json:"engine"`
 	Host     string `json:"host,omitempty"`
@@ -527,6 +561,8 @@ func ParseClientFrame(data []byte) (ClientFrame, error) {
 		target = &SwitchModelFrame{}
 	case "switch_connection":
 		target = &SwitchConnectionFrame{}
+	case "provider_setup":
+		target = &ProviderSetupFrame{}
 	case "connection_setup":
 		target = &ConnectionSetupFrame{}
 	case "":

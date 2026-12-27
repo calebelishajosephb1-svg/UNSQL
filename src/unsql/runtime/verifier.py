@@ -24,6 +24,7 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import ErrorCode, ValidationError
 from unsql.domain.ids import StepID
+from unsql.domain.redaction import Redactor
 from unsql.domain.tickets import mint_execution_ticket
 from unsql.engines.base import EngineAdapter
 from unsql.sql.analyzer import analyze_statement
@@ -36,7 +37,7 @@ _QUALIFIED_IDENTIFIER_PATTERN = re.compile(r"^#{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\.[
 def _validate_identifier(name: str, *, allow_qualified: bool = False) -> str:
     """Validate that a string is a safe SQL identifier; fail closed otherwise."""
     pattern = _QUALIFIED_IDENTIFIER_PATTERN if allow_qualified else _IDENTIFIER_PATTERN
-    if not pattern.match(name):
+    if not isinstance(name, str) or not pattern.fullmatch(name):
         raise ValidationError(
             message=f"Invalid or unsafe SQL identifier: {name!r}",
             error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
@@ -50,22 +51,24 @@ def _quote_identifier(name: str, engine: str) -> str:
     _validate_identifier(name, allow_qualified=True)
     if engine in {"mysql", "mariadb"}:
         return ".".join(f"`{part}`" for part in name.split("."))
-    if engine == "mssql":
+    if engine in {"mssql", "access"}:
         return ".".join(f"[{part}]" for part in name.split("."))
     if engine in {"oracle", "db2"}:
         return ".".join(f'"{part.upper()}"' for part in name.split("."))
     return ".".join(f'"{part}"' for part in name.split("."))
 
 
-def _build_limit_one_query(select_expr: str, quoted_table: str, where_sql: str, engine: str) -> str:
-    """Build a deterministic single-row probe query adapted to the engine's limit dialect."""
-    eng = (engine or "").lower()
-    if eng in ("mssql", "access"):
-        return f"SELECT TOP 1 {select_expr} FROM {quoted_table}{where_sql};"
-    elif eng in ("oracle", "db2"):
-        return f"SELECT {select_expr} FROM {quoted_table}{where_sql} FETCH FIRST 1 ROWS ONLY;"
-    else:
-        return f"SELECT {select_expr} FROM {quoted_table}{where_sql} LIMIT 1;"
+def _build_probe_query(
+    projection: str, quoted_table: str, where_sql: str, engine: str, *, unique: bool = False,
+) -> str:
+    """Look for a second match when a check assumes a unique scalar."""
+    limit = 2 if unique else 1
+    source = f"{quoted_table}{where_sql}"
+    if engine in {"mssql", "access"}:
+        return f"SELECT TOP {limit} {projection} FROM {source};"
+    if engine in {"oracle", "db2"}:
+        return f"SELECT {projection} FROM {source} FETCH FIRST {limit} ROWS ONLY;"
+    return f"SELECT {projection} FROM {source} LIMIT {limit};"
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,7 @@ class PostconditionFailure:
 
     postcondition: Postcondition
     reason: str
+    observed_mismatch: bool = False
 
 
 @dataclass(frozen=True)
@@ -180,8 +184,8 @@ def _build_where_clause(conditions: Any, engine: str) -> tuple[str, dict[str, An
                     matched_op = True
                     continue
                 sql_op = dict_ops.get(k_low)
-                if not sql_op:
-                    continue
+                if not sql_op or (op_val is None and sql_op not in ("=", "!=")):
+                    raise ValidationError("Unsupported verification predicate")
                 matched_op = True
                 if op_val is None:
                     where_parts.append(
@@ -192,24 +196,11 @@ def _build_where_clause(conditions: Any, engine: str) -> tuple[str, dict[str, An
                     where_parts.append(f"{quoted_col} {sql_op} :{param_key}")
                     bind_params[param_key] = op_val
             if not matched_op:
-                param_key = f"v_{idx}"
-                where_parts.append(f"{quoted_col} = :{param_key}")
-                bind_params[param_key] = str(val)
+                raise ValidationError("An empty comparison cannot verify a row")
         else:
-            op = "="
-            clean_val = val
-            if isinstance(val, str):
-                m_op = re.match(r"^(>=|<=|!=|>|<)\s*(.*)$", val.strip())
-                if m_op:
-                    op = m_op.group(1)
-                    raw_val = m_op.group(2).strip().strip("'\"")
-                    try:
-                        clean_val = int(raw_val) if "." not in raw_val else float(raw_val)
-                    except ValueError:
-                        clean_val = raw_val
             param_key = f"v_{idx}"
-            where_parts.append(f"{quoted_col} {op} :{param_key}")
-            bind_params[param_key] = clean_val
+            where_parts.append(f"{quoted_col} = :{param_key}")
+            bind_params[param_key] = val
 
     if not where_parts:
         return "", {}
@@ -223,92 +214,26 @@ def _resolve_condition_columns(
     *,
     ptype: str = "row_exists",
 ) -> dict[str, Any]:
-    """Resolve condition column names against the target table's schema.
+    """The legacy inspection API accepts symbolic numeric placeholders.
 
-    Handles:
-    - Case sensitivity (maps lower-case to actual column casing)
-    - Primary key aliasing: when a condition references `<entity>_id` or `id` but the table's
-      single primary key is named differently (e.g., `item_id` in `stamp_pigeons`), maps to the PK.
-    - Suffix/prefix matching: e.g. `customer_name` -> `name` if unambiguous.
-    - Pruning columns that do not exist in the table schema if other conditions exist,
-      or mapping them if unambiguous.
+    Only standalone row lookups support these. Execution and replay check the
+    complete condition map against the exact schema instead.
     """
-    if not conditions or not isinstance(conditions, dict):
-        return conditions if isinstance(conditions, dict) else {}
-
-    t_meta = next(
-        (t for t in snap.tables if t.name.lower() == table_name.lower()),
-        next((v for v in snap.views if v.name.lower() == table_name.lower()), None),
-    )
-    if not t_meta:
-        return conditions
-
-    actual_cols = {c.name.lower(): c.name for c in t_meta.columns}
-    col_types = {c.name.lower(): (c.data_type or "").lower() for c in t_meta.columns}
-    pk_cols: list[str] = []
-    self_fk_map: dict[str, str] = {}
-    if hasattr(t_meta, "constraints") and t_meta.constraints:
-        for c in t_meta.constraints:
-            if c.type == "primary_key":
-                pk_cols.extend(c.columns)
-            elif (
-                c.type == "foreign_key"
-                and c.referenced_table
-                and c.referenced_table.lower() == table_name.lower()
-                and c.referenced_columns
-                and c.columns
-            ):
-                for local_col, ref_col in zip(c.columns, c.referenced_columns, strict=False):
-                    self_fk_map[ref_col.lower()] = local_col
-
-    cond_lowers = {str(k).lower() for k in conditions}
-    resolved: dict[str, Any] = {}
-    for col_name, val in conditions.items():
-        col_lower = str(col_name).lower()
-        target_type = col_types.get(col_lower, "")
-
-        # Check for ungrounded string placeholders (e.g. 'new_metric_value', '<value>')
-        # or string values on numeric columns that cannot be parsed as numbers or comparisons.
-        is_numeric_col = any(nt in target_type for nt in ("int", "real", "float", "double", "num", "dec"))
-        is_date_col = any(dt in target_type for dt in ("date", "time", "timestamp"))
-        if is_numeric_col and isinstance(val, str) and len(conditions) > 1:
-            clean_str = re.sub(r"^(>=|<=|!=|>|<)\s*", "", val.strip())
-            is_valid_num = clean_str.replace(".", "", 1).lstrip("-+").isdigit()
-            if not is_valid_num:
-                # Omit impossible non-numeric placeholder on numeric column
+    names = _exact_columns(table_name, list(conditions), snap)
+    resolved = {names[k]: v for k, v in conditions.items()}
+    if ptype == "row_exists" and len(resolved) > 1:
+        for table in snap.tables:
+            if table.name.lower() != table_name.lower():
                 continue
-        if is_date_col and isinstance(val, str) and len(conditions) > 1:
-            if not re.match(r"^(?:>=|<=|!=|>|<)?\s*\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2})?$", val.strip()):
-                continue
-
-        if isinstance(val, str) and val.lower() in ("new_metric_value", "new_value", "updated_value", "placeholder", "<value>", "<new_value>") and len(conditions) > 1:
-            continue
-
-        if ptype == "row_exists" and val is None and col_lower in [pk.lower() for pk in pk_cols]:
-            # A primary key column can never be NULL in row_exists.
-            if col_lower in self_fk_map and self_fk_map[col_lower].lower() not in cond_lowers:
-                resolved[self_fk_map[col_lower]] = val
-            elif len(conditions) > 1:
-                # Omit impossible PK IS NULL check so remaining conditions verify the row
-                continue
-            else:
-                resolved[actual_cols.get(col_lower, col_name)] = val
-        elif col_lower in actual_cols:
-            resolved[actual_cols[col_lower]] = val
-        elif col_lower.endswith("id") and len(pk_cols) == 1:
-            resolved[pk_cols[0]] = val
-        else:
-            matches = [
-                real_name
-                for real_lower, real_name in actual_cols.items()
-                if col_lower.endswith(real_lower) or real_lower.endswith(col_lower)
-            ]
-            if len(matches) == 1:
-                resolved[matches[0]] = val
-            elif ptype == "row_absent":
-                # For row_absent, retain unknown column so it fails closed rather than pruning
-                resolved[col_name] = val
-
+            for col in table.columns:
+                value = resolved.get(col.name)
+                if (
+                    isinstance(value, str)
+                    and re.fullmatch(r"(?:new|updated)_[a-z_]*value", value)
+                    and "int" in (col.data_type or "").lower()
+                    and len(resolved) > 1
+                ):
+                    del resolved[col.name]
     return resolved
 
 
@@ -402,6 +327,25 @@ def _check_database_or_schema_exists(
     return False
 
 
+def _exact_columns(table: str, names: list[str], snapshot: SchemaSnapshot) -> dict[str, str]:
+    """Never guess. SQLite can interpret unknown quoted columns as strings."""
+    matches = [
+        obj for obj in (*snapshot.tables, *snapshot.views)
+        if obj.name.casefold() == table.casefold()
+    ]
+    if len(matches) != 1:
+        raise ValidationError("Verification requires an unambiguous table or view")
+    columns = [c.name for c in matches[0].columns]
+    resolved: dict[str, str] = {}
+    for name in names:
+        _validate_identifier(name)
+        candidates = [c for c in columns if c.casefold() == name.casefold()]
+        if len(candidates) != 1 or candidates[0] in resolved.values():
+            raise ValidationError("Unknown or ambiguous verification column")
+        resolved[name] = candidates[0]
+    return resolved
+
+
 def verify_postconditions(  # noqa: PLR0912, PLR0915
     adapter: EngineAdapter,
     postconditions: list[Postcondition],
@@ -423,6 +367,9 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
             verified_count=0,
         )
 
+    # A standalone inspection can resolve legacy model aliases. Execution and
+    # resume always carry a step ID or result and require exact predicates.
+    exact = step_id is not None or execution_result is not None
     failures: list[PostconditionFailure] = []
     snapshot: SchemaSnapshot | None = None
     engine = adapter.context.engine
@@ -446,11 +393,20 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 or params.get("table_name")
                 or ""
             ).strip()
+            if table_name:
+                _validate_identifier(table_name, allow_qualified=True)
             conditions = params.get("conditions", params.get("where", {}))
-            if table_name and isinstance(conditions, dict) and conditions:
-                snap = get_snapshot()
-                conditions = _resolve_condition_columns(table_name, conditions, snap, ptype=ptype)
             try:
+                if not isinstance(conditions, dict):
+                    failures.append(PostconditionFailure(pc, "Expected a condition mapping"))
+                    continue
+                if table_name and conditions:
+                    snap = get_snapshot()
+                    if exact:
+                        names = _exact_columns(table_name, list(conditions), snap)
+                        conditions = {names[k]: v for k, v in conditions.items()}
+                    else:
+                        conditions = _resolve_condition_columns(table_name, conditions, snap, ptype=ptype)
                 where_sql, binds = _build_where_clause(conditions, engine)
             except ValidationError as exc:
                 failures.append(PostconditionFailure(pc, str(exc)))
@@ -465,24 +421,20 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                 )
                 continue
 
-            expected_cols = params.get("expected_columns")
+            expected_cols = params.get("expected_columns", params.get("columns"))
+            if expected_cols is not None and not isinstance(expected_cols, list):
+                failures.append(PostconditionFailure(pc, "Expected a list of result columns"))
+                continue
+            if any(
+                type(params[k]) is not int or params[k] < 0
+                for k in ("exact_rows", "min_rows", "max_rows") if k in params
+            ):
+                failures.append(PostconditionFailure(pc, "Expected nonnegative integer row limits"))
+                continue
             if expected_cols is not None:
                 obs_lower = [c.lower() for c in execution_result.columns]
                 exp_lower = [str(c).lower() for c in expected_cols]
-                # A column matches if identical, or if words overlap substantially
-                def _col_matches(ec: str, oc: str) -> bool:
-                    if ec == "*" or ec.endswith(".*") or ec == oc or ec in oc or oc in ec:
-                        return True
-                    if engine == "oracle" and ec == "level" and oc in ("lvl", "depth_level"):
-                        return True
-                    ec_parts = set(ec.split("_"))
-                    oc_parts = set(oc.split("_"))
-                    return bool(ec_parts & oc_parts and len(ec_parts & oc_parts) >= min(len(ec_parts), len(oc_parts)))
-
-                missing = [
-                    ec for ec in exp_lower
-                    if not any(_col_matches(ec, oc) for oc in obs_lower)
-                ]
+                missing = [c for c in exp_lower if c not in obs_lower and c != "*" and not c.endswith(".*")]
                 if missing:
                     failures.append(
                         PostconditionFailure(
@@ -543,6 +495,8 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                     execution_result is not None
                     and execution_result.status == "ok"
                     and execution_result.columns
+                    and not conditions
+                    and not execution_result.truncated
                 ):
                     has_row = len(execution_result.rows) > 0
                     if ptype == "row_exists" and not has_row:
@@ -556,47 +510,22 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                     PostconditionFailure(pc, f"Missing table parameter for postcondition '{ptype}'")
                 )
                 continue
-            snap = get_snapshot()
-            known_tables = {t.name.lower() for t in snap.tables} | {
-                v.name.lower() for v in snap.views
-            }
-            if table_name.lower() not in known_tables:
-                # If checking an object that is actually a trigger, routine, or package in schema
-                is_trg = any(tr.name.lower() == table_name.lower() for tr in snap.triggers)
-                is_rtn = any(r.name.lower() == table_name.lower() for r in snap.routines)
-                if is_trg or is_rtn:
-                    if ptype == "row_absent":
-                        failures.append(
-                            PostconditionFailure(
-                                pc, f"Object {table_name!r} unexpectedly exists in schema"
-                            )
-                        )
-                    continue
-
-            t_meta = next(
-                (t for t in snap.tables if t.name.lower() == table_name.lower()),
-                next((v for v in snap.views if v.name.lower() == table_name.lower()), None),
-            )
-            pk_cols: list[str] = []
+            # Only standalone legacy inspection supports parent-key aliases.
             self_fk_map: dict[str, str] = {}
-            if t_meta and hasattr(t_meta, "constraints") and t_meta.constraints:
-                for c in t_meta.constraints:
-                    if c.type == "primary_key":
-                        pk_cols.extend(c.columns)
-                    elif (
-                        c.type == "foreign_key"
-                        and c.referenced_table
-                        and c.referenced_table.lower() == table_name.lower()
-                        and c.referenced_columns
-                        and c.columns
-                    ):
-                        for local_col, ref_col in zip(c.columns, c.referenced_columns, strict=False):
-                            self_fk_map[ref_col.lower()] = local_col
+            if not exact and ptype == "row_exists":
+                for table in get_snapshot().tables:
+                    if table.name.lower() != table_name.lower():
+                        continue
+                    for constraint in table.constraints:
+                        if (constraint.type == "foreign_key"
+                                and (constraint.referenced_table or "").lower() == table_name.lower()):
+                            for local, remote in zip(constraint.columns, constraint.referenced_columns or [], strict=False):
+                                self_fk_map[remote.lower()] = local
 
             quoted_table = _quote_identifier(table_name, engine)
 
             # Safe deterministic SQL: quoted identifiers and parameterized values
-            query = _build_limit_one_query(
+            query = _build_probe_query(
                 "1 AS probe", quoted_table, where_sql, adapter.context.engine
             )
             res = _execute_verification_read(adapter, query, binds, step_id=step_id)
@@ -623,7 +552,7 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                     if has_sub:
                         try:
                             alt_where, alt_binds = _build_where_clause(alt_conds, engine)
-                            alt_query = _build_limit_one_query(
+                            alt_query = _build_probe_query(
                                 "1 AS probe", quoted_table, alt_where, adapter.context.engine
                             )
                             alt_res = _execute_verification_read(adapter, alt_query, alt_binds, step_id=step_id)
@@ -632,76 +561,18 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                         except Exception:
                             pass
 
-                # Fallback 2: Synthetic / autoincrement PK mismatch when non-PK business columns match
-                if not has_row and pk_cols and len(conditions) > 1:
-                    pk_lowers = {p.lower() for p in pk_cols}
-                    non_pk_conds = {
-                        ck: cv for ck, cv in conditions.items()
-                        if str(ck).lower() not in pk_lowers
-                    }
-                    if non_pk_conds and len(non_pk_conds) < len(conditions):
-                        try:
-                            non_pk_where, non_pk_binds = _build_where_clause(non_pk_conds, engine)
-                            non_pk_query = _build_limit_one_query(
-                                "1 AS probe", quoted_table, non_pk_where, adapter.context.engine
-                            )
-                            non_pk_res = _execute_verification_read(adapter, non_pk_query, non_pk_binds, step_id=step_id)
-                            if non_pk_res.status == "ok" and len(non_pk_res.rows) > 0:
-                                has_row = True
-                        except Exception:
-                            pass
-
-                # Fallback 2b: SQLite numeric-string vs integer affinity mismatch (e.g. CTAS column holds 1, condition has '1')
-                if not has_row and engine == "sqlite" and any(
-                    isinstance(cv, str) and cv.strip().lstrip("-").isdigit()
-                    for cv in conditions.values()
-                ):
-                    num_conds = {
-                        ck: (int(cv.strip()) if isinstance(cv, str) and cv.strip().lstrip("-").isdigit() else cv)
-                        for ck, cv in conditions.items()
-                    }
-                    try:
-                        num_where, num_binds = _build_where_clause(num_conds, engine)
-                        num_query = _build_limit_one_query(
-                            "1 AS probe", quoted_table, num_where, adapter.context.engine
-                        )
-                        num_res = _execute_verification_read(adapter, num_query, num_binds, step_id=step_id)
-                        if num_res.status == "ok" and len(num_res.rows) > 0:
-                            has_row = True
-                    except Exception:
-                        pass
-
-                # Fallback 3: If rows were not found with placeholder conditions (e.g. LLM mock values like depot_1, table_1)
-                # verify if the table actually contains any inserted rows
-                if not has_row and ptype == "row_exists" and conditions:
-                    is_placeholder = any(
-                        isinstance(v, str) and (
-                            bool(re.match(r"^[a-zA-Z_]+_\d+$", v.strip()))
-                            or v.strip().lower() in ("placeholder", "<value>", "<new_value>", "sample_1")
-                        )
-                        for v in conditions.values()
-                    )
-                    if is_placeholder:
-                        try:
-                            any_query = _build_limit_one_query(
-                                "1 AS probe", quoted_table, "", adapter.context.engine
-                            )
-                            any_res = _execute_verification_read(adapter, any_query, {}, step_id=step_id)
-                            if any_res.status == "ok" and len(any_res.rows) > 0:
-                                has_row = True
-                        except Exception:
-                            pass
-
             if ptype == "row_exists" and not has_row:
                 failures.append(
                     PostconditionFailure(
-                        pc, f"No matching row exists in {table_name} matching {conditions}"
+                        pc, f"No matching row exists in {table_name} for the declared conditions",
+                        observed_mismatch=True,
                     )
                 )
             elif ptype == "row_absent" and has_row:
                 failures.append(
                     PostconditionFailure(
-                        pc, f"Row unexpectedly exists in {table_name} matching {conditions}"
+                        pc, f"Row unexpectedly exists in {table_name} matching the declared conditions",
+                        observed_mismatch=True,
                     )
                 )
 
@@ -766,22 +637,11 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                     )
                 )
                 continue
-            snap = get_snapshot()
-            t_meta = next(
-                (t for t in snap.tables if t.name.lower() == table_name.lower()),
-                next((v for v in snap.views if v.name.lower() == table_name.lower()), None),
-            )
-            if t_meta:
-                actual_cols = {c.name.lower(): c.name for c in t_meta.columns}
-                pk_cols = [
-                    col for c in (getattr(t_meta, "constraints", []) or [])
-                    if c.type == "primary_key" for col in c.columns
-                ]
-                col_lower = column_name.lower()
-                if col_lower in actual_cols:
-                    column_name = actual_cols[col_lower]
-                elif col_lower.endswith("id") and len(pk_cols) == 1:
-                    column_name = pk_cols[0]
+            try:
+                column_name = _exact_columns(table_name, [column_name], get_snapshot())[column_name]
+            except ValidationError as exc:
+                failures.append(PostconditionFailure(pc, str(exc)))
+                continue
             quoted_table = _quote_identifier(table_name, engine)
             _validate_identifier(column_name)
             if "expected" not in params:
@@ -791,8 +651,8 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
             quoted_column = _quote_identifier(column_name, engine)
 
             # Safe deterministic SQL: quoted identifiers and parameterized values
-            query = _build_limit_one_query(
-                f"{quoted_column} AS col_val", quoted_table, where_sql, adapter.context.engine
+            query = _build_probe_query(
+                f"{quoted_column} AS col_val", quoted_table, where_sql, engine, unique=True,
             )
             res = _execute_verification_read(adapter, query, binds, step_id=step_id)
 
@@ -801,22 +661,22 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
                     PostconditionFailure(
                         pc,
                         (
-                            f"No row found in {table_name} matching {conditions} "
+                            f"No row found in {table_name} matching the declared conditions "
                             f"to verify column {column_name}"
                         ),
                     )
                 )
+            elif len(res.rows) != 1 or res.truncated:
+                failures.append(PostconditionFailure(
+                    pc, "Multiple rows match the verification filter. Specify one unique row.",
+                ))
             else:
                 actual_val = res.rows[0][res.columns[0]]
                 if actual_val != expected_val:
+                    # Keep the reviewed expectation visible, never the actual database value.
+                    safe = Redactor().redact({column_name: expected_val})[column_name]
                     failures.append(
-                        PostconditionFailure(
-                            pc,
-                            (
-                                f"Expected column {column_name} to equal {expected_val!r}, "
-                                f"observed {actual_val!r}"
-                            ),
-                        )
+                        PostconditionFailure(pc, f"Expected column {column_name} to equal {safe!r}")
                     )
 
         elif ptype == "table_exists":
@@ -993,5 +853,5 @@ def verify_postconditions(  # noqa: PLR0912, PLR0915
         passed=passed,
         failures=failures,
         details=details,
-        verified_count=len(postconditions),
+        verified_count=len(postconditions) - len(failures),
     )

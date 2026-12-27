@@ -57,11 +57,13 @@ def build(app: Path) -> None:
     for path in (app / "runtime").rglob("ensurepip"):
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
-    extras = ["xlsx", "mysql", "keyring"]
+    extras = ["discovery", "xlsx", "mysql", "keyring"]
     if TARGET != "win32-arm64":
         extras += ["postgres", "mssql", "duckdb", "clickhouse"]
         if TARGET != "darwin-x64":
             extras.append("oracle")
+    if TARGET in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
+        extras.append("db2")
     requirements = staging / "requirements.txt"
     run("uv", "export", "--locked", "--no-dev", "--no-emit-project", "--quiet",
         *(arg for name in extras for arg in ("--extra", name)), "-o", requirements)

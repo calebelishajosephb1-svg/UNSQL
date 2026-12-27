@@ -340,6 +340,11 @@ class PostgresEngineAdapter(EngineAdapter):
         enforce_tickets: bool = False,
         managed_flavour: bool | None = None,
     ) -> None:
+        # Keep the private driver input out of plans, audit identities and UI frames.
+        self._dsn = context.database_name
+        if "://" in self._dsn:
+            db_name = urllib.parse.unquote(urllib.parse.urlsplit(self._dsn).path.lstrip("/"))
+            context = context.model_copy(update={"database_name": db_name or "(default)"})
         caps = MANAGED_POSTGRES_CAPABILITIES if managed_flavour else POSTGRES_CAPABILITIES
         super().__init__(context, caps, enforce_tickets=enforce_tickets)
         self._conn: psycopg.Connection[dict[str, Any]] | None = None
@@ -372,7 +377,7 @@ class PostgresEngineAdapter(EngineAdapter):
         if self._conn is not None and not self._conn.closed:
             return
 
-        dsn = self.context.database_name
+        dsn = self._dsn
         # D-130: Session tagging application_name='unsql'
         try:
             options = psycopg.conninfo.conninfo_to_dict(dsn)
@@ -419,9 +424,9 @@ class PostgresEngineAdapter(EngineAdapter):
         except Exception as exc:
             self.disconnect()
             raise EngineError(
-                message=f"PostgreSQL connection failed: {exc}",
+                message="PostgreSQL connection failed. Check the endpoint, TLS policy and account permissions.",
                 error_code=ErrorCode.ENGINE_CONNECT_FAILED,
-                details={"dsn_scheme": dsn.split("://")[0] if "://" in dsn else "unknown"},
+                details={"dsn_scheme": "postgresql"},
             ) from exc
 
     def disconnect(self) -> None:

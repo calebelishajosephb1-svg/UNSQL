@@ -1,13 +1,12 @@
 """Unit tests for Microsoft Access (ACE/Jet SQL) engine adapter (D-165, D-167)."""
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 
 import pytest
 
-from unsql.domain.errors import ConfigurationError, EngineError, ErrorCode, ValidationError
+from unsql.domain.errors import EngineError, ErrorCode
 from unsql.engines.access import (
     AccessConnectionConfig,
     AccessEngineAdapter,
@@ -156,3 +155,11 @@ def test_access_adapter_readonly_enforcement() -> None:
             _ticket_verified=True,
             raise_on_error=True,
         )
+
+
+def test_ace_path_delimiters_cannot_add_odbc_settings(tmp_path):
+    folder = tmp_path / "archive};ReadOnly=0"
+    fixture = folder / "example.accdb"
+    cfg = AccessConnectionConfig(database_path=str(fixture), read_only=True)
+    expected = str(fixture).replace("}", "}}")
+    assert "DBQ={" + expected + "};ReadOnly=1;" in cfg.to_odbc_connection_string()

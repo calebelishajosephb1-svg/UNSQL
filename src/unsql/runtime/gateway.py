@@ -60,7 +60,11 @@ from unsql.policy.managed import (
     load_managed_policy,
 )
 from unsql.policy.modes import ExecutionMode, evaluate_mode_policy
-from unsql.runtime.verifier import count_unfiltered_postgres_write, verify_postconditions
+from unsql.runtime.verifier import (
+    VerificationReport,
+    count_unfiltered_postgres_write,
+    verify_postconditions,
+)
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement
 from unsql.sql.validator import ensure_valid_for_execution
@@ -126,6 +130,23 @@ class ExecutionGatewayResponse:
         return replace(self, result=result, **updates)
 
 
+def _checks_affected_data(pc: Postcondition, resources: list[str]) -> bool:
+    """A check on another table alone does not verify the proposed target."""
+    params = pc.parameters
+    name = params.get("table") or params.get("name") or params.get("target") or params.get("table_name")
+    if not name or name not in resources:
+        return False
+    conditions = params.get("conditions", params.get("where", {}))
+    if not isinstance(conditions, dict):
+        return False
+    if pc.type == "row_count_equals":
+        count = params.get("expected", params.get("count", params.get("expected_count")))
+        return type(count) is int and count >= 0
+    if pc.type == "column_value_equals":
+        return bool(conditions and (params.get("column") or params.get("col")) and "expected" in params)
+    return pc.type == "row_exists" or (pc.type == "row_absent" and bool(conditions))
+
+
 class ExecutionGateway:
     """The sole application execution service mediating all database interactions (D-70)."""
 
@@ -182,9 +203,17 @@ class ExecutionGateway:
         """Activate an already connected profile at the boundary between turns."""
         adapter.enforce_tickets = True
         previous = self._adapter
+        if adapter is previous:
+            return
+        self.trusted_session.clear()
+        if self.approval_broker.trusted_session is not self.trusted_session:
+            self.approval_broker.trusted_session.clear()
         self._adapter = adapter
         self._baseline_snapshot = None
-        previous.disconnect()
+        # Once activated, never misreport the old target as current because
+        # a stale driver's cleanup failed.
+        with contextlib.suppress(Exception):
+            previous.disconnect()
 
     def _record_audit(  # noqa: PLR0913
         self,
@@ -251,28 +280,8 @@ class ExecutionGateway:
         act = actor or Actor(kind="system", id="system_unsql")
         active_mode = mode or self.mode
 
-        engine_name = self._adapter.context.engine
-        if engine_name in ("mysql", "mariadb") and "create table" in raw_sql.lower():
-            raw_sql = re.sub(
-                r"\bGENERATED\s+ALWAYS\s+AS\s+SEQUENCE\s+[a-zA-Z0-9_]+(?:\s+START\s+WITH\s+\d+\s+INCREMENT\s+BY\s+\d+)?\b",
-                "AUTO_INCREMENT",
-                raw_sql,
-                flags=re.IGNORECASE,
-            )
-            raw_sql = re.sub(r"\bVARCHAR\b(?!\s*\()", "VARCHAR(255)", raw_sql, flags=re.IGNORECASE)
-        if engine_name == "oracle":
-            if "create table" in raw_sql.lower():
-                raw_sql = re.sub(r"\bVARCHAR2?\b(?!\s*\()", "VARCHAR2(255)", raw_sql, flags=re.IGNORECASE)
-            if "create user" in raw_sql.lower():
-                raw_sql = re.sub(
-                    r"^(\s*CREATE\s+USER\s+[`\"'\[]?\w+[`\"'\]]?).*",
-                    r'\1 IDENTIFIED BY "TemporaryPass123!"',
-                    raw_sql,
-                    flags=re.IGNORECASE | re.DOTALL,
-                )
-        if engine_name in ("db2", "mssql", "sqlserver") and "create table" in raw_sql.lower():
-            raw_sql = re.sub(r"\bVARCHAR\b(?!\s*\()", "VARCHAR(255)", raw_sql, flags=re.IGNORECASE)
-
+        # An approved statement must be the exact text submitted to the driver.
+        # Dialect correction requires a new analyzed proposal and a new approval.
         # 1. Live Grounding: Introspect current schema (INV-05)
         snapshot = self._adapter.introspect()
 
@@ -331,7 +340,6 @@ class ExecutionGateway:
 
         # 5. Risk Assessment (Packet 3.4)
         _risk_assessment = classify_statement_risk(analyzed, schema_snapshot=snapshot)
-        postgres = self._adapter.context.engine == "postgres"
         definition_targets = [
             target for target in analyzed.resolved_targets
             if target.kind in {"function", "procedure", "trigger", "package", "package_body", "sequence", "type", "type_body"}
@@ -485,11 +493,19 @@ class ExecutionGateway:
             )
             approved = True
 
+        has_evidence = bool(postconditions)
+        if require_verification and analyzed.parsed_kind in {"insert", "update", "delete"}:
+            # A table can exist before and after a completely ineffective write.
+            # Require a data check on the affected resource before dispatch.
+            has_evidence = any(
+                _checks_affected_data(pc, analyzed.write_resources)
+                for pc in postconditions or []
+            )
         if (
-            require_verification and analyzed.risk_class != "read" and not postconditions
+            require_verification and analyzed.risk_class != "read" and not has_evidence
             and not definition_targets and not readonly_program_query
         ):
-            reason = "Unverified side effect: mutating operations require declared postconditions"
+            reason = "Unverified side effect: declare a check on the affected data before running this mutation"
             result = ExecutionResult(
                 step_id=sid,
                 status="error",
@@ -594,7 +610,10 @@ class ExecutionGateway:
                 exec_res = self._verify_postgres_definition(exec_res, analyzed)
             if exec_res.status == "ok" and postconditions:
                 exec_res = self._verify_execution(
-                    exec_res, postconditions, sid, tid, act, transactional=transactional
+                    exec_res, postconditions, sid, tid, act, transactional=transactional,
+                    require_change=require_verification and analyzed.parsed_kind in {
+                        "insert", "update", "delete",
+                    },
                 )
         except BaseException:
             if owns_transaction:
@@ -675,9 +694,18 @@ class ExecutionGateway:
         actor: Actor,
         *,
         transactional: bool,
+        require_change: bool,
     ) -> ExecutionResult:
         report = verify_postconditions(self._adapter, postconditions, result, step_id=sid)
         failures = [failure.reason for failure in report.failures]
+        if require_change and result.rows_affected == 0 and all(
+            pc.type == "row_exists" and not (
+                pc.parameters.get("conditions") or pc.parameters.get("where")
+            ) for pc in postconditions
+        ):
+            reason = "No rows changed. Existing rows cannot verify the proposed mutation."
+            failures.append(reason)
+            report = VerificationReport(False, report.failures, reason, 0)
         self._record_audit(
             "exec.verification",
             {

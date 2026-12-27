@@ -14,12 +14,14 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import ssl
+from importlib.metadata import version
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 try:
     import pymysql
@@ -69,13 +71,14 @@ class MySQLConnectionConfig:
     host: str = "127.0.0.1"
     port: int = 3306
     user: str = "unsql_admin"
-    password: str = ""
+    password: str = field(default="", repr=False)
     database: str = "unsql_test_db"
     engine_type: Literal["mysql", "mariadb"] = "mysql"
     connect_timeout: int = 15
     read_timeout: int = 120
     write_timeout: int = 120
     charset: str = "utf8mb4"
+    verify_tls: bool = False
 
 
 def parse_mysql_dsn(dsn: str, allow_root: bool = False) -> MySQLConnectionConfig:
@@ -115,7 +118,14 @@ def parse_mysql_dsn(dsn: str, allow_root: bool = False) -> MySQLConnectionConfig
             error_code=ErrorCode.POLICY_DENIED,
         )
 
+    tls = parse_qs(parsed.query, keep_blank_values=True).get("tls", [])
+    if tls and tls != ["verify-full"]:
+        raise ConfigurationError(
+            message="Use tls=verify-full for certificate and hostname verification.",
+            error_code=ErrorCode.CONFIG_INVALID,
+        )
     return MySQLConnectionConfig(
+        verify_tls=bool(tls),
         host=host,
         port=port,
         user=user,
@@ -361,7 +371,15 @@ class MySQLEngineAdapter(EngineAdapter):
             )
 
         try:
+            options = {}
+            if self.config.verify_tls:
+                # Require the driver release that refuses a plaintext greeting
+                # when TLS was explicitly requested. Never downgrade on error.
+                if tuple(int(i) for i in version("PyMySQL").split(".")[:3]) < (1, 2, 3):
+                    raise RuntimeError("Upgrade the MySQL driver to enable verified TLS.")
+                options["ssl"] = ssl.create_default_context(cafile=os.getenv("UNSQL_MYSQL_CA") or None)
             self._conn = pymysql.connect(
+                **options,
                 host=self.config.host,
                 port=self.config.port,
                 user=self.config.user,

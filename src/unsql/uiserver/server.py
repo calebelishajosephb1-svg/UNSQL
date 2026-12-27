@@ -17,6 +17,7 @@ import shlex
 import sys
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, TextIO
@@ -30,6 +31,7 @@ from unsql.domain.ids import TurnID, generate_id
 from unsql.domain.redaction import Redactor
 from unsql.events.bus import Event
 from unsql.policy.broker import ApprovalRequest, ApprovalResponse, InjectableApprovalBroker
+from unsql.providers.profile import ProviderStore, SetupIssue
 from unsql.runtime.cancellation import CancellationToken
 from unsql.uiserver.protocol import (
     MAX_FRAME_SIZE,
@@ -51,6 +53,7 @@ from unsql.uiserver.protocol import (
     StatusFrame,
     SubmitRequestFrame,
     SwitchConnectionFrame,
+    ProviderSetupFrame,
     SwitchModelFrame,
     parse_client_frame,
     serialize_frame,
@@ -59,6 +62,62 @@ from unsql.workflow.app_service import AppService
 
 MAX_CLARIFICATION_LENGTH = 2000
 MONTHLY_AMOUNT = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?")
+TARGET_ALIAS = re.compile(r"\bdb[0-9]+\b", re.IGNORECASE)
+_SWITCH = re.compile(
+    r"^(?:(?:ok|please|pls)[,\s]+)?"
+    r"(?:(?:switch|swtich|shift|shfit|connect|return|back|hop|go)\s+(?:to\s+)?"
+    r"|(?:on|for|use(?: my saved)?|database for this one is)\s+)"
+    r"([a-z0-9][a-z0-9_-]{0,39})(?=$|[\s,.;])(?:[,;.\s]+(?:and\s+)?)?(.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def requested_profile(prompt: str, profiles: dict[str, Any]) -> tuple[str | None, str]:
+    """Resolve explicit profile instructions. Never treat table names as credentials."""
+    match = _SWITCH.match(prompt)
+    if match:
+        name, rest = match.groups()
+        if name.lower() in profiles or TARGET_ALIAS.fullmatch(name) or re.search(
+            r"\b(?:switch|swtich|shift|shfit|connect|database for this one is)\b", prompt[:match.start(1)], re.I
+        ):
+            return name.lower(), rest.strip()
+    first = TARGET_ALIAS.match(prompt) or re.match(r"^[\w-]+\b", prompt)
+    if first and (first[0].lower() in profiles or TARGET_ALIAS.fullmatch(first[0])):
+        tail = prompt[first.end():]
+        if re.match(r"^[.,;\s-]|$", tail):
+            action = re.match(
+                r"(?i)^(?:\s+back(?:\s+(?:pls|please))?|[^.!?\n]*?\bconnect\s+now\b)"
+                r"[.,;]?\s*(.*)$", tail, re.DOTALL,
+            )
+            if action:
+                return first[0].lower(), action[1]
+            if TARGET_ALIAS.fullmatch(first[0]) or tail.startswith((".", "-")):
+                return first[0].lower(), tail.lstrip(" ,.;-")
+    # Scope references can follow a multilingual preamble. Exclude possessive
+    # references, quoted examples, DB2 product names and roster identifiers.
+    for ref in TARGET_ALIAS.finditer(prompt):
+        before, after = prompt[:ref.start()], prompt[ref.end():]
+        if re.search(
+            r"(?i)\b(?:do not|don't|never|avoid)\s+(?:switch|connect|move|go|use)(?:\s+to)?\s*$",
+            before,
+        ):
+            continue
+        if before.count('"') % 2 or before.count("`") % 2:
+            continue
+        if ref[0].casefold() == "db2" and (
+            re.search(r"\bibm\s+$", before, re.I) or re.match(
+                r"^(?:-shared-|\s+(?:function|driver|luw)\b)", after, re.I
+            )
+        ):
+            continue
+        if re.search(
+            r"(?i)\b(?:to|for|in|on|dans|a|back|turn|ab|चलो|datab(?:ase|se)|saved|"
+            r"make (?:it|this|that)|creat(?:e)?)\s+$", before,
+        ) or re.match(r"(?i)^\s+only\b", after):
+            return ref[0].lower(), prompt
+    return None, prompt
+
+
 TABLE_LIST = re.compile(
     r"\b(?:create|creat|make)\s+(?:(?:[2-9]|two|three|four|five)\s+)?"
     r"(?:tables?\s+)?([a-z_][a-z0-9_]*(?:(?:\s*,\s*|\s+and\s+)"
@@ -122,6 +181,8 @@ class UIServer:
         self._running = False
         bus = self.app_service.orchestrator.event_bus
         self._redactor = bus.redactor if bus is not None else Redactor()
+        self._discovery_thread: threading.Thread | None = None
+        self._engine_inventory: list[dict[str, Any]] | None = None
         self._handshake_completed = False
         self._extended_client = False
         self._last_prepare_message: str | None = None
@@ -345,6 +406,8 @@ class UIServer:
             self._handle_cancel(frame)
         elif isinstance(frame, CommandFrame):
             self._handle_command(frame)
+        elif isinstance(frame, ProviderSetupFrame):
+            self._provider_setup(frame)
         elif isinstance(frame, SwitchModelFrame):
             self._handle_switch_model(frame)
         elif isinstance(frame, SwitchConnectionFrame):
@@ -376,6 +439,29 @@ class UIServer:
         self._handshake_completed = True
         self._send_frame(ack)
         self._send_status(step_summary=self.app_service.startup_notice or "Session established")
+
+        if self._extended_client and getattr(self.app_service, "local_connections", None) is not None:
+            # Warm discovery after the initial screen. No login attempts, no
+            # server credentials and no imports of drivers on the input thread.
+            self._discovery_thread = threading.Thread(
+                target=self._warm_discovery, name="local-engine-inventory", daemon=True
+            )
+            self._discovery_thread.start()
+
+    def _warm_discovery(self) -> None:
+        try:
+            self._engine_inventory = discover_local()
+        except Exception:
+            # Normal discovery surfaces a controlled retry if a driver failed.
+            self._engine_inventory = None
+
+    def _available_engines(self) -> list[dict[str, Any]]:
+        # Use the background inventory only once. Reopening or refreshing the
+        # picker must reflect services that have since started or stopped.
+        if self._discovery_thread:
+            self._discovery_thread.join(timeout=4)
+        snapshot, self._engine_inventory = self._engine_inventory, None
+        return snapshot if snapshot is not None else discover_local()
 
     def _handle_submit_request(self, frame: SubmitRequestFrame) -> None:
         """Handle client prompt or direct query submission."""
@@ -494,84 +580,67 @@ class UIServer:
     def _prepare_request(self, prompt: str, turn_id: str) -> str | None:
         """Resolve equal-to-user choices before sending a natural-language plan request."""
         self._last_prepare_message = None
-        # The router confirms this is NL so SQL literals containing these words stay untouched.
+        # Resolve prompts after SQL classification so quoted SQL text cannot redirect a turn.
         decision = self.app_service.orchestrator.router.route(
             prompt, dialect=self.app_service.gateway.context.engine
         )
-        if decision.is_sql:
+        if decision.is_sql or not decision.normalized_query:
             return prompt
 
-        # Missing-credential / target setup wizard flow (e.g. MB-0003: start new target wizard, leave auth waiting)
         folded = prompt.casefold()
         if (
-            re.search(r"\b(?:wizrd|wizard)\b", folded)
-            and re.search(r"\b(?:leave\b.*\bwaiting|auth\s+step\s+waiting|where\s+the\s+passw(?:ro|or)d\s+goes)\b", folded)
-        ):
-            m_target = re.search(r"\b(db\d+)\b", prompt, re.IGNORECASE)
-            target_alias = m_target.group(1).lower() if m_target else "db3"
-            env_var = f"UNSQL_{target_alias.upper()}"
-            msg = (
-                f"Target setup wizard ready for profile '{target_alias}'. "
-                f"Store the credential in your local keyring or set {env_var} / use /connect, "
-                f"leaving '{target_alias}' waiting for authentication without executing SQL."
+            re.search(
+                r"\b(?:open|start|launch|show)\s+(?:me\s+)?(?:(?:the|a|new|target|database|connection|profile|auth)\s+)*"
+                r"(?:wiz(?:a|e)?rd|setup|form)\b", folded,
             )
-            self._last_prepare_message = msg
-            self._send_frame(
-                EventFrame(
-                    frame_id=generate_id("frm_"),
-                    event_type="profile_result",
-                    payload={
-                        "summary": msg,
-                        "success": False,
-                        "request_id": self._active_request_id,
-                    },
-                )
+            and re.search(r"\b(?:connect(?:ion)?|target|auth|database|profile|credentials?)\b", folded)
+            and not re.search(r"\b(?:don't|do not|never|avoid)\b", folded)
+        ):
+            match = TARGET_ALIAS.search(prompt)
+            alias = match[0].lower() if match else ""
+            hint = f" for {alias} (environment reference UNSQL_{alias.upper()})" if alias else ""
+            self._profile_notice(
+                "Choose an engine" + hint + ". Enter credentials only in the masked local form. "
+                "Esc returns to the current database. No query ran.",
+                success=False, setup_alias=alias,
             )
             return None
 
-        switch = re.match(
-            r"(?i)^(?:ok[,\s]+)?(?:switch|swtich|shift|shfit|connect)\s+(?:to\s+)?([\w-]+)"
-            r"(?:\s*[,;.]?\s*(?:and\s+)?(.*))?$",
-            prompt,
-        )
-        if not switch:
-            switch = re.match(
-                r"(?i)^([\w-]+)\s+(?:back\s+pls|back\s+please|back)[.,;]?\s*(.*)$",
-                prompt,
-            )
-        if not switch:
-            m_connect_now = re.match(
-                r"(?i)^([\w-]+)\b[^.!?\n]*?\bconnect\s+now\b[.,;]?\s*(.*)$",
-                prompt,
-            )
-            if m_connect_now and m_connect_now.group(1).lower() in self.app_service.connection_profiles:
-                switch = m_connect_now
-        if not switch:
-            m_prof = re.match(r"(?i)^([\w-]+)(?:[-.](?:la|mein|ku)?|\.)\s*(.*)$", prompt)
-            if m_prof and m_prof.group(1).lower() in self.app_service.connection_profiles:
-                switch = m_prof
-        if switch:
-            target, followup = switch.groups()
-            result = self.app_service.activate_profile(target)
-            self._send_frame(
-                EventFrame(
-                    frame_id=generate_id("frm_"),
-                    event_type="profile_result",
-                    payload={
-                        "summary": result.output,
-                        "success": result.success,
-                        "request_id": self._active_request_id,
-                    },
-                )
-            )
-            if not result.success:
-                self._last_prepare_message = result.output
-                return None
+        # Resolve an explicit destination locally before a provider can see any
+        # schema. An unresolved destination must never fall through to the old one.
+        target, followup = requested_profile(prompt, self.app_service.connection_profiles)
+        if target:
+            if target != self.app_service.active_profile:
+                result = self.app_service.activate_profile(target)
+                self._profile_notice(result.output, success=result.success)
+                if not result.success:
+                    return None
+                self._send_status()
+            elif not followup:
+                self._last_prepare_message = f"Already connected to profile {target}."
             if not followup:
                 return None
-            self._send_status()
             prompt = followup
+            if self.app_service.orchestrator.router.route(
+                prompt, dialect=self.app_service.gateway.context.engine
+            ).is_sql:
+                return prompt
         return self._clarify_intent(prompt, turn_id)
+
+    def _profile_notice(
+        self, summary: str, *, success: bool, setup_alias: str | None = None
+    ) -> None:
+        self._last_prepare_message = summary
+        self._send_frame(EventFrame(
+            frame_id=generate_id("frm_"),
+            event_type="profile_result",
+            payload={
+                **({"open_setup": True, "alias": setup_alias} if setup_alias is not None else {}),
+                "summary": summary,
+                "success": success,
+                "request_id": self._active_request_id,
+            },
+        ))
 
     def _clarify_intent(self, prompt: str, turn_id: str) -> str | None:
         folded = prompt.casefold()
@@ -805,6 +874,12 @@ class UIServer:
             except Exception:
                 self._send_error("command_failed", "The command could not complete.", recoverable=True)
 
+        # Mode changes are in-memory policy transitions. Apply them before
+        # consuming another frame so a following query sees the chosen policy.
+        if frame.command_line.strip().casefold().partition(" ")[0] in {"/mode", "/workflow"}:
+            _worker()
+            return
+
         self._worker_thread = threading.Thread(
             target=_worker, name="uiserver-command-worker", daemon=True
         )
@@ -840,8 +915,46 @@ class UIServer:
             self._active_request_id = None
             self._send_status()
 
+    def _provider_setup(self, frame: ProviderSetupFrame) -> None:
+        """Run a catalog or vault operation without blocking cancellation or echoing the draft."""
+        def reply(**result: Any) -> None:
+            self._send_frame(EventFrame(
+                frame_id=generate_id("frm_"),
+                event_type="provider_setup_result",
+                payload={"request": frame.frame_id, "action": frame.draft.action, **result},
+            ))
+
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            reply(message="Wait for the current operation, then retry.")
+            return
+
+        def work() -> None:
+            try:
+                key = frame.draft.api_key.get_secret_value()
+                if key:
+                    if len(key) < 8:
+                        raise SetupIssue("Use a credential with at least 8 characters, or leave it blank on loopback.")
+                    self._redactor.add_secret(key)
+                result, provider = ProviderStore(self.app_service.user_data_dir).operate(frame.draft)
+                if provider is not None or result.get("deactivated"):
+                    self.app_service.install_provider(provider)
+                    if provider is not None and provider.api_key:
+                        self._redactor.add_secret(provider.api_key)
+                    self._send_status()
+                reply(**result)
+            except SetupIssue as exc:
+                reply(message=str(exc))
+            except Exception:
+                reply(message="Provider setup failed. Check the URL, keychain and local file permissions.")
+
+        self._worker_thread = threading.Thread(target=work, name="provider-settings", daemon=True)
+        self._worker_thread.start()
+
     def _handle_switch_model(self, frame: SwitchModelFrame) -> None:
         """Handle AI model switch preserving state."""
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            self._send_error("busy", "Finish the active operation before changing models.", recoverable=True)
+            return
         if not self.app_service.set_model(frame.model):
             self._send_error(
                 "model_unconfigured",
@@ -868,7 +981,11 @@ class UIServer:
                 payload={"action": frame.action, "request": frame.frame_id, **payload},
             ))
 
-        if self._worker_thread is not None and self._worker_thread.is_alive():
+        if (
+            frame.action != "discover"
+            and self._worker_thread is not None
+            and self._worker_thread.is_alive()
+        ):
             reply(message="Finish or cancel the current request first.")
             return
 
@@ -882,7 +999,7 @@ class UIServer:
                         self._redactor.add_secret(secret)
                         self._redactor.add_secret(quote(secret, safe=""))
                 if frame.action == "discover":
-                    reply(engines=discover_local())
+                    reply(engines=self._available_engines())
                 elif local is None or frame.draft is None:
                     reply(message="Connection setup is unavailable.")
                 elif frame.action == "browse":
@@ -893,9 +1010,11 @@ class UIServer:
                     if save and alias in service.connection_profiles:
                         raise ConnectionSetupError("That profile already exists. Choose another name or use /connect.")
                     adapter = local.connect(frame.draft, save=save)
-                    service.activate_connection(adapter)
+                    service.activate_connection(adapter, alias=alias if save else None)
                     if save:
                         service.connection_profiles[alias] = local.factory(alias)
+                    with suppress(OSError):
+                        local.remember(alias if save else None)
                     self._send_status()
                     reply(connected=True)
             except ConnectionSetupError as exc:
@@ -903,8 +1022,10 @@ class UIServer:
             except Exception:
                 reply(message="Connection failed. Check the host, port, database and account permissions.")
 
-        self._worker_thread = threading.Thread(target=work, name="uiserver-connection", daemon=True)
-        self._worker_thread.start()
+        worker = threading.Thread(target=work, name="uiserver-connection", daemon=True)
+        if frame.action != "discover":
+            self._worker_thread = worker
+        worker.start()
 
     def _wake_question(self) -> None:
         pending = self._pending_question

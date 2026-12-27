@@ -11,15 +11,14 @@ Enforces:
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs
 
 try:
     import pyodbc
@@ -91,14 +90,24 @@ class AccessConnectionConfig:
     def to_odbc_connection_string(self) -> str:
         """Construct standard ODBC connection string for Microsoft Access."""
         abs_path = os.path.abspath(self.database_path)
+
+        # ACE consumes an ODBC property list. A valid Windows filename or
+        # password may contain semicolons and literal closing braces.
+        def attribute(value: str) -> str:
+            if "\0" in value or "\r" in value or "\n" in value:
+                raise ConfigurationError("Invalid control character in Access settings")
+            if any(c in value for c in ";{}") or value != value.strip():
+                return "{" + value.replace("}", "}}") + "}"
+            return value
+
         parts = [
             f"DRIVER={{{self.driver}}}",
-            f"DBQ={abs_path}",
+            f"DBQ={attribute(abs_path)}",
         ]
         if self.read_only:
             parts.append("ReadOnly=1")
         if self.password:
-            parts.append(f"PWD={self.password}")
+            parts.append(f"PWD={attribute(self.password)}")
         return ";".join(parts) + ";"
 
     def to_connection_context(

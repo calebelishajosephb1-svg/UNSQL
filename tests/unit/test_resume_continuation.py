@@ -1,15 +1,11 @@
 """Unit tests for automatic probing, continuation, and idempotent DDL (D-93)."""
 
-import pytest
-import sqlite3
 from pathlib import Path
 
 from unsql.cli import _create_default_adapter
-from unsql.domain.contracts import Actor, Plan, PlanStep, PlanTarget, Postcondition, TurnResult
+from unsql.domain.contracts import Plan, PlanStep, PlanTarget, Postcondition, TurnResult
 from unsql.domain.ids import PlanID, StepID
-from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.grounding import GroundingManager
-from unsql.runtime.orchestrator import SessionOrchestrator
 from unsql.runtime.planner import SingleStepPlanner
 from unsql.runtime.resume import ResumeCoordinator, StepResumeStatus
 

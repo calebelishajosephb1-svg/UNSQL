@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN = {
     ".env", ".npmrc", ".pypirc", ".netrc", ".pgpass", ".unsql-local", "credentials.json",
-    "connections.json", "tui-model.json", "conversation_export.md", ".git", "private_key",
+    "connections.json", "tui-model.json", "tui-providers.json", "conversation_export.md", ".git", "private_key",
     "id_ed25519", "id_rsa", ".npm", ".ssh", ".aws", ".config.local", "node_modules",
 }
 PRIVATE_EXT = {

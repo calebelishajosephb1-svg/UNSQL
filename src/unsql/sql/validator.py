@@ -436,6 +436,10 @@ def _resolve_scoped_column(
                 return f"Column '{name}' does not exist on '{qualifier}'", False
             return None, False
         if not qualifier:
+            # An FTS table supplies a hidden column of the same name as
+            # the relation on the left of MATCH, never as an arbitrary field.
+            if name in visible and isinstance(column.parent, exp.Match) and column.arg_key == "this":
+                return None, False
             if name in visible and isinstance(column.parent, exp.Func):
                 return None, False
             matches = [alias for alias, columns in visible.items() if columns and name in columns]

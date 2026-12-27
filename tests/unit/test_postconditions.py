@@ -21,8 +21,8 @@ Enforces:
 
 from __future__ import annotations
 
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -600,3 +600,67 @@ class TestPostconditionGatewayIntegration:
         finally:
             adapter.disconnect()
 
+
+@pytest.mark.parametrize(
+    ("kind", "params"),
+    [
+        ("table_exists", {"table": "users"}),
+        ("row_absent", {"table": "users"}),
+        ("row_exists", {"table": "different", "conditions": {"id": 1}}),
+        ("row_count_equals", {"table": "users", "expected_count": True}),
+        ("result_shape", {"action": "execute"}),
+    ],
+)
+def test_generated_write_requires_target_data_check(tmp_path, kind, params):
+    adapter, _ = _setup_test_db(tmp_path)
+    gateway, _ = _setup_gateway(tmp_path, adapter)
+    try:
+        before = adapter.raw_connection.total_changes
+        response = gateway.execute(
+            "UPDATE users SET role = :r WHERE id = :id;",
+            {"r": "moderator", "id": 1},
+            require_verification=True,
+            postconditions=[Postcondition(type=kind, parameters=params)],
+        )
+        assert response.status == "error"
+        assert response.error_code == ErrorCode.RUNTIME_VERIFICATION_FAILED
+        assert adapter.raw_connection.total_changes == before
+    finally:
+        adapter.disconnect()
+
+
+def test_exact_step_verification_rolls_back_wrong_identity(tmp_path):
+    adapter, _ = _setup_test_db(tmp_path)
+    gateway, _ = _setup_gateway(tmp_path, adapter)
+    try:
+        before = adapter.raw_connection.execute("SELECT role FROM users WHERE id = 1").fetchone()[0]
+        response = gateway.execute(
+            "UPDATE users SET role = :r WHERE id = :id;",
+            {"r": "moderator", "id": 1},
+            require_verification=True,
+            postconditions=[Postcondition(type="row_exists", parameters={
+                "table": "users", "conditions": {"id": 10009, "role": "moderator"},
+            })],
+        )
+        assert response.status == "error"
+        assert response.error_code == ErrorCode.RUNTIME_VERIFICATION_FAILED
+        assert adapter.raw_connection.execute("SELECT role FROM users WHERE id = 1").fetchone()[0] == before
+    finally:
+        adapter.disconnect()
+
+def test_unrelated_existing_rows_cannot_prove_a_zero_row_change(tmp_path):
+    adapter, _ = _setup_test_db(tmp_path)
+    gateway, _ = _setup_gateway(tmp_path, adapter)
+    try:
+        response = gateway.execute(
+            "UPDATE users SET role = :r WHERE id = :id;",
+            {"r": "moderator", "id": 10009},
+            require_verification=True,
+            postconditions=[Postcondition(type="row_exists", parameters={"table": "users"})],
+        )
+        assert response.status == "error"
+        assert not response.verification_result.passed
+        assert response.error_code == ErrorCode.RUNTIME_VERIFICATION_FAILED
+        assert response.transaction_outcome == "rolled_back"
+    finally:
+        adapter.disconnect()

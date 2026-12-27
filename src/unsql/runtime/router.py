@@ -438,6 +438,14 @@ class IntentRouter:
                     reasoning="Parsed direct SQL mutation statement",
                     is_sql=True,
                 )
+        except (AttributeError, IndexError, RecursionError):
+            # A dialect parser failure must not forward raw SQL as a model prompt.
+            return RoutingDecision(
+                kind=RequestKind.CLARIFICATION_NEEDED,
+                normalized_query="",
+                clarification_question="Check the function arguments and database dialect, then retry.",
+                reasoning="SQL parser could not construct a complete statement",
+            )
         except SqlglotError:
             pass
 

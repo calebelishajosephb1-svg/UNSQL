@@ -65,14 +65,29 @@ def walkthrough(t: Terminal, fixture: Path) -> None:  # noqa: PLR0915
     t.type("sqlite")
     t.key("\r")
     t.wait("Add a connection")
-    t.type("shipments.sqlite")
-    t.key("\t")
+    t.key("\x1bOQ")
+    t.wait("Database files in this folder")
+    t.wait("shipments.sqlite")
+    snap("files")
+    t.key("\r")
+    t.wait("Add a connection")
     t.type("training")
     snap("sqlite")
     t.key("\x13")
     t.wait("Session ready.")
     command("/status", "status")
     t.enter("/model")
+    t.wait("Add an AI provider")
+    snap("providers")
+    t.key("\r")
+    t.wait("OpenAI-compatible")
+    t.type("local")
+    t.key("\t")
+    snap("provider-edit")
+    t.dismiss()
+    t.wait("Environment models")
+    t.type("environment")
+    t.key("\r")
     t.wait("MODEL SELECTOR")
     snap("model")
     t.type("lightning")
@@ -127,6 +142,10 @@ def walkthrough(t: Terminal, fixture: Path) -> None:  # noqa: PLR0915
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument(
+        "--core-python", type=Path, default=Path(sys.executable),
+        help="Use the driver-complete core while keeping capture dependencies isolated.",
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "docs/screenshots")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -154,7 +173,7 @@ def main() -> None:
             UNSQL_DB="shipments.sqlite",
             UNSQL_DATA_DIR=str(work / "state"),
             UNSQL_CONNECTION_PROFILES='{"demo":"UNSQL_DB"}',
-            UNSQL_CORE_PYTHON=sys.executable,
+            UNSQL_CORE_PYTHON=str(args.core_python.resolve(strict=True)),
             PYTHONPATH=str(ROOT / "src"),
             TERM="xterm-256color",
             COLORTERM="truecolor",

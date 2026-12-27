@@ -46,25 +46,24 @@ func NewModelPickerState(models []string) *ModelPickerState {
 	return newPicker(models, "MODEL SELECTOR", "Type to search models…")
 }
 
-func (m *Model) openModels() {
-	if m.ActiveModel == "" || m.ActiveModel == "unconfigured" {
-		m.ActiveModelPicker = NewModelPickerState(nil)
-		return
+func (m *Model) openModels() tea.Cmd {
+	if m.InFlightTurn {
+		return nil
 	}
-	items := []string{m.ActiveModel}
-	for _, model := range DefaultRankedModels {
-		if model != m.ActiveModel {
-			items = append(items, model)
-		}
+	if m.HandshakeDone && m.State != StateDisconnected {
+		m.ActiveModelPicker = nil
+		m.ProviderSetup = &providerSetup{}
+		return m.ProviderSetup.send(m.Sess, "list")
 	}
-	m.ActiveModelPicker = NewModelPickerState(items)
+	m.ActiveModelPicker = NewModelPickerState(nil)
+	return nil
 }
 
 func newPicker(items []string, title, placeholder string) *ModelPickerState {
 	ti := textinput.New()
 	ti.Prompt = ""
 	ti.Placeholder = placeholder
-	ti.CharLimit = 50
+	ti.CharLimit = 256
 	ti.SetWidth(30)
 	ti.Focus()
 
@@ -99,6 +98,20 @@ func (p *ModelPickerState) Update(msg tea.Msg) (selectedModel string, closed boo
 			}
 			return "", false, nil
 
+		case "home", "end", "pgdown", "pgup":
+			last := max(0, len(p.FilteredIndices)-1)
+			switch msg.String() {
+			case "home":
+				p.SelectedIndex = 0
+			case "end":
+				p.SelectedIndex = last
+			case "pgdown":
+				p.SelectedIndex = min(last, p.SelectedIndex+p.VisibleRows)
+			case "pgup":
+				p.SelectedIndex = max(0, p.SelectedIndex-p.VisibleRows)
+			}
+			p.ScrollOffset = max(0, min(p.SelectedIndex, len(p.FilteredIndices)-p.VisibleRows))
+			return "", false, nil
 		case "up":
 			if p.SelectedIndex > 0 {
 				p.SelectedIndex--
@@ -151,7 +164,7 @@ func (p *ModelPickerState) Render(width int) string {
 func (p *ModelPickerState) render(width, height int) string {
 	boxWidth := max(12, min(84, width))
 	innerW := boxWidth - 2
-	visible := max(1, min(p.VisibleRows, height-6))
+	visible := max(1, min(min(p.VisibleRows, height-6), len(p.FilteredIndices)))
 	offset := max(p.ScrollOffset, p.SelectedIndex-visible+1)
 	offset = min(offset, max(0, len(p.FilteredIndices)-visible))
 
@@ -171,9 +184,9 @@ func (p *ModelPickerState) render(width, height int) string {
 
 	var lines []string
 	input := p.FilterInput
-	input.SetWidth(max(1, innerW-10))
+	input.SetWidth(max(1, innerW-5))
 	lines = append(lines, StylePrimaryBold.Render(headerLeft)+StyleMuted.Render(strings.Repeat("─", midFill)+headerRight))
-	lines = append(lines, boxLine("  "+StyleSecondary.Render("Filter: ")+StylePrimary.Render(input.View())))
+	lines = append(lines, boxLine("  "+StylePlan.Render("› ")+StylePrimary.Render(input.View())))
 	lines = append(lines, StyleMuted.Render("├"+strings.Repeat("─", innerW)+"┤"))
 
 	totalFiltered := len(p.FilteredIndices)
@@ -210,10 +223,13 @@ func (p *ModelPickerState) render(width, height int) string {
 		posMsg = "Scroll: [0 of 0]"
 	}
 	footerLine := "Esc  Cancel"
-	if innerW >= 56 {
+	if innerW >= 41 {
+		footerLine = "↑/↓ Browse   Enter Pick   Esc  Cancel"
+	}
+	if innerW >= lipgloss.Width(posMsg)+45 {
 		footerLine = posMsg + "   ↑/↓ Browse   Enter Select   Esc  Cancel"
 	}
-	lines = append(lines, boxLine(StyleMuted.Render(footerLine)))
+	lines = append(lines, boxLine(StyleMuted.Render("  "+footerLine)))
 	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))
 
 	return strings.Join(lines, "\n")

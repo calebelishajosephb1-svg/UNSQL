@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,7 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from unsql.config.loader import get_default_user_data_dir
-from unsql.domain.contracts import Actor, Plan
+from unsql.config.local_state import write_local_json
+from unsql.domain.contracts import Actor, ConnectionContext, Plan
 from unsql.domain.redaction import Redactor
 from unsql.events.audit import AuditReader, AuditWriter
 
@@ -104,6 +106,29 @@ class StartupReconciler:
         return reports
 
 
+def workflow_scope(context: ConnectionContext) -> str:
+    """Allow file recovery on the same database. A server name alone is not an identity."""
+    identity = context.connection_id
+    if (
+        context.engine in {"sqlite", "duckdb"}
+        and context.database_name not in ("", ":memory:")
+        and not context.database_name.startswith("file:")
+    ):
+        db = Path(context.database_name).resolve()
+        try:
+            meta = db.stat()
+        except OSError:
+            pass
+        else:
+            if db.is_file() and meta.st_ino:
+                identity = f"{db}:{meta.st_dev}:{meta.st_ino}"
+    fields = [
+        context.engine, identity, context.schema_name, context.role_name,
+        context.read_only, context.policy_set_id,
+    ]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
 def write_active_workflow(
     *,
     plan: Plan,
@@ -111,7 +136,7 @@ def write_active_workflow(
     outcome: str,
     user_request: str | None = None,
     engine: str | None = None,
-    database: str | None = None,
+    target_scope: str,
     connection_id: str | None = None,
     step_sql_map: dict[str, str] | None = None,
     data_dir: Path | str | None = None,
@@ -121,21 +146,22 @@ def write_active_workflow(
     wf_dir = base_dir / "workflows"
     wf_dir.mkdir(parents=True, exist_ok=True)
     redactor = Redactor()
+    safe_plan = redactor.redact(plan.model_dump(mode="json"))
+    # A validated SHA-256 field is public schema metadata, not a credential.
+    safe_plan["schema_fingerprint"] = plan.schema_fingerprint
     payload = {
         "updated_at": datetime.now(UTC).isoformat(),
         "user_request": redactor.scrub_string(user_request or ""),
         "engine": engine or "",
-        "database": redactor.scrub_string(database or ""),
+        "target_scope": target_scope,
         "connection_id": connection_id or "",
         "outcome": outcome,
-        "plan": plan.model_dump(mode="json"),
+        "plan": safe_plan,
         "step_sql_map": {k: redactor.scrub_string(v) for k, v in (step_sql_map or {}).items()},
         "step_results": redactor.redact(step_results),
     }
     wf_path = wf_dir / "active_workflow.json"
-    tmp_path = wf_dir / "active_workflow.json.tmp"
-    tmp_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    tmp_path.replace(wf_path)
+    write_local_json(wf_path, payload)
     return wf_path
 
 

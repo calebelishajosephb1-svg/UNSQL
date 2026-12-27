@@ -45,11 +45,12 @@ A typo such as `/conect` produces a suggestion. Press Esc and edit it. UNSQL nev
 
 ## Connections
 
-1. Press **Ctrl+O** or use `/connect`. Choose **Add a connection**. **F5** jumps straight to engines.
-2. Search for **sqlite**, then press Enter. Give an existing path or `:memory:`. Tab to **Profile name**, enter `training`, then press **Ctrl+S**. A saved file profile stores the path. Use **F4** for one session.
+1. Press **Ctrl+O** or use `/connect`. Choose **Add a connection**. Local services appear first. Pick the port you want when several instances appear. Press **Ctrl+R** to rescan. **F5** jumps straight to engines.
+2. Search for **sqlite**, then press Enter. Press **F2** to choose a file in the launch folder, enter another existing path, or use `:memory:`. Tab to **Profile name**, enter `training`, then press **Ctrl+S**. A saved file profile stores the path. Use **F4** for one session.
 3. Type `/status`, then `/tables`. Check the engine and expected tables. Reopen with `/connect training`. Profile names use 1–40 lowercase letters, digits, hyphens and underscores, starting with a letter or digit.
 
 ![Picker showing local files, available clients and server engines](docs/screenshots/engines.png)
+![F2 lists local SQLite files before opening a connection](docs/screenshots/files.png)
 ![SQLite form filled in with a synthetic filename and profile](docs/screenshots/sqlite.png)
 
 ### Connect without saving
@@ -62,19 +63,48 @@ Select a driver and enter host, port, account and password in the form. The pick
 
 **Ctrl+S** uses the system credential store for a server login and saves an opaque reference locally. On Linux use an unlocked desktop secret service. A vault error means you can use **F4** for the current session. Keep the password out of the slash input, shell arguments and logs. For TLS options or a nonstandard setup, point a named profile to an environment variable using `UNSQL_CONNECTION_PROFILES`. See [the driver matrix](README.md#platforms) for system requirements and architecture exclusions.
 
+The last saved database reopens on launch. Use `/disconnect` to stop reconnecting.
+For SQLite, DuckDB and Access, **F2** lists up to 200 matching filenames in the current directory. It skips hidden dot files, symlinks and nested folders. Pick one with Enter. UNSQL opens it only when you connect.
+
+If you moved a database file, press **F5** and choose the file again.
+
 ## Models
 
-1. Choose a provider. Use its account dashboard to create a credential. Supply it through your operating system’s secret manager or launch environment. For example, a PowerShell session can prompt without putting a literal in shell history.
-~~~powershell
-$env:NVIDIA_API_KEY = Read-Host 'NVIDIA credential' -MaskInput
-unsql --db shipments.sqlite
-Remove-Item Env:NVIDIA_API_KEY
-~~~
-   PowerShell 7 supports `-MaskInput`. On macOS or Linux with Bash, use `read -rsp 'NVIDIA credential: ' NVIDIA_API_KEY`, then `export NVIDIA_API_KEY`, launch UNSQL and run `unset NVIDIA_API_KEY` after exit. For OpenRouter use `OPENROUTER_API_KEY`. The process reads the value from its environment. It can also use provider configuration backed by the local keyring.
-2. Use **F6**. Type a fragment, select a matching model and press **Enter**. Return to the composer and check the selected name. Credentials must be available at restart to restore that preference. A one-session shell variable expires with the shell. Use your secret manager’s environment injection on future launches.
-3. Ask **Which depot has the most ready shipments? Show the number and total fees in cents.** On this fixture Harbor has two, totalling 720 cents. Verify with the SQL below. Model output depends on availability and policy. If your data cannot leave the machine, use SQL locally.
+**F6** or `/model` opens saved AI providers. Choose a profile with Enter,
+or select **Add an AI provider**. Press **Ctrl+N** to jump to the form.
 
-![Filtering the model list before choosing a provider model](docs/screenshots/model-search.png)
+![Saved providers, Add and Environment models](docs/screenshots/providers.png)
+
+1. Name the profile. For example, use `local` for a model server on your laptop.
+2. Enter its OpenAI-compatible API root. A local server might use
+   `http://127.0.0.1:11434/v1`. A hosted service requires HTTPS. Check the
+   host carefully. Omit the final `/models` or `/chat/completions` path.
+3. Tab to **API key**. Paste the key here. The field masks typed and pasted
+   text. Local loopback servers may accept an empty field. Use Ctrl+U to clear it.
+4. Press **F2** to fetch the model catalog from that address with your key.
+   Filter by name, then use arrows and Enter. Page Up and Page Down move a page, Home and End jump to either end of the list. If the provider lacks a catalog,
+   type its model ID directly. Check the ID before saving.
+5. **Ctrl+S** saves the selection and the OS vault holds the key. **F4** uses
+   the current draft once. Check the current model after closing the form.
+   A saved selection is restored on restart when the keychain is unlocked.
+
+![Provider setup with no secret entered](docs/screenshots/provider-edit.png)
+
+**Ctrl+E** edits the highlighted profile. A blank key keeps the saved key
+at the original API address. Changing a hosted address requires re-entry.
+**Ctrl+D** then **Y** deletes a profile and its stored key. Esc backs out.
+A 401 or 403 means the endpoint rejected authentication or catalog access.
+A 429 means wait before retrying. Switch to manual entry if the catalog is too large.
+
+### Environment models
+
+Choose **Environment models** to use an existing provider variable such as
+`NVIDIA_API_KEY` or `OPENROUTER_API_KEY`. Type a fragment and press Enter
+on the desired model. Restarting requires access to the same variable.
+The selected model can send your request and relevant schema to that provider.
+For local SQL, skip this step.
+
+![Filtering the environment model list](docs/screenshots/model-search.png)
 
 ## Queries
 
@@ -116,7 +146,7 @@ Use the composer for each example. The last column opens the actual screen. Some
 | `/connect` | `/connect` | Select Add a connection or switch to a saved profile with Enter. A failed login leaves the previous profile selected. | [View /connect](docs/screenshots/connect.png) |
 | `/tables` | `/tables` | Find depots and shipments in the table inventory. The list includes views. | [View /tables](docs/screenshots/tables.png) |
 | `/describe` | `/describe shipments` | Inspect the primary key, types and nullability before writing a join. | [View /describe](docs/screenshots/describe.png) |
-| `/model` | `/model` | Filter the picker. Enter chooses an available model and Esc cancels. | [View /model](docs/screenshots/model.png) |
+| `/model` | `/model` | Add or edit a provider, fetch models or choose Environment models. Esc goes back. | [View /model](docs/screenshots/model.png) |
 | `/workflow` | `/workflow plan` | Set Plan for this session. Use /workflow build for approval-gated operations. | [View /workflow](docs/screenshots/workflow.png) |
 | `/help` | `/help` | Scroll the grouped reference with arrows or Page Down. Esc closes it. | [View /help](docs/screenshots/help.png) |
 | `/status` | `/status` | Check the engine, database and adapter access. The workflow policy in the footer can be more restrictive. | [View /status](docs/screenshots/status.png) |
@@ -164,7 +194,7 @@ Example: `/describe shipments`. Inspect the primary key, types and nullability b
 
 #### /model
 
-Example: `/model`. Filter the picker. Enter chooses an available model and Esc cancels.
+Example: `/model`. Add or edit a provider, fetch models or choose Environment models. Esc goes back.
 
 ![UNSQL /model example using the synthetic project](docs/screenshots/model.png)
 
@@ -337,7 +367,7 @@ The first column covers compatibility spellings. Use the rightmost column for ne
 | `.quit` | Return to the shell | Several names for one exit | `/exit` |
 | `/undo` | Reverse a write | No general verified inverse | Retired. Check /audit and propose a correction explicitly. |
 | `/trust-function` | Grant persistent trust | Requires a verified approval | Hidden and refused. Inspect with /source. |
-| `/set apikey` | Supply a credential | Typed credentials can remain in history | Use the local environment and /model. |
+| `/set apikey` | Supply a credential | Typed credentials can remain in history | Use the masked field in /model. |
 
 ![The legacy trust request is refused and settings remain intact](docs/screenshots/trust-function.png)
 

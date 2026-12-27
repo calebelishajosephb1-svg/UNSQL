@@ -203,3 +203,41 @@ def test_postcondition_failures_detected(sqlite_adapter: SqliteEngineAdapter) ->
     assert any("Expected 99 rows" in r for r in reasons)
     assert any("ghost_table" in r for r in reasons)
     assert any("unexpectedly exists" in r for r in reasons)
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        {"id": 999, "username": "alice"},
+        {"id": 1, "status": "sample_1"},
+        {"id": 1, "unknown_column": "active"},
+        {"id": 1, "status": {"eq": "active", "unsupported": "closed"}},
+        {"id": None, "username": "alice"},
+        {"id": 1, "status": "!=closed"},
+    ],
+)
+def test_reviewed_step_requires_every_predicate(sqlite_adapter, conditions):
+    pc = Postcondition(type="row_exists", parameters={"table": "users", "conditions": conditions})
+    report = verify_postconditions(sqlite_adapter, [pc], step_id="stp_01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    assert not report.passed
+    assert report.verified_count == 0
+
+
+def test_verification_failure_keeps_observed_cell_private(sqlite_adapter):
+    pc = Postcondition(type="column_value_equals", parameters={
+        "table": "users", "column": "username", "expected": "other", "conditions": {"id": 1},
+    })
+    report = verify_postconditions(sqlite_adapter, [pc])
+    assert not report.passed
+    assert "alice" not in report.failures[0].reason
+
+def test_nonunique_scalar_cannot_be_proved_by_first_row(sqlite_adapter):
+    database = sqlite_adapter.raw_connection
+    database.execute("INSERT INTO users VALUES (2, 'second', 'inactive')")
+    database.commit()
+    for expected in ("active", "inactive"):
+        pc = Postcondition(type="column_value_equals", parameters={
+            "table": "users", "column": "status", "expected": expected,
+        })
+        report = verify_postconditions(sqlite_adapter, [pc])
+        assert not report.passed
+        assert "Multiple rows" in report.failures[0].reason

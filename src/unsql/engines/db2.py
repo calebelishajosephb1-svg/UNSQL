@@ -55,29 +55,37 @@ except ImportError:
 _NAMED_PARAM_PATTERN = re.compile(r":([a-zA-Z0-9_]+)")
 
 
+_DLL_HANDLES = []
+
+
 def _ensure_clidriver_paths() -> None:
     """Register IBM clidriver DLL search paths on Windows."""
     if sys.platform != "win32":
         return
 
     # Check potential clidriver locations
-    candidates = []
+    candidates = [Path(__file__).resolve().parents[2] / "clidriver"]
     venv_site = Path(sys.executable).parent.parent / "Lib" / "site-packages" / "clidriver"
     if venv_site.is_dir():
         candidates.append(venv_site)
 
-    # Check env variables
-    env_home = os.environ.get("IBM_DB_HOME")
-    if env_home and Path(env_home).is_dir():
-        candidates.append(Path(env_home))
+    if not os.environ.get("UNSQL_BUNDLED_ENTRY"):
+        home = os.environ.get("IBM_DB_HOME")
+        if home and Path(home).is_absolute():
+            candidates.append(Path(home))
 
     for clidriver_path in candidates:
         if clidriver_path.is_dir():
-            dll_dirs = {x.parent for x in clidriver_path.rglob("*.dll")}
+            dll_dirs = sorted(
+                folder for folder in [clidriver_path / "bin", clidriver_path / "lib"]
+                if folder.is_dir()
+            )
+            if not dll_dirs:
+                continue
             for d in dll_dirs:
                 if hasattr(os, "add_dll_directory"):
                     with contextlib.suppress(Exception):
-                        os.add_dll_directory(str(d))
+                        _DLL_HANDLES.append(os.add_dll_directory(str(d)))
             current_path = os.environ.get("PATH", "")
             added_path = ";".join(str(d) for d in dll_dirs)
             if added_path not in current_path:

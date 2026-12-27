@@ -594,3 +594,14 @@ def test_cli_ui_subcommand_prints_startup_instructions() -> None:
     assert "UNSQL Terminal UI is a native Go client" in stdout_str
     assert "unsql-tui" in stdout_str
     assert "go -C clients/tui run ." in stdout_str
+
+@pytest.mark.parametrize("line", ["/workflow plan", "/mode plan"])
+def test_workflow_change_is_visible_before_the_next_input_frame(line):
+    service, adapter = _create_test_app_service(mode="build")
+    try:
+        server = UIServer(service, stdin=io.StringIO(), stdout=io.StringIO(), stderr=io.StringIO())
+        server._handle_command(CommandFrame(frame_id="f2", command_line=line))
+        assert server._worker_thread is None
+        assert service.get_status().workflow_mode == "plan"
+    finally:
+        adapter.disconnect()

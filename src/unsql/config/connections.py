@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import ipaddress
+import os
 import re
-import socket
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,6 +90,8 @@ class ConnectionDraft(BaseModel):
             path = Path(database).expanduser().resolve()
             if not database or not path.is_file():
                 raise ConnectionSetupError("Enter an existing database file, or use :memory: for a scratch session.")
+            if path.suffix.casefold() in {".duckdb", ".ddb"} and self.engine == "sqlite":
+                raise ConnectionSetupError("Select DuckDB for that file.")
             if self.engine == "access":
                 if path.suffix.lower() not in {".accdb", ".mdb"}:
                     raise ConnectionSetupError("Select an .accdb or .mdb file.")
@@ -133,13 +135,16 @@ class ConnectionDraft(BaseModel):
         if self.engine == "postgres":
             parameters = "?connect_timeout=5"
             if not local:
-                parameters += "&sslmode=verify-full&sslrootcert=system"
+                root = os.environ.get("PGSSLROOTCERT") or "system"
+                parameters += "&sslmode=verify-full&sslrootcert=" + quote(root, safe="")
         elif self.engine == "mssql" and not local:
             parameters = "?trust_server_certificate=false"
         elif self.engine == "clickhouse" and not local:
             port = self.port or 8443
             parameters = "?secure=true"
-        elif self.engine in {"mysql", "mariadb", "oracle", "db2"} and not local:
+        elif self.engine in {"mysql", "mariadb"} and not local:
+            parameters = "?tls=verify-full"
+        elif self.engine in {"oracle", "db2"} and not local:
             raise ConnectionSetupError("Use an environment-backed profile for this engine's remote TLS settings.")
         return f"{self.engine}://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{quote(database, safe='')}{parameters}"
 
@@ -152,27 +157,10 @@ def _require_driver(engine: str, option: EngineOption) -> None:
 
 
 def discover_local() -> list[dict[str, Any]]:
-    """Report candidate listeners on standard loopback ports without signing in."""
-    listening = set()
-    for port in _PROBE_PORTS:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.15):
-                listening.add(port)
-        except OSError:
-            continue
-    return [
-        {
-            "engine": engine,
-            "label": option.label,
-            "port": 3307 if engine == "mariadb" and 3307 in listening else option.port,
-            "installed": importlib.util.find_spec(option.driver) is not None,
-            "listener": option.port in listening or (engine == "mariadb" and 3307 in listening),
-            "can_browse": bool(option.catalog),
-            "initial_database": option.initial_database,
-        }
-        for engine, option in ENGINES.items()
-        if engine != "access" or sys.platform == "win32"
-    ]
+    """Inspect native drivers, process-owned ports and installed database services."""
+    from unsql.config.discovery import inspect_local  # noqa: PLC0415
+
+    return inspect_local(ENGINES, _PROBE_PORTS)
 
 
 def _native_vault() -> Any:

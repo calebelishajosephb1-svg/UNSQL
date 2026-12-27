@@ -280,3 +280,22 @@ func TestExportDialogNavigationAndSubmission(t *testing.T) {
 		t.Fatal("expected dialog to close without request on Esc")
 	}
 }
+
+func TestFilteredModelPagingUsesVisiblePositions(t *testing.T) {
+	menu := newPicker([]string{"skip", "item1", "item2", "item3", "item4", "item5"}, "Pick", "")
+	menu.FilterInput.SetValue("item")
+	menu.refilter()
+	menu.VisibleRows = 2
+	for _, c := range []struct {
+		key      rune
+		expected string
+	}{
+		{tea.KeyPgDown, "item3"}, {tea.KeyEnd, "item5"}, {tea.KeyPgUp, "item3"}, {tea.KeyHome, "item1"},
+	} {
+		menu.Update(tea.KeyPressMsg{Code: c.key})
+		item, _, _ := menu.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if item != c.expected || !strings.Contains(menu.render(65, 7), item) {
+			t.Fatal("paging selected an invisible or wrong item")
+		}
+	}
+}

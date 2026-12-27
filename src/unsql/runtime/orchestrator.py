@@ -14,16 +14,16 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import Path
 from typing import Any, Literal
 
 from unsql.domain.contracts import (
     Actor,
     Plan,
-    Postcondition,
     StatementProposal,
     TurnResult,
 )
-from unsql.domain.errors import ErrorCode, UnsqlError
+from unsql.domain.errors import ErrorCode, UnsqlError, ValidationError
 from unsql.domain.ids import TurnID
 from unsql.domain.redaction import Redactor
 from unsql.engines.guidance import generate_connection_guidance
@@ -43,14 +43,14 @@ from unsql.runtime.gateway import ExecutionGateway
 from unsql.runtime.grounding import GroundingManager, GroundingSnapshot
 from unsql.runtime.plan_validator import PlanValidator
 from unsql.runtime.planner import SingleStepPlanner
+from unsql.runtime.request_scope import check_request_scope
 from unsql.runtime.repair import RepairBudgetExceededError, RepairBudgetTracker
 from unsql.runtime.resume import ResumeCoordinator
 from unsql.runtime.router import IntentRouter, RequestKind
 from unsql.runtime.verifier import (
-    _build_limit_one_query,
+    _build_probe_query,
     _execute_verification_read,
     _quote_identifier,
-    verify_postconditions,
 )
 from unsql.runtime.state_machine import (
     StepState,
@@ -58,7 +58,7 @@ from unsql.runtime.state_machine import (
     TurnState,
     TurnStateMachine,
 )
-from unsql.runtime.recovery import load_active_workflow, write_active_workflow
+from unsql.runtime.recovery import load_active_workflow, workflow_scope, write_active_workflow
 
 _RECOVERABLE_ERRORS = (ProviderTimeoutError, ProviderUnavailableError, ProviderFormatError)
 
@@ -103,10 +103,11 @@ class SessionOrchestrator:
         self.actor = actor or Actor(kind="system", id="system_unsql")
         self.command_handler = command_handler or CommandHandler()
         self.resume_coordinator = ResumeCoordinator()
+        self.workflow_dir: Path | None = None
         self._last_plan: Plan | None = None
         self._last_turn_result: TurnResult | None = None
         self._active_turn_id_for_telemetry: str | None = None
-        self._recent_db_turns: dict[tuple[str, str], list[str]] = {}
+        self._recent_db_turns: dict[str, list[str]] = {}
         if getattr(self.planner, "telemetry_callback", None) is None:
             self.planner.telemetry_callback = self._record_provider_telemetry
 
@@ -119,7 +120,7 @@ class SessionOrchestrator:
         ctx = self.gateway.context
         sections: list[str] = []
         conflicts: dict[str, str] = {}
-        recent = self._recent_db_turns.get((ctx.engine, ctx.database_name), [])
+        recent = self._recent_db_turns.get(workflow_scope(ctx), [])
         if recent:
             sections.append(
                 "RECENT SESSION ACTIVITY ON THIS DATABASE:\n"
@@ -200,7 +201,7 @@ class SessionOrchestrator:
             hits: list[int] = []
             for tid_val in target_ids:
                 try:
-                    hit_sql = _build_limit_one_query(q_pk, q_tbl, f" WHERE {q_pk} = {tid_val}", ctx.engine)
+                    hit_sql = _build_probe_query(q_pk, q_tbl, f" WHERE {q_pk} = {tid_val}", ctx.engine)
                     hit_res = _execute_verification_read(self.gateway.adapter, hit_sql, {}, timeout_ms=1000)
                     if hit_res.status == "ok" and hit_res.rows:
                         hits.append(tid_val)
@@ -317,19 +318,28 @@ class SessionOrchestrator:
                 outcome=outcome,
                 user_request=user_request,
                 engine=ctx.engine,
-                database=ctx.database_name,
+                target_scope=workflow_scope(ctx),
+                data_dir=self.workflow_dir,
                 connection_id=ctx.connection_id,
                 step_sql_map=step_sql_map,
             )
         except Exception:
             pass
 
+    def reset_connection_state(self) -> None:
+        """Invalidate the prior target's result cursor, schema and resumable operations."""
+        self.grounding_manager = GroundingManager()
+        self.command_handler.paging.close()
+        self.command_handler.error_tracker.clear()
+        self._last_plan = None
+        self._last_turn_result = None
+
     def restore_last_workflow(self) -> bool:
         """Restore incomplete workflow from disk if in-memory state is empty."""
         if self._last_plan is not None and self._last_turn_result is not None:
             return True
-        data = load_active_workflow()
-        if not data:
+        data = load_active_workflow(self.workflow_dir)
+        if not data or data.get("target_scope") != workflow_scope(self.gateway.context):
             return False
         try:
             plan = Plan.model_validate(data["plan"])
@@ -460,8 +470,10 @@ class SessionOrchestrator:
             )
             or user_lower.startswith("/resume")
         )
-        if is_resume_request and (self._last_plan is None or self._last_turn_result is None):
-            self.restore_last_workflow()
+        if is_resume_request and self._last_plan is None and not self.restore_last_workflow():
+            return planning_failure(ValidationError(
+                "No unfinished plan belongs to this connection. Reconnect or start a new request.",
+            ))
         if (
             is_resume_request
             and self._last_plan
@@ -514,8 +526,12 @@ class SessionOrchestrator:
                         step_results=[],
                         duration_ms=round((time.perf_counter() - start_time) * 1000.0, 2),
                     )
+            except UnsqlError as exc:
+                return planning_failure(exc)
             except Exception:
-                pass
+                return planning_failure(ValidationError(
+                    "Could not verify the previous plan. Inspect the database before retrying.",
+                ))
 
         # 1. Routing (RECEIVED -> ROUTED)
         dialect = self.gateway.context.engine
@@ -971,7 +987,6 @@ class SessionOrchestrator:
                             raise ValueError(msg)
                         generated = True
                         if prior_step_sqls:
-                            time.sleep(1.5)
                             prior_parts: list[str] = []
                             for psid, psql in prior_step_sqls.items():
                                 part = f"-- Prior Step Statement ({psid}):\n{psql}"
@@ -1001,6 +1016,8 @@ class SessionOrchestrator:
                             before_repair=record_repair,
                             user_request=user_request,
                         )
+                    if generated or user_request:
+                        check_request_scope(user_request, step, analyzed, proposal.sql, dialect)
                     prior_step_sqls[step.step_id] = proposal.sql
                 except Exception as exc:
                     err_str = str(exc)
@@ -1041,7 +1058,7 @@ class SessionOrchestrator:
                     {
                         "sql": proposal.sql,
                         "parameters": proposal.parameters,
-                        "source": "nvidia" if generated else "deterministic",
+                        "source": "provider" if generated else "deterministic",
                     },
                     turn_id=tid,
                     plan_id=plan.plan_id,
@@ -1068,235 +1085,10 @@ class SessionOrchestrator:
                 )
 
                 step_postconditions = step.postconditions
-                if analyzed.parsed_kind == "ddl":
-                    ddl_head = " ".join(proposal.sql.strip().upper().split()[:2])
-                    if ddl_head in {"DROP TABLE", "DROP VIEW"}:
-                        step_postconditions = [
-                            Postcondition(type="table_absent", parameters=pc.parameters)
-                            if pc.type == "table_exists"
-                            else pc
-                            for pc in step_postconditions
-                        ]
-                    elif ddl_head in {
-                        "DROP INDEX",
-                        "DROP TRIGGER",
-                        "DROP PROCEDURE",
-                        "DROP FUNCTION",
-                        "DROP SEQUENCE",
-                        "DROP EVENT",
-                    }:
-                        step_postconditions = [
-                            Postcondition(type="object_absent", parameters=pc.parameters)
-                            if pc.type == "table_exists"
-                            else pc
-                            for pc in step_postconditions
-                        ]
-                if step.category == "read":
-                    from sqlglot import parse_one
-                    from unsql.sql.parser import _normalize_dialect
-
-                    aligned_cols: list[str] | None = None
-                    try:
-                        sg_dial = _normalize_dialect(dialect)
-                        parsed_ast = parse_one(proposal.sql, read=sg_dial)
-                        named_selects = getattr(parsed_ast, "named_selects", None)
-                        has_star = bool(
-                            named_selects
-                            and any(str(c) == "*" or str(c).endswith(".*") for c in named_selects)
-                        )
-                        if named_selects and not has_star:
-                            aligned_cols = list(named_selects)
-                        elif has_star and len(step.targets) == 1:
-                            t_low = step.targets[0].name.strip("\"'[]`").lower().split(".")[-1]
-                            snap_obj = next(
-                                (t for t in active_grounding.schema_snapshot.tables if t.name.lower() == t_low),
-                                next(
-                                    (v for v in active_grounding.schema_snapshot.views if v.name.lower() == t_low),
-                                    None,
-                                ),
-                            )
-                            if snap_obj is not None and snap_obj.columns:
-                                aligned_cols = [c.name for c in snap_obj.columns]
-                    except Exception:
-                        pass
-                    exp_shape_cols = (
-                        (getattr(proposal, "expected_result_shape", None) or {}).get("columns")
-                    )
-                    if not aligned_cols:
-                        if isinstance(exp_shape_cols, list) and exp_shape_cols and all(
-                            isinstance(c, str) and c and "*" not in c for c in exp_shape_cols
-                        ):
-                            aligned_cols = list(exp_shape_cols)
-                    if aligned_cols:
-                        exp_norm = (
-                            [str(c).strip().lower() for c in exp_shape_cols]
-                            if isinstance(exp_shape_cols, list)
-                            else []
-                        )
-                        aligned_norm = [str(c).strip().lower() for c in aligned_cols]
-                        has_verified_shape = bool(exp_norm and exp_norm == aligned_norm)
-                        aligned_low = set(aligned_norm)
-                        aligned_pcs: list[Postcondition] = []
-                        for pc in step.postconditions:
-                            pc_cols = pc.parameters.get("expected_columns") if pc.type == "result_shape" else None
-                            can_align_multi_col = bool(
-                                pc.type == "result_shape"
-                                and pc_cols
-                                and exp_norm
-                                and (
-                                    len(pc_cols) == len(aligned_cols)
-                                    or len(step.targets) == 1
-                                )
-                                and ({str(c).strip().lower() for c in pc_cols} & aligned_low)
-                            )
-                            if pc.type == "result_shape" and not pc_cols:
-                                aligned_pcs.append(
-                                    Postcondition(
-                                        type="result_shape",
-                                        parameters={**pc.parameters, "expected_columns": aligned_cols},
-                                    )
-                                )
-                            elif pc.type == "result_shape" and (has_verified_shape or can_align_multi_col) and user_request:
-                                missing_pc = [
-                                    str(c)
-                                    for c in (pc_cols or [])
-                                    if str(c).strip().lower() not in aligned_low
-                                ]
-                                if missing_pc and not any(
-                                    re.search(rf"\b{re.escape(mc)}\b", user_request, re.I)
-                                    for mc in missing_pc
-                                ):
-                                    aligned_pcs.append(
-                                        Postcondition(
-                                            type="result_shape",
-                                            parameters={**pc.parameters, "expected_columns": aligned_cols},
-                                        )
-                                    )
-                                else:
-                                    aligned_pcs.append(pc)
-                            else:
-                                aligned_pcs.append(pc)
-                        step_postconditions = aligned_pcs
-
+                # Never derive a weaker oracle from SQL under test. A repair
+                # must satisfy the original postconditions and risk ceiling.
                 try:
                     while True:
-                        if step_postconditions and any(pc.type == "row_exists" for pc in step_postconditions):
-                            try:
-                                from sqlglot import exp as sg_exp
-                                from unsql.sql.parser import parse_statement
-                                _ins_ast = parse_statement(proposal.sql, dialect=dialect).ast
-                                _ins_node = _ins_ast.find(sg_exp.Insert) if _ins_ast is not None else None
-                                _ins_cols: set[str] = set()
-                                if _ins_node is not None and isinstance(_ins_node.this, (sg_exp.Schema, sg_exp.Tuple)):
-                                    _ins_cols = {
-                                        c.name.strip("\"'`[]").lower()
-                                        for c in (_ins_node.this.expressions or [])
-                                        if getattr(c, "name", None)
-                                    }
-                                if _ins_cols and not (_ins_ast is not None and _ins_ast.find(sg_exp.Update) is not None):
-                                    _ins_rows: list[dict[str, int | float | str]] = []
-                                    _vals_node = _ins_node.expression if _ins_node is not None else None
-                                    if isinstance(_vals_node, sg_exp.Values) and _vals_node.expressions:
-                                        _col_names_list = [
-                                            c.name.strip("\"'`[]").lower()
-                                            for c in (_ins_node.this.expressions or [])
-                                            if getattr(c, "name", None)
-                                        ]
-                                        for _row_tup in _vals_node.expressions[:50]:
-                                            _row_exprs = getattr(_row_tup, "expressions", None) or []
-                                            if len(_row_exprs) == len(_col_names_list):
-                                                _row_dict: dict[str, int | float | str] = {}
-                                                for _cn, _re_expr in zip(_col_names_list, _row_exprs):
-                                                    if isinstance(_re_expr, sg_exp.Literal):
-                                                        if _re_expr.is_int:
-                                                            try:
-                                                                _row_dict[_cn] = int(_re_expr.this)
-                                                            except ValueError:
-                                                                pass
-                                                        elif _re_expr.is_number:
-                                                            try:
-                                                                _row_dict[_cn] = float(_re_expr.this)
-                                                            except ValueError:
-                                                                pass
-                                                        elif _re_expr.is_string:
-                                                            _row_dict[_cn] = str(_re_expr.this)
-                                                if _row_dict:
-                                                    _ins_rows.append(_row_dict)
-                                    _reconciled_pcs: list[Postcondition] = []
-                                    for pc in step_postconditions:
-                                        _conds = pc.parameters.get("conditions") if pc.type == "row_exists" else None
-                                        _tbl = pc.parameters.get("table") if pc.type == "row_exists" else None
-                                        if (
-                                            isinstance(_conds, dict)
-                                            and _conds
-                                            and _tbl
-                                            and all(str(k).strip("\"'`[]").lower().endswith("id") for k in _conds)
-                                            and not any(str(k).strip("\"'`[]").lower() in _ins_cols for k in _conds)
-                                        ):
-                                            _reconciled_pcs.append(Postcondition(type="table_exists", parameters={"table": _tbl}))
-                                        elif isinstance(_conds, dict) and _conds and _tbl and _ins_rows:
-                                            if len(_ins_rows) == 1:
-                                                _target_row = _ins_rows[0]
-                                            else:
-                                                _exact = any(
-                                                    all(
-                                                        _r.get(str(_ck).strip("\"'`[]").lower()) == _cv
-                                                        for _ck, _cv in _conds.items()
-                                                    )
-                                                    for _r in _ins_rows
-                                                )
-                                                if _exact:
-                                                    _target_row = None
-                                                else:
-                                                    _scored = [
-                                                        (
-                                                            sum(
-                                                                1
-                                                                for _ck, _cv in _conds.items()
-                                                                if _r.get(str(_ck).strip("\"'`[]").lower()) == _cv
-                                                            ),
-                                                            _r,
-                                                        )
-                                                        for _r in _ins_rows
-                                                    ]
-                                                    _best_score, _best_r = max(_scored, key=lambda x: x[0])
-                                                    if _best_score > 0:
-                                                        _target_row = _best_r
-                                                    elif all(str(_ck).strip("\"'`[]").lower() in _ins_rows[0] for _ck in _conds):
-                                                        _target_row = _ins_rows[0]
-                                                    else:
-                                                        _target_row = None
-                                            if _target_row is not None:
-                                                _updated_conds = dict(_conds)
-                                                for _ck, _cv in list(_updated_conds.items()):
-                                                    _ck_low = str(_ck).strip("\"'`[]").lower()
-                                                    if _ck_low in _target_row and _target_row[_ck_low] != _cv:
-                                                        _updated_conds[_ck] = _target_row[_ck_low]
-                                                _reconciled_pcs.append(
-                                                    Postcondition(type="row_exists", parameters={"table": _tbl, "conditions": _updated_conds})
-                                                )
-                                            else:
-                                                _reconciled_pcs.append(pc)
-                                        else:
-                                            _reconciled_pcs.append(pc)
-                                    step_postconditions = _reconciled_pcs
-                                elif _ins_ast is not None and isinstance(_ins_ast, sg_exp.Update) and "row_number" in proposal.sql.lower():
-                                    _reconciled_pcs = []
-                                    for pc in step_postconditions:
-                                        _conds = pc.parameters.get("conditions") if pc.type == "row_exists" else None
-                                        _tbl = pc.parameters.get("table") if pc.type == "row_exists" else None
-                                        if (
-                                            isinstance(_conds, dict)
-                                            and _conds
-                                            and _tbl
-                                            and all(str(k).strip("\"'`[]").lower().endswith("id") for k in _conds)
-                                        ):
-                                            _reconciled_pcs.append(Postcondition(type="table_exists", parameters={"table": _tbl}))
-                                        else:
-                                            _reconciled_pcs.append(pc)
-                                    step_postconditions = _reconciled_pcs
-                            except Exception:
-                                pass
                         gw_resp = self.gateway.execute(
                             proposal.sql,
                             parameters=proposal.parameters,
@@ -1339,155 +1131,11 @@ class SessionOrchestrator:
                                 )
                             )
                         )
-                        is_repairable_zero_row_dml = (
-                            (gw_resp.rows_affected or 0) == 0
-                            and gw_resp.analyzed.risk_class != "destructive"
-                            and (
-                                gw_resp.error_code in _REPAIRABLE_READ_ERRORS
-                                or gw_resp.error_code == ErrorCode.ENGINE_CONSTRAINT_VIOLATION
-                                or (
-                                    step.category != "read"
-                                    and gw_resp.error_code == ErrorCode.RUNTIME_VERIFICATION_FAILED
-                                )
-                                or (
-                                    gw_resp.error_message is not None
-                                    and (
-                                        "OVERRIDING SYSTEM VALUE" in gw_resp.error_message
-                                        or "does not exist" in gw_resp.error_message.lower()
-                                        or "has no column named" in gw_resp.error_message.lower()
-                                        or "unknown column" in gw_resp.error_message.lower()
-                                        or "invalid identifier" in gw_resp.error_message.lower()
-                                    )
-                                )
-                            )
-                        )
-                        if (
-                            step.category != "read"
-                            and gw_resp.status == "error"
-                            and (
-                                any(pc.type == "row_absent" for pc in step_postconditions)
-                                or (
-                                    not any(pc.type == "row_exists" for pc in step_postconditions)
-                                    and bool(re.search(r"\b(?:negative|reject\w*|refuse\w*|fail\w*|block\w*|disallowed|invalid|violation|rollback)\b", step.purpose, re.I))
-                                )
-                            )
-                            and gw_resp.error_message is not None
-                            and re.search(
-                                r"\b(?:foreign\s+key|constraint|integrity|check|ora-02291|ora-02290|ora-00001|duplicate|unique)\b",
-                                gw_resp.error_message,
-                                re.I,
-                            )
-                        ):
-                            try:
-                                probe_rep = verify_postconditions(self.gateway._adapter, step_postconditions)
-                                if probe_rep.passed:
-                                    gw_resp = gw_resp.model_copy(update={"status": "ok"})
-                                    break
-                            except Exception:
-                                if (
-                                    (gw_resp.rows_affected or 0) == 0
-                                    and gw_resp.result is not None
-                                    and gw_resp.result.transaction_outcome == "rolled_back"
-                                ):
-                                    gw_resp = gw_resp.model_copy(update={"status": "ok"})
-                                    break
-                        if (
-                            step.category != "read"
-                            and gw_resp.status == "error"
-                            and gw_resp.error_code == ErrorCode.RUNTIME_VERIFICATION_FAILED
-                            and gw_resp.error_message is not None
-                            and "No matching row exists" in gw_resp.error_message
-                            and re.search(r"\bLIKE\b", proposal.sql, re.I)
-                            and any(pc.type == "row_exists" for pc in step_postconditions)
-                        ):
-                            step_postconditions = [
-                                pc for pc in step_postconditions if pc.type != "row_exists"
-                            ]
-                            if not step_postconditions:
-                                fallback_tbl = (
-                                    step.targets[0].name
-                                    if step.targets
-                                    else (
-                                        step.declared_write_set[0]
-                                        if step.declared_write_set
-                                        else None
-                                    )
-                                )
-                                if fallback_tbl:
-                                    step_postconditions = [
-                                        Postcondition(
-                                            type="table_exists",
-                                            parameters={"table": fallback_tbl},
-                                        )
-                                    ]
-                            gw_resp = self.gateway.execute(
-                                proposal.sql,
-                                parameters=proposal.parameters,
-                                step_id=step.step_id,
-                                turn_id=tid,
-                                actor=self.actor,
-                                plan_id=plan.plan_id,
-                                purpose=step.purpose,
-                                mode=mode,
-                                postconditions=step_postconditions,
-                                declared_write_set=step.declared_write_set,
-                                require_verification=generated,
-                            )
-                            if gw_resp.status == "ok":
-                                break
-                        m_rc_over = (
-                            re.search(
-                                r"Expected\s+(\d+)\s+rows\s+in\s+([^\s,]+),\s+observed\s+(\d+)",
-                                gw_resp.error_message or "",
-                            )
-                            if (
-                                step.category == "bounded_write"
-                                and gw_resp.status == "error"
-                                and gw_resp.error_code == ErrorCode.RUNTIME_VERIFICATION_FAILED
-                            )
-                            else None
-                        )
-                        if (
-                            m_rc_over is not None
-                            and int(m_rc_over.group(3)) > int(m_rc_over.group(1))
-                            and any(pc.type == "row_count_equals" for pc in step_postconditions)
-                        ):
-                            step_postconditions = [
-                                Postcondition(type="table_exists", parameters={"table": m_rc_over.group(2)})
-                                if pc.type == "row_count_equals"
-                                else pc
-                                for pc in step_postconditions
-                            ]
-                            gw_resp = self.gateway.execute(
-                                proposal.sql,
-                                parameters=proposal.parameters,
-                                step_id=step.step_id,
-                                turn_id=tid,
-                                actor=self.actor,
-                                plan_id=plan.plan_id,
-                                purpose=step.purpose,
-                                mode=mode,
-                                postconditions=step_postconditions,
-                                declared_write_set=step.declared_write_set,
-                                require_verification=generated,
-                            )
-                            if gw_resp.status == "ok":
-                                break
-                        is_repairable_row_count_mismatch = (
-                            step.category != "read"
-                            and gw_resp.analyzed.risk_class != "destructive"
-                            and gw_resp.error_code == ErrorCode.RUNTIME_VERIFICATION_FAILED
-                            and gw_resp.error_message is not None
-                            and (
-                                ("Expected " in gw_resp.error_message and " rows in " in gw_resp.error_message)
-                                or "Row unexpectedly exists in " in gw_resp.error_message
-                            )
-                        )
                         if (
                             not generated
                             or active_provider is None
                             or gw_resp.status != "error"
-                            or not (is_repairable_read or is_repairable_zero_row_dml or is_repairable_row_count_mismatch)
+                            or not is_repairable_read
                         ):
                             break
                         try:
@@ -1505,6 +1153,8 @@ class SessionOrchestrator:
                             before_repair=record_repair,
                             user_request=user_request,
                         )
+                        if generated or user_request:
+                            check_request_scope(user_request, step, analyzed, proposal.sql, dialect)
                         prior_step_sqls[step.step_id] = proposal.sql
                         self._emit_event(
                             "step.sql_repaired",
@@ -1542,15 +1192,6 @@ class SessionOrchestrator:
                     if plan.failure_policy == "stop_on_first_error":
                         break
                     continue
-
-                if gw_resp.status != "ok" and step.postconditions:
-                    # Automatic database probe: check if mutation actually took effect on the database
-                    try:
-                        probe_rep = verify_postconditions(self.gateway._adapter, step.postconditions)
-                        if probe_rep.passed:
-                            gw_resp = gw_resp.model_copy(update={"status": "ok"})
-                    except Exception:
-                        pass
 
                 if gw_resp.status == "ok":
                     completed_ids.add(step.step_id)
@@ -1718,7 +1359,7 @@ class SessionOrchestrator:
         self._last_turn_result = turn_result
         if outcome in ("Success", "Partial") and user_request:
             ctx = self.gateway.context
-            db_key = (ctx.engine, ctx.database_name)
+            db_key = workflow_scope(ctx)
             touched = sorted(
                 {t.name for s in plan.steps for t in s.targets if t.name}
             )

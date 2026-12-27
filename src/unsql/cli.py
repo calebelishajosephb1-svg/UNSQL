@@ -402,7 +402,7 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
             connection_id=ConnectionID.generate().value,
             engine="access",
             server_version="16.0",
-            database_name=target_db,
+            database_name=access_cfg.database_path,
             schema_name="default",
             role_name="admin",
             read_only=access_cfg.read_only,
@@ -452,14 +452,19 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         return adapter
 
     # Snowflake detection
-    if target_db.startswith("snowflake://") or scheme == "snowflake":
+    if target_db.startswith("snowflake://") and target_db != "snowflake://static":
+        raise ConfigurationError(
+            "A live Snowflake connection is unavailable. Use snowflake://static for an isolated simulation.",
+            error_code=ErrorCode.CONFIG_INVALID,
+        )
+    if target_db == "snowflake://static":
         from unsql.engines.snowflake import SnowflakeEngineAdapter  # noqa: PLC0415
 
         ctx = ConnectionContext(
             connection_id=ConnectionID.generate().value,
             engine="snowflake",
-            server_version="8.0.0",
-            database_name=target_db,
+            server_version="simulated",
+            database_name="static (SQLite simulation)",
             schema_name="PUBLIC",
             role_name="default",
             read_only=False,
@@ -514,16 +519,22 @@ def _open_app_service(
     database_path: str | None, mode: WorkflowMode, actor: Actor, *, remember_model: bool = False
 ) -> Iterator[AppService]:
     from unsql.providers.adapters import resolve_provider_for_model  # noqa: PLC0415
+    from unsql.providers.profile import ProviderStore  # noqa: PLC0415
 
     adapter = _create_default_adapter(database_path)
     try:
         session_id = SessionID.generate().value
         managed = load_managed_policy()
         data_dir = get_default_user_data_dir()
+        store = ProviderStore(data_dir)
+        # A locked vault must not redirect a request to a different provider.
+        profile_selected = bool(store.selected())
         model_name = last_model(data_dir) if remember_model else ""
-        provider = resolve_provider_for_model(model_name) if model_name else None
+        provider = store.restore() if profile_selected else (
+            resolve_provider_for_model(model_name) if model_name else None
+        )
         fallback_model = os.getenv("UNSQL_MODEL", "").strip()
-        if provider is None and fallback_model and fallback_model != model_name:
+        if not profile_selected and provider is None and fallback_model and fallback_model != model_name:
             provider = resolve_provider_for_model(fallback_model)
         redactor = provider.redactor if provider is not None else Redactor()
         event_bus = EventBus(redactor)
@@ -548,6 +559,8 @@ def _open_app_service(
                 user_data_dir=data_dir,
                 remember_model=remember_model,
             )
+            if profile_selected and provider is None:
+                service.startup_notice = "Provider unavailable. Unlock the OS keychain or open /model to reconnect."
             try:
                 yield service
             finally:
@@ -708,6 +721,7 @@ def _handle_ui_server(
             )
             app_service.database_connected = False
             app_service.startup_notice = "Could not open the startup database. Press Ctrl+O to configure a connection."
+        provider_notice = app_service.startup_notice
         app_service.local_connections = LocalConnections(
             app_service.user_data_dir, _create_default_adapter
         )
@@ -732,6 +746,21 @@ def _handle_ui_server(
                 "startup", partial(_create_default_adapter, db_path)
             )
             app_service.external_connection_profiles.add("startup")
+        if not db_path:
+            # No accidental fallback to writable scratch or to an external
+            # environment profile that happens to shadow a saved alias.
+            preferred = app_service.local_connections.startup_alias()
+            if preferred:
+                app_service.database_connected = False
+                if (
+                    preferred in app_service.external_connection_profiles
+                    or preferred not in app_service.connection_profiles
+                    or not app_service.activate_profile(preferred).success
+                ):
+                    notice = "Saved database unavailable. Open /connect to retry or switch profiles."
+                else:
+                    notice = f"Connected to saved profile {preferred}."
+                app_service.startup_notice = " ".join(filter(None, (provider_notice, notice)))
         return run_ui_server(
             app_service,
             stdin=stdin,
@@ -749,6 +778,8 @@ def _open_connection_profile(variable: str) -> EngineAdapter:
             "then retry.",
             error_code=ErrorCode.CONFIG_INVALID,
         )
+    if not target.strip():
+        raise ConfigurationError("The selected connection reference is empty.")
     return _create_default_adapter(target)
 
 

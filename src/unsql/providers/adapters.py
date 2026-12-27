@@ -233,6 +233,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             headers=headers,
             timeout=timeout,
             transport=self.transport,
+            trust_env=False,
+            follow_redirects=False,
         )
 
     def _build_payload(self, request: GenerationRequest) -> dict[str, Any]:
@@ -529,6 +531,8 @@ class AnthropicAdapter(ProviderAdapter):
             headers=headers,
             timeout=timeout,
             transport=self.transport,
+            trust_env=False,
+            follow_redirects=False,
         )
 
     def _build_payload(self, request: GenerationRequest) -> dict[str, Any]:

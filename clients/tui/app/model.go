@@ -144,6 +144,7 @@ type Model struct {
 	ActivePlan                     []PlanStep
 	PendingApproval                *ApprovalState
 	ActiveModelPicker              *ModelPickerState
+	ProviderSetup                  *providerSetup
 	ActiveProfilePicker            *ModelPickerState
 	ConnectionSetup                *connectionSetup
 	ActiveConnectionForm           *ConnectionFormState
@@ -300,7 +301,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case showEnvironmentModels:
+		m.ActiveModelPicker = NewModelPickerState(nil)
+		return m, nil
 	case setupClipboardMsg:
+		if setup := m.ProviderSetup; setup != nil {
+			if setup.request == "" && setup.catalog == nil && len(setup.fields) != 0 &&
+				msg.field == &setup.fields[setup.focus] {
+				var cmd tea.Cmd
+				msg.field.input, cmd = msg.field.input.Update(msg.contents)
+				return m, cmd
+			}
+			return m, nil
+		}
 		setup := m.ConnectionSetup
 		if setup != nil && setup.request == "" && len(setup.fields) > 0 &&
 			msg.field == &setup.fields[setup.focus] && setup.databases == nil {
@@ -323,6 +336,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		key := ""
 		if pressed, ok := msg.(tea.KeyPressMsg); ok {
 			key = pressed.String()
+		}
+		if m.ProviderSetup != nil && m.PendingApproval == nil {
+			if key == "ctrl+c" {
+				m.ProviderSetup = nil
+				m.Done = true
+				return m, tea.Quit
+			}
+			close, command := m.ProviderSetup.update(msg, key, m.Sess)
+			if close {
+				m.ProviderSetup = nil
+			}
+			return m, command
 		}
 		if m.ConnectionSetup != nil && m.PendingApproval == nil {
 			if key == "ctrl+c" {
@@ -362,6 +387,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if key == "ctrl+c" {
 				m.Done = true
 				return m, tea.Quit
+			}
+			if key == "ctrl+n" || key == "f2" {
+				m.ActiveModelPicker = nil
+				m.ProviderSetup = &providerSetup{}
+				return m, m.ProviderSetup.send(m.Sess, "list")
 			}
 			selectedModel, closed, cmd := m.ActiveModelPicker.Update(msg)
 			if selectedModel != "" {
@@ -693,8 +723,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch key {
 		case "ctrl+m", "f6":
-			m.openModels()
-			return m, nil
+			cmd := m.openModels()
+			return m, cmd
 
 		case "f5":
 			if m.HandshakeDone && m.State != StateDisconnected && !m.InFlightTurn {
@@ -820,8 +850,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, cmd
 
 				case bare == "model":
-					m.openModels()
-					return m, nil
+					cmd := m.openModels()
+					return m, cmd
 
 				case bare == "export" || bare == "to_csv" || bare == "to-csv":
 					m.ActiveExportDialog = NewExportDialogState(m.getLastSelectQuery(), "export.csv")
@@ -845,7 +875,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case strings.HasPrefix(bare, "set apikey") || strings.HasPrefix(bare, "set api-key"):
 					m.CommandPanel = &commandPanel{
 						command: "Provider credentials",
-						output:  "Set a provider environment variable or keyring reference locally, then use /model.",
+						output:  "Open /model and choose Add an AI provider. Paste the key in the masked field.",
 						ok:      true,
 					}
 					return m, nil
@@ -1045,6 +1075,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Frame == nil {
 			return m, waitForFrameCmd(m.Sess.Incoming())
 		}
+		if event, ok := msg.Frame.(*protocol.EventFrame); ok && event.EventType == "profile_result" &&
+			m.InFlightTurn && m.ActiveRequestID != "" && event.Payload["request_id"] == m.ActiveRequestID &&
+			event.Payload["open_setup"] == true {
+			m.CommandPanel = nil
+			cmd := m.startConnectionSetup()
+			m.ConnectionSetup.initialAlias, _ = event.Payload["alias"].(string)
+			return m, tea.Batch(waitForFrameCmd(m.Sess.Incoming()), cmd)
+		}
 		m.handleCoreFrame(msg.Frame)
 		return m, waitForFrameCmd(m.Sess.Incoming())
 
@@ -1096,6 +1134,7 @@ func (m *Model) disconnectCore(reason string) {
 	m.ActiveModelPicker = nil
 	m.ActiveProfilePicker = nil
 	m.ConnectionSetup = nil
+	m.ProviderSetup = nil
 	m.ActiveConnectionForm = nil
 	m.ActiveExportDialog = nil
 	m.CommandPanel = nil
@@ -1153,10 +1192,17 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		m.Grid.WorkflowMode = f.Mode
 		m.AccessLevel = f.AccessLevel
 		m.ActiveModel = f.ActiveModel
-		if m.Stage == StageHome && f.StepSummary != nil &&
-			(strings.HasPrefix(*f.StepSummary, "Could not open the startup") ||
-				strings.HasPrefix(*f.StepSummary, "UNSQL_CONNECTION_PROFILES is invalid")) {
-			m.OutcomeMessage = *f.StepSummary
+		if m.Stage == StageHome && f.StepSummary != nil {
+			note := *f.StepSummary
+			switch {
+			case strings.HasPrefix(note, "Connected to saved profile "):
+				m.OutcomeMessage, m.LastOutcome = note, OutcomeSuccess
+			case strings.HasPrefix(note, "Could not open the startup"),
+				strings.HasPrefix(note, "UNSQL_CONNECTION_PROFILES is invalid"),
+				strings.HasPrefix(note, "Saved database unavailable."),
+				strings.HasPrefix(note, "Provider unavailable."):
+				m.OutcomeMessage, m.LastOutcome = note, OutcomeFailed
+			}
 		}
 		if f.Engine != "" || f.DatabaseName == "(none)" {
 			m.EngineName, m.EngineVersion, m.DatabaseUser = f.Engine, f.EngineVersion, f.DatabaseUser
@@ -1461,6 +1507,17 @@ func (m *Model) processEventFrame(f *protocol.EventFrame) {
 			Deletions: dels,
 			Expanded:  true,
 		})
+
+	case "provider_setup_result":
+		if m.ProviderSetup == nil || f.Payload["request"] != m.ProviderSetup.request {
+			return
+		}
+		if chosen, _ := f.Payload["selected"].(bool); chosen {
+			m.OutcomeMessage, _ = f.Payload["message"].(string)
+			m.ProviderSetup = nil
+			return
+		}
+		m.ProviderSetup.receive(f.Payload)
 
 	case "connection_setup_result":
 		if m.ConnectionSetup == nil || f.Payload["request"] != m.ConnectionSetup.request {
