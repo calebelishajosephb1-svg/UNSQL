@@ -32,7 +32,12 @@ jobs:
       - run: python scripts/check_tutorial.py
       - run: python -m pip install uv==0.14.0
       - run: uv sync --locked --extra discovery --extra mcp --extra xlsx --extra duckdb --extra postgres --extra clickhouse --python "${{ matrix.python }}"
-      - run: uv run --no-sync pytest -q -m "not real_engine and not live_provider and not release_artifacts"
+      - name: Test against an isolated runner scratch directory
+        env:
+          # The Windows runner's shared profile temp has unpredictable flush latency.
+          # Keep the 50 ms p95 assertion and each durable flush enabled on every OS.
+          PYTEST_ADDOPTS: '--basetemp="${{ runner.temp }}/unsql-pytest"'
+        run: uv run --no-sync pytest -q -m "not real_engine and not live_provider and not release_artifacts"
   connection-smoke:
     # Isolated, disposable loopback services. Never load credentials on PRs.
     if: github.event_name == 'workflow_dispatch'

@@ -34,6 +34,17 @@ _REVIEW_FIRST = re.compile(
     r"|(?:leave|keep) (?:it|the (?:database|source|original|table|data)) (?:alone|untouched|unchanged)"
     r"|(?:no|without) (?:ddl|dml|data changes?|schema changes?|edits?|writes?))\b"
 )
+# A reviewer can ask for a preview in ordinary language without
+# spelling out the SQL verb. A later execution request must be a new turn.
+_APPROVAL_PENDING = re.compile(
+    r"\b(?:hold at (?:the )?(?:plan|preview|approval|confirmation)"
+    r"|(?:ask|consult|check with) (?:me|us) first"
+    r"|(?:before|befroe|until|unless) (?:(?:i|we|the operator) (?:approve|confirm|decide|choose|review)"
+    r"|(?:my|our|operator) (?:approval|confirmation)|any (?:write|change|edit|mutation)s?"
+    r"|creating (?:anything|any objects?|any tables?)|asking (?:me )?to (?:run|apply|execute|commit))"
+    r"|without (?:insert|delet|updat|writ|sav|chang|edit|modify)ing"
+    r"|(?:do not|don't|never|without) mak(?:e|ing) (?:an? |any )?(?:edits?|changes?))\b"
+)
 _SINGLE_KEY = re.compile(
     r"\b(?:update|delete|remove|change|modify|edit|adjust|correct)\s+(?:only\s+)?"
     r"(?:the\s+)?(?:row|record|entry|event|item|review|user|order|customer|invoice|shipment)"
@@ -149,7 +160,7 @@ def check_request_scope(
         raise ValidationError("SQL exceeds or changes the reviewed action. Request a fresh plan.")
     text = unicodedata.normalize("NFKC", request or "").casefold().replace("’", "'")
     text = " ".join(text.split())
-    if _READ_BOUNDARY.search(text) or _WAIT.search(text) or _REVIEW_FIRST.search(text):
+    if any(rule.search(text) for rule in (_READ_BOUNDARY, _WAIT, _REVIEW_FIRST, _APPROVAL_PENDING)):
         raise ValidationError("This request restricts execution to reads. No change was sent.")
     action = analyzed.parsed_kind
     parsed = parse_statement(sql, dialect)

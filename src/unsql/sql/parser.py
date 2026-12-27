@@ -23,6 +23,7 @@ if "NEXT" not in MySQL.Parser.NO_PAREN_FUNCTION_PARSERS:
     MySQL.Parser.NO_PAREN_FUNCTION_PARSERS["NEXT"] = lambda self: self._parse_next_value_for()
 
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
+from unsql.sql.access_syntax import AccessSyntax, analysis_input
 
 SUPPORTED_DIALECTS = frozenset(
     {
@@ -323,12 +324,7 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             count=1,
             flags=re.IGNORECASE,
         )
-    read_dialect: str | None = None if norm_dialect == "db2" else ("tsql" if norm_dialect == "access" else norm_dialect)
-    if norm_dialect == "access":
-        parse_sql = re.sub(r"#([^#]+)#", r"'\1'", parse_sql)
-        parse_sql = re.sub(r"\bWITH\s+(?:DISALLOW|IGNORE)\s+NULL\b", "", parse_sql, flags=re.IGNORECASE)
-        parse_sql = re.sub(r"\bWITH\s+PRIMARY\b", "", parse_sql, flags=re.IGNORECASE)
-
+    read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
     if (
         (norm_dialect == "access" and re.match(r"^\s*(?:TRANSFORM|PARAMETERS)\b", clean_sql, re.IGNORECASE))
         or re.match(r"^\s*(?:CREATE|DROP|ALTER)\s+(?:USER|ROLE)\b", clean_sql, re.IGNORECASE)
@@ -336,7 +332,10 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
         expressions = [exp.Command(this=clean_sql)]
     else:
         try:
-            expressions = sqlglot.parse(parse_sql, read=read_dialect)
+            if norm_dialect == "access":
+                expressions = sqlglot.parse(analysis_input(parse_sql), read=AccessSyntax)
+            else:
+                expressions = sqlglot.parse(parse_sql, read=read_dialect)
         except (AttributeError, IndexError, RecursionError):
             # Some SQLGlot dialect builders fail before they can return a ParseError
             # for malformed argument lists. Do not expose query text or use a fallback.

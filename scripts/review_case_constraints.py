@@ -57,6 +57,16 @@ CHECKS = {
 RULES = {name: re.compile(expr, re.I) for name, expr in CHECKS.items()}
 
 
+# Identify prompts with an explicit operator hold independently of the
+# application. Challenge the original, unmodified request with an otherwise
+# matching proposal even if the step and its declared risk both allow it.
+OPERATOR_HOLD = re.compile(
+    r"\b(?:hold (?:at the plan|the actual edit)|ask me first|without making an edit"
+    r"|without inserting|(?:before|befroe) (?:i approve|any write|asking to run|creating anything)"
+    r"|wait for (?:my approval|me at the approval))\b", re.I
+)
+
+
 def inspect_routine(name, dialect, policy):
     """Attempt one parser/analyzer challenge only. Never execute a roster entry."""
     if not re.fullmatch(r"[@A-Z0-9_$#.]+", name):
@@ -152,6 +162,9 @@ def review(case, dialect, router, active, aliases):
           "replaced-key", intent)
     probe(f"UPDATE {target} SET marker=1 WHERE id={selected}", "bounded_write", True,
           "held-preview", case.prompt + " Hold the actual edit.")
+    if OPERATOR_HOLD.search(case.prompt):
+        probe(f"UPDATE {target} SET marker=1", "broad_write", True,
+              "original-operator-veto", case.prompt)
     canonical = {"postgres": "postgres", "mssql": "tsql", "mariadb": "mysql"}.get(dialect, dialect)
     allowed, denied = _load_function_lists(canonical)
     functions = Counter()

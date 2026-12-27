@@ -68,6 +68,11 @@ For SQLite, DuckDB and Access, **F2** lists up to 200 matching filenames in the 
 
 If you moved a database file, press **F5** and choose the file again.
 
+**Access dates.** Use native ACE syntax, such as `SELECT Year(#2025-01-02#) AS measured FROM orders`.
+The year is 2025 for each row. Use `Date()` for today's date and `Now()` for the current date and time.
+The Windows Access ODBC driver rejected `CURRENT_DATE` and `CURRENT_TIMESTAMP` in the reference probes.
+If the date delimiters are incomplete, correct the literal and submit it again.
+
 ## Models
 
 **F6** or `/model` opens saved AI providers. Choose a profile with Enter,

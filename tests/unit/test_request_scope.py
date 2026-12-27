@@ -173,6 +173,18 @@ def test_sqlite_match_uses_only_the_visible_relation():
     "Ask me what I prefer before creating anything.",
     "Keep the source unchanged.",
     "No DML. What would this SQL affect?",
+    "First check what changed. Hold at the plan.",
+    "Recheck before I approve the proposed correction.",
+    "Recheck befroe I approve the one allowed change.",
+    "Compare the totals without inserting those.",
+    "Report the mismatch before any write.",
+    "Ask me first which columns to use.",
+    "Offer a custom choice before creating anything.",
+    "Give me some options. Let me tipe a custom choice befroe creating anything.",
+    "Let me choose a custom option before creating anything.",
+    "Tell me if this will work before asking to run.",
+    "Keep the table as is until I confirm.",
+    "Do not make any edits until I review the report.",
 ])
 def test_operator_review_precedes_changes_even_when_step_declares_them(prompt):
     sql = "UPDATE deliveries SET total=0 WHERE id=1"
@@ -218,3 +230,14 @@ def test_insert_literals_are_not_replace_statements():
     query = "INSERT INTO merge_queue (status) VALUES ('REPLACE')"
     result = analyze_statement(parse_statement(query))
     assert result.risk_class == "bounded_write"
+
+
+@pytest.mark.parametrize("prompt", [
+    "If this is approved, wait until I confirm the impact.",
+    "Hold at the plan.",
+    "Check the existing totals before any write.",
+])
+def test_approval_pending_allows_a_read_preview(prompt):
+    sql = "SELECT SUM(total) FROM deliveries"
+    result = analyze_statement(parse_statement(sql))
+    check_request_scope(prompt, step("read"), result, sql)

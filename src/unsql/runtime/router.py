@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from unsql.sql.access_syntax import AccessSyntax, analysis_input
+
 _MIN_CLARIFICATION_WORDS = 2
 _MAX_REQUEST_CHARS = 32_768
 _CONTROL_CHAR_BOUND = 32
@@ -27,7 +29,6 @@ _SQLGLOT_DIALECTS: dict[str, str | None] = {
     "mssql": "tsql",
     "mariadb": "mysql",
     "db2": None,
-    "access": "tsql",
 }
 _SQL_FENCE = re.compile(r"\A\s*```(?:sql)?\s*([\s\S]*?)\s*```\s*\Z", re.IGNORECASE)
 _SQL_PREFIX = re.compile(
@@ -390,7 +391,10 @@ class IntentRouter:
             parsed = None
             if _SQL_PREFIX.match(sql_target):
                 read = _SQLGLOT_DIALECTS.get(dialect, dialect) if dialect else None
-                parsed = sqlglot.parse_one(sql_target, read=read)
+                if dialect == "access":
+                    parsed = sqlglot.parse_one(analysis_input(sql_target), read=AccessSyntax)
+                else:
+                    parsed = sqlglot.parse_one(sql_target, read=read)
             # SQLGlot accepts MySQL's DELETE target syntax in a PostgreSQL parse.
             if dialect == "postgres" and isinstance(parsed, exp.Delete) and parsed.this is False:
                 parsed = None
@@ -447,7 +451,13 @@ class IntentRouter:
                 reasoning="SQL parser could not construct a complete statement",
             )
         except SqlglotError:
-            pass
+            if dialect == "access" and ("#" in sql_target or sql_fence):
+                return RoutingDecision(
+                    kind=RequestKind.CLARIFICATION_NEEDED,
+                    normalized_query="",
+                    clarification_question="Check the Access SQL and #date# delimiters, then retry.",
+                    reasoning="Access SQL could not be parsed locally",
+                )
 
         # 3. Connection troubleshooting
         if any(pat.search(clean) for pat in _CONN_PATTERNS):

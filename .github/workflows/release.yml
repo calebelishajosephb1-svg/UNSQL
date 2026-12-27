@@ -8,7 +8,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # Keep tag publishing serialized. An older dry run must not occupy
+  # the release lock for a different candidate revision.
+  group: release-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.sha || 'publish' }}
   cancel-in-progress: false
 
 jobs:

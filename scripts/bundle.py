@@ -28,6 +28,11 @@ def run(*args: str | Path) -> None:
 
 
 def remove_driver_diagnostics(vendor: Path) -> None:
+    """Remove IBM build logs and the standalone login example before staging."""
+    for suffix in ("sh", "bat"):
+        example = vendor / "clidriver" / "scripts" / ("testconnection." + suffix)
+        if example.is_file() and not example.is_symlink() and example.resolve().is_relative_to(vendor):
+            example.unlink()
     for directory in ("db2", "db2dump"):
         log = vendor / "clidriver" / directory / "db2diag.log"
         if log.is_file() and not log.is_symlink() and log.resolve().is_relative_to(vendor):
