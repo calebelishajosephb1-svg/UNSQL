@@ -27,6 +27,13 @@ def run(*args: str | Path) -> None:
     subprocess.run(args, cwd=ROOT, check=True)
 
 
+def remove_driver_diagnostics(vendor: Path) -> None:
+    for directory in ("db2", "db2dump"):
+        log = vendor / "clidriver" / directory / "db2diag.log"
+        if log.is_file() and not log.is_symlink() and log.resolve().is_relative_to(vendor):
+            log.unlink()
+
+
 def build(app: Path) -> None:
     from build_release import verify_release_go_version, verify_version_consistency
 
@@ -70,6 +77,9 @@ def build(app: Path) -> None:
     vendor = app / "vendor"
     run("uv", "pip", "install", "--python", python, "--target", vendor, "--only-binary", ":all:",
         "--require-hashes", "-r", requirements)
+    # The pinned IBM CLI wheels ship build-machine diagnostics on three
+    # platforms. Strip only those payloads immediately after installation.
+    remove_driver_diagnostics(vendor)
     # A tracked source allowlist excludes local state, scratch files and fixtures.
     for rel in subprocess.check_output(["git", "ls-files", "src/unsql"], cwd=ROOT, text=True).splitlines():
         source = Path(rel)
@@ -100,6 +110,7 @@ def build(app: Path) -> None:
             new = userinfo.sub(r"\1", old)
             compile(new, filename, "exec")
             path.write_text(new, encoding="utf-8")
+    run(python, "-I", "-S", "-B", app / "entry.py", "--version")
     for path in list(app.rglob("*")):
         if path.is_symlink():
             if not path.resolve().is_relative_to(app) or os.path.isabs(os.readlink(path)):
@@ -109,7 +120,6 @@ def build(app: Path) -> None:
             ".pyo", ".pfx", ".accdb", ".mdb", ".bak", ".kdbx", ".dmp",
         } or path.name in {".npmrc", ".pypirc", "direct_url.json"}):
             raise ValueError(f"Forbidden file in runtime: {path.relative_to(app)}")
-    run(python, "-I", "-S", "-B", app / "entry.py", "--version")
 
 
 def main() -> None:
