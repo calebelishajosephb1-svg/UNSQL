@@ -31,7 +31,7 @@ class AccessSyntax(TSQL):
 _TOKEN = re.compile(
     r"""'(?:''|[^'])*'|"(?:""|[^"])*"|\[(?:\]\]|[^\]])*\]|--[^\r\n]*|/\*.*?\*/"""
     r"|(?P<index_option>(?i:\bWITH\s+(?:(?:DISALLOW|IGNORE)\s+NULL|PRIMARY)\b))"
-    r"|(?P<date>#[0-9][0-9: ./-]{0,34}(?:[aApP][mM])?#)|(?P<invalid>#)",
+    r"|(?P<date>#[0-9][0-9: ./-]{0,34}(?:[aApP][mM])?#)|(?P<invalid>#)|(?P<boundary>;)",
     re.S,
 )
 
@@ -50,3 +50,17 @@ def analysis_input(sql: str) -> str:
         return match[0]
 
     return _TOKEN.sub(literal, sql)
+
+
+def native_fragments(sql: str) -> list[str]:
+    """Split only on unquoted ACE separators, retaining executable source text."""
+    start = 0
+    result = []
+    for token in _TOKEN.finditer(sql):
+        if token.lastgroup == "boundary":
+            if fragment := sql[start:token.start()].strip():
+                result.append(fragment)
+            start = token.end()
+    if fragment := sql[start:].strip():
+        result.append(fragment)
+    return result

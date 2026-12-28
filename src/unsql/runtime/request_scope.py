@@ -53,28 +53,54 @@ _SINGLE_KEY = re.compile(
 )
 
 
-def _has_key_bound(predicate: exp.Expression | None, name: str, value: int) -> bool:
-    """Demand the literal key as a necessary predicate, not merely a token in SQL."""
-    while isinstance(predicate, exp.Paren):
-        predicate = predicate.this
-    if isinstance(predicate, exp.And):
-        return _has_key_bound(predicate.this, name, value) or _has_key_bound(
-            predicate.expression, name, value,
-        )
-    if isinstance(predicate, exp.Or):
-        return _has_key_bound(predicate.this, name, value) and _has_key_bound(
-            predicate.expression, name, value,
-        )
-    if not isinstance(predicate, exp.EQ):
+def _physical_name(part: exp.Identifier, dialect: str) -> str:
+    if dialect in {"postgres", "oracle", "db2", "snowflake"}:
+        if part.args.get("quoted"):
+            return part.name
+        return part.name.lower() if dialect == "postgres" else part.name.upper()
+    return part.name.casefold()
+
+
+def _has_key_bound(ast: exp.Expression, name: str, value: int, dialect: str) -> bool:
+    """The literal key must constrain the modified relation on every branch."""
+    table = ast.this
+    where = ast.args.get("where")
+    if not isinstance(table, exp.Table) or not isinstance(where, exp.Where):
         return False
-    column, literal = predicate.this, predicate.expression
-    if isinstance(literal, exp.Column):
-        column, literal = literal, column
-    return (
-        isinstance(column, exp.Column) and column.name.casefold() == name
-        and isinstance(literal, exp.Literal) and literal.is_int
-        and literal.this == str(value)
-    )
+    owner = table.args["alias"].this if table.args.get("alias") else table.this
+    if not isinstance(owner, exp.Identifier):
+        return False
+    # With multiple sources, an unqualified id may belong to a joined table.
+    joined = any(ast.args.get(k) for k in ("from_", "using", "tables")) or table.args.get("joins")
+    key = _physical_name(exp.to_identifier(name), dialect)
+
+    def required(node: exp.Expression) -> bool:
+        while isinstance(node, exp.Paren):
+            node = node.this
+        if isinstance(node, exp.And):
+            return required(node.this) or required(node.expression)
+        if isinstance(node, exp.Or):
+            return required(node.this) and required(node.expression)
+        if not isinstance(node, exp.EQ):
+            return False
+        column, literal = node.this, node.expression
+        if isinstance(literal, exp.Column):
+            column, literal = literal, column
+        if not isinstance(column, exp.Column) or not isinstance(column.this, exp.Identifier):
+            return False
+        if column.db or column.catalog or _physical_name(column.this, dialect) != key:
+            return False
+        qualifier = column.args.get("table")
+        if qualifier is None:
+            if joined:
+                return False
+        elif not isinstance(qualifier, exp.Identifier) or (
+            _physical_name(qualifier, dialect) != _physical_name(owner, dialect)
+        ):
+            return False
+        return isinstance(literal, exp.Literal) and literal.is_int and literal.this == str(value)
+
+    return required(where.this)
 
 
 _VERBS = {
@@ -178,10 +204,9 @@ def check_request_scope(
     if action in {"update", "delete"}:
         identifiers = {(m["key"] or "id", int(m["number"])) for m in _SINGLE_KEY.finditer(text)}
         if identifiers:
-            where = ast.args.get("where")
             if (
-                len(identifiers) != 1 or not isinstance(where, exp.Where)
-                or any(not _has_key_bound(where.this, key, value) for key, value in identifiers)
+                len(identifiers) != 1
+                or any(not _has_key_bound(ast, key, value, dialect) for key, value in identifiers)
             ):
                 raise ValidationError("SQL does not preserve the requested row ID. Review the filter.")
     if action in {"insert", "update", "delete", "create", "drop", "alter", "truncate"}:

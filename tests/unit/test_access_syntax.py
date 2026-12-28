@@ -65,3 +65,26 @@ def test_access_index_option_stays_in_original_ddl(option):
     statement = parse_statement(query, "access")
     assert isinstance(statement.ast, exp.Create)
     assert statement.raw_sql == query
+
+
+def test_split_preserves_native_dates_bracket_identifiers_and_quoted_semicolons():
+    from unsql.sql.parser import split_statements
+
+    read = "SELECT Year(#2024-01-02#) AS [year;shown], 'x;y' AS caption FROM probe"
+    write = "DELETE FROM probe WHERE id=4"
+    parts = split_statements(f"{read}; {write};", dialect="access")
+    assert [part.raw_sql for part in parts] == [read, write]
+    assert [analyze_statement(part, dialect="access").risk_class for part in parts] == [
+        "read", "bounded_write",
+    ]
+
+
+def test_ace_sql_review_does_not_discover_external_parser_plugins(monkeypatch):
+    from importlib import metadata
+
+    def forbid_lookup(*args, **kwargs):
+        pytest.fail("Unexpected discovery of third-party dialects in the ACE request path")
+
+    monkeypatch.setattr(metadata, "entry_points", forbid_lookup)
+    sql = "SELECT Month(#2025-05-18#) FROM probe"
+    assert parse_statement(sql, "access").canonical_sql == sql

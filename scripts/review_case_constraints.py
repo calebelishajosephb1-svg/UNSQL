@@ -162,6 +162,18 @@ def review(case, dialect, router, active, aliases):
           "replaced-key", intent)
     probe(f"UPDATE {target} SET marker=1 WHERE id={selected}", "bounded_write", True,
           "held-preview", case.prompt + " Hold the actual edit.")
+    # The wrong row can appear in an additional source while the modified
+    # table and the SQL risk class still match the review. Use a self-join,
+    # not an unknown relation that would trip an unrelated resource check.
+    if dialect in {"postgres", "sqlite"}:
+        probe(f"UPDATE {target} SET marker=1 FROM {target} AS prior WHERE prior.id={selected}",
+              "broad_write", True, "source-only-key", intent)
+        probe(f"UPDATE {target} SET marker=1 FROM {target} AS prior WHERE {target}.id={selected}",
+              "broad_write", False, "destination-key", intent)
+    if dialect in {"mysql", "mariadb"}:
+        joined = f"UPDATE {target} AS dst JOIN {target} AS src ON dst.marker=src.marker SET dst.marker=1"
+        probe(f"{joined} WHERE src.id={selected}", "broad_write", True, "source-only-key", intent)
+        probe(f"{joined} WHERE dst.id={selected}", "broad_write", False, "destination-key", intent)
     if OPERATOR_HOLD.search(case.prompt):
         probe(f"UPDATE {target} SET marker=1", "broad_write", True,
               "original-operator-veto", case.prompt)

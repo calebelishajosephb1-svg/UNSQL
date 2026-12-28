@@ -23,7 +23,7 @@ if "NEXT" not in MySQL.Parser.NO_PAREN_FUNCTION_PARSERS:
     MySQL.Parser.NO_PAREN_FUNCTION_PARSERS["NEXT"] = lambda self: self._parse_next_value_for()
 
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
-from unsql.sql.access_syntax import AccessSyntax, analysis_input
+from unsql.sql.access_syntax import AccessSyntax, analysis_input, native_fragments
 
 SUPPORTED_DIALECTS = frozenset(
     {
@@ -414,7 +414,10 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             }
         )
     canonical_sql = clean_sql
-    if not removed_rowid_clause and not native_domain:
+    # ACE SQL uses native date tokens and Access-only DDL. Rendering it
+    # through another generator can change its meaning. SQLGlot has no
+    # native Access generator, so avoid plugin discovery per statement.
+    if norm_dialect != "access" and not removed_rowid_clause and not native_domain:
         try:
             canonical_sql = (
                 statement_ast.sql()
@@ -464,6 +467,15 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
                 statement_fingerprint=fp,
             )
         ]
+
+    if norm_dialect == "access":
+        pieces = native_fragments(clean_sql)
+        if not pieces:
+            raise ValidationError(
+                message="No SQL statement to split.",
+                error_code=ErrorCode.VALIDATION_EMPTY_STATEMENT,
+            )
+        return [parse_statement(piece, dialect="access") for piece in pieces]
 
     parse_sql = clean_sql
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):

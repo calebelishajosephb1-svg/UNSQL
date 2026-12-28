@@ -241,3 +241,29 @@ def test_approval_pending_allows_a_read_preview(prompt):
     sql = "SELECT SUM(total) FROM deliveries"
     result = analyze_statement(parse_statement(sql))
     check_request_scope(prompt, step("read"), result, sql)
+
+
+@pytest.mark.parametrize(("engine", "sql"), [
+    ("postgres", "UPDATE deliveries AS d SET total=0 FROM deliveries AS old WHERE old.id=4"),
+    ("mssql", "UPDATE d SET total=0 FROM deliveries d JOIN deliveries x ON d.total=x.total WHERE x.id=4"),
+    ("mysql", "UPDATE deliveries d JOIN deliveries x ON d.total=x.total SET d.total=0 WHERE x.id=4"),
+    ("postgres", "DELETE FROM deliveries AS d USING deliveries AS old WHERE old.id=4"),
+    ("postgres", 'UPDATE deliveries SET total=0 WHERE "ID"=4'),
+    ("postgres", 'UPDATE deliveries AS "t" SET total=0 FROM deliveries AS "T" WHERE "T".id=4'),
+    ("sqlite", "UPDATE deliveries SET total=0 FROM deliveries AS old WHERE old.id=4"),
+])
+def test_single_id_must_constrain_the_destination_even_for_a_reviewed_broad_write(engine, sql):
+    result = analyze_statement(parse_statement(sql, engine), dialect=engine)
+    with pytest.raises(ValidationError):
+        check_request_scope("Update only the row with ID 4.", step(result.risk_class), result, sql, engine)
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE deliveries AS d SET total=0 FROM deliveries AS old WHERE d.id=4",
+    "UPDATE deliveries SET total=0 WHERE 4=deliveries.id",
+    'UPDATE deliveries AS "t" SET total=0 WHERE "t"."id"=4',
+    "UPDATE deliveries SET total=0 WHERE id=4 AND EXISTS (SELECT 1 FROM deliveries)",
+])
+def test_single_id_binding_allows_a_real_destination_filter(sql):
+    result = analyze_statement(parse_statement(sql, "postgres"), dialect="postgres")
+    check_request_scope("Update only the row with ID 4.", step(result.risk_class), result, sql, "postgres")
