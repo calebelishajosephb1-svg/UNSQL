@@ -190,7 +190,8 @@ def prepare_probe(name: str, scratch: Path) -> None:
             "-",
             "db2inst1",
             "-c",
-            "db2 -tvf /dev/stdin",
+            'file=$(mktemp); trap \'rm -f "$file"\' EXIT; '
+            'cat > "$file" && db2 -tvf "$file"',
             stdin="CONNECT TO unsqldb;\nGRANT CONNECT ON DATABASE TO USER unsqlqa;\nCONNECT RESET;\n",
             stage="database CONNECT grant",
         )
