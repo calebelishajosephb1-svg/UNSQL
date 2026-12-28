@@ -186,7 +186,8 @@ def prepare_probe(name: str, scratch: Path) -> None:
             "-",
             "db2inst1",
             "-c",
-            "db2 connect to unsqldb && db2 'grant connect on database to user unsqlqa'",
+            "db2 -tvf /dev/stdin",
+            stdin="CONNECT TO unsqldb;\nGRANT CONNECT ON DATABASE TO USER unsqlqa;\nCONNECT RESET;\n",
             stage="database CONNECT grant",
         )
         return
@@ -208,7 +209,21 @@ def prepare_probe(name: str, scratch: Path) -> None:
     )
     os.environ["ODBCSYSINI"] = str(scratch)
     import ctypes
-    ctypes.CDLL(str(library))
+    try:
+        ctypes.CDLL(str(library))
+    except OSError:
+        dependencies = subprocess.run(
+            ["ldd", str(library)], capture_output=True, text=True, check=False, timeout=20
+        )
+        missing = [
+            line.strip().split(" ", 1)[0]
+            for line in dependencies.stdout.splitlines()
+            if "=> not found" in line
+        ]
+        allowed = {"libodbcinst.so.2", "libodbc.so.2", "libltdl.so.7", "libgssapi_krb5.so.2"}
+        print("mssql missing dependencies:", ", ".join(x for x in missing if x in allowed) or "other",
+              flush=True)
+        raise
     print("mssql private ODBC runtime loaded", flush=True)
     fixture_command(
         cid,
