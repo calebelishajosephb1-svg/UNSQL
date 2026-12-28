@@ -6,6 +6,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      accept_fixture_terms:
+        description: "Owner accepts SQL Server Developer and Db2 Community terms for these disposable tests"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -72,6 +78,48 @@ jobs:
             gnome-keyring-daemon --start --components=secrets >/dev/null
             uv run --no-sync python scripts/smoke_profiles.py core
             uv run --no-sync python scripts/smoke_profiles.py clickhouse
+          '
+  vendor-connections:
+    # Isolated, disposable loopback services. Never load credentials on PRs.
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner && inputs.accept_fixture_terms
+    needs: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [mssql, db2]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - run: python -m pip install uv==0.14.0
+      - run: uv sync --locked --extra discovery --extra keyring --extra ${{ matrix.engine }}
+      - run: docker version
+      - name: Prepare the hosted ephemeral OS credential store
+        run: |
+          if ! command -v gnome-keyring-daemon >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends gnome-keyring dbus-daemon
+          fi
+      - name: Probe the dedicated non-admin database account and vault
+        shell: bash
+        env:
+          UNSQL_FIXTURE_TERMS: ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          dbus-run-session -- bash -eu -o pipefail -c '
+            command -v gnome-keyring-daemon
+            export XDG_RUNTIME_DIR="${RUNNER_TEMP}/runtime"
+            mkdir -m 700 "$XDG_RUNTIME_DIR"
+            openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            gnome-keyring-daemon --start --components=secrets >/dev/null
+            uv run --no-sync python scripts/smoke_profiles.py "$UNSQL_FIXTURE_TERMS"
           '
   terminal:
     needs: secrets
