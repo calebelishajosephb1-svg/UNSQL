@@ -51,6 +51,11 @@ _SINGLE_KEY = re.compile(
     r"\s+(?:with\s+)?(?:(?P<key>(?:[a-z][a-z0-9_]*_)?id)\s*(?:=|is|:|#)?\s*|#)"
     r"(?P<number>[0-9]{1,18})\b(?![.-]\d|\s*(?:to|through|and|or|,|[-–])\s*(?:#|id\s*)?\d)"
 )
+_ONLY_TABLE = re.compile(
+    r"\b(?:only\s+(?:update|delete\s+from|insert\s+into|create|drop|alter)"
+    r"|(?:update|delete\s+from|insert\s+into|create|drop|alter)\s+only)"
+    r"\s+(?:the\s+)?table\s+([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?)\b"
+)
 
 
 def _physical_name(part: exp.Identifier, dialect: str) -> str:
@@ -191,6 +196,15 @@ def check_request_scope(
     action = analyzed.parsed_kind
     parsed = parse_statement(sql, dialect)
     ast = parsed.ast
+    explicit_tables = set(_ONLY_TABLE.findall(text))
+    if explicit_tables:
+        if len(explicit_tables) != 1 or not analyzed.write_resources:
+            raise ValidationError("The requested table scope is ambiguous. Review the plan.")
+        requested = {
+            name.upper() if dialect in {"oracle", "db2", "snowflake"} else name
+            for name in explicit_tables
+        }
+        _check_resources(ast, analyzed.write_resources, requested, dialect)
     # Inspect the actual operation. A verb inside a comment is not an action.
     for operation, name in (
         (exp.Create, "create"), (exp.Alter, "alter"), (exp.Drop, "drop"),

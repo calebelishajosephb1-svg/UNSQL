@@ -267,3 +267,20 @@ def test_single_id_must_constrain_the_destination_even_for_a_reviewed_broad_writ
 def test_single_id_binding_allows_a_real_destination_filter(sql):
     result = analyze_statement(parse_statement(sql, "postgres"), dialect="postgres")
     check_request_scope("Update only the row with ID 4.", step(result.risk_class), result, sql, "postgres")
+
+
+def test_explicit_only_table_must_match_the_actual_write_target():
+    sql = "UPDATE deliveries SET total=0 WHERE id=4"
+    result = analyze_statement(parse_statement(sql))
+    with pytest.raises(ValidationError):
+        check_request_scope("Only update table invoices.", step(result.risk_class), result, sql)
+    with pytest.raises(ValidationError):
+        check_request_scope("Update only table invoices.", step(result.risk_class), result, sql)
+    check_request_scope("Only update table deliveries.", step(result.risk_class), result, sql)
+
+
+def test_explicit_table_scope_also_applies_to_ddl():
+    sql = "CREATE TABLE deliveries (id INTEGER)"
+    result = analyze_statement(parse_statement(sql))
+    with pytest.raises(ValidationError):
+        check_request_scope("Only create table invoices.", step(result.risk_class), result, sql)
