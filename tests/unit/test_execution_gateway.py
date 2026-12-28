@@ -96,6 +96,25 @@ def _create_gateway(
 class TestExecutionGatewayPipeline:
     """Verify standard execution safety pipeline and audit trails (INV-01, INV-03, INV-10)."""
 
+    def test_sqlite_constraint_conflict_policy_survives_approved_execution(
+        self, tmp_path: Path
+    ) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            ddl = "CREATE TABLE probe (id INTEGER PRIMARY KEY, v TEXT UNIQUE ON CONFLICT IGNORE)"
+            created = gateway.execute(ddl)
+            assert created.status == "ok"
+            assert created.approved
+            assert gateway.execute("INSERT INTO probe VALUES (1, 'same')").status == "ok"
+            assert gateway.execute("INSERT INTO probe VALUES (2, 'same')").status == "ok"
+            result = gateway.execute("SELECT id FROM probe")
+            assert result.rows == [{"id": 1}]
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
     @pytest.mark.invariant("INV-01", "positive")
     @pytest.mark.invariant("INV-03", "positive")
     @pytest.mark.invariant("INV-10", "positive")

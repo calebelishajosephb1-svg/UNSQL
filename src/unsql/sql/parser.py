@@ -180,6 +180,79 @@ def _normalize_dialect(dialect: str) -> str:
     return d
 
 
+def _sqlite_conflict_analysis_sql(sql: str) -> tuple[str, bool]:
+    """Remove recognized table-constraint policies only from the analysis copy.
+
+    SQLite executes the original SQL; keeping it for fingerprinting is essential
+    because IGNORE, REPLACE, and the other policies have different effects.
+    """
+    try:
+        tokens = sqlglot.tokenize(sql, read="sqlite")
+    except TokenError:
+        return sql, False  # The regular parser reports invalid input.
+    if not tokens or tokens[0].token_type != TokenType.CREATE:
+        return sql, False
+    table_pos = 1
+    if len(tokens) > table_pos and tokens[table_pos].token_type == TokenType.TEMPORARY:
+        table_pos += 1
+    if len(tokens) <= table_pos or tokens[table_pos].token_type != TokenType.TABLE:
+        return sql, False
+    opening = next(
+        (i for i in range(table_pos + 1, len(tokens))
+         if tokens[i].token_type in {TokenType.L_PAREN, TokenType.ALIAS, TokenType.SEMICOLON}),
+        len(tokens),
+    )
+    if opening == len(tokens) or tokens[opening].token_type != TokenType.L_PAREN:
+        return sql, False
+
+    def follows_constraint(index: int) -> bool:
+        prior = index - 1
+        if prior >= opening and tokens[prior].token_type in {TokenType.ASC, TokenType.DESC}:
+            prior -= 1
+        if prior < opening:
+            return False
+        if tokens[prior].token_type in {TokenType.UNIQUE, TokenType.PRIMARY_KEY}:
+            return True
+        if tokens[prior].token_type == TokenType.NULL:
+            return prior > opening and tokens[prior - 1].token_type == TokenType.NOT
+        if tokens[prior].token_type != TokenType.R_PAREN:
+            return False
+        depth = 1
+        for i in range(prior - 1, opening, -1):
+            if tokens[i].token_type == TokenType.R_PAREN:
+                depth += 1
+            elif tokens[i].token_type == TokenType.L_PAREN:
+                depth -= 1
+                if depth == 0:
+                    return i > opening and tokens[i - 1].token_type in {
+                        TokenType.UNIQUE, TokenType.PRIMARY_KEY
+                    }
+        return False
+
+    removals: list[tuple[int, int]] = []
+    depth = 0
+    for i in range(opening, len(tokens)):
+        token = tokens[i]
+        if token.token_type == TokenType.L_PAREN:
+            depth += 1
+        elif token.token_type == TokenType.R_PAREN:
+            depth -= 1
+            if depth == 0:
+                break
+        if (
+            depth == 1 and token.token_type == TokenType.ON and i + 2 < len(tokens)
+            and tokens[i + 1].token_type == TokenType.VAR
+            and tokens[i + 1].text.upper() == "CONFLICT"
+            and tokens[i + 2].token_type not in {TokenType.STRING, TokenType.IDENTIFIER}
+            and tokens[i + 2].text.upper() in {"ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"}
+            and follows_constraint(i)
+        ):
+            removals.append((token.start, tokens[i + 2].end + 1))
+    for start, end in reversed(removals):
+        sql = sql[:start] + " " + sql[end:]
+    return sql, bool(removals)
+
+
 def _parse_error_message(exc: Exception, *, split: bool = False) -> str:
     """Report a location without echoing source text or an offending token."""
     prefix = "SQL parse error during split" if split else "SQL parse error"
@@ -328,15 +401,18 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
         )
 
     parse_sql = clean_sql
-    removed_rowid_clause = False
+    removed_sqlite_clause = False
     if norm_dialect == "sqlite" and re.match(r"^CREATE\s+TABLE\b", clean_sql, re.IGNORECASE):
         parse_sql, removed = _SQLITE_WITHOUT_ROWID.subn("", clean_sql)
-        removed_rowid_clause = bool(removed)
+        removed_sqlite_clause = bool(removed)
+    if norm_dialect == "sqlite":
+        parse_sql, removed_conflict = _sqlite_conflict_analysis_sql(parse_sql)
+        removed_sqlite_clause = removed_sqlite_clause or removed_conflict
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
         parse_sql = re.sub(
             r"^(\s*)REPLACE\s+INTO\b",
             r"\1INSERT OR REPLACE INTO",
-            clean_sql,
+            parse_sql,
             count=1,
             flags=re.IGNORECASE,
         )
@@ -438,7 +514,7 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
     # ACE SQL uses native date tokens and Access-only DDL. Rendering it
     # through another generator can change its meaning. SQLGlot has no
     # native Access generator, so avoid plugin discovery per statement.
-    if norm_dialect != "access" and not removed_rowid_clause and not native_domain:
+    if norm_dialect != "access" and not removed_sqlite_clause and not native_domain:
         try:
             canonical_sql = (
                 statement_ast.sql(unsupported_level=ErrorLevel.RAISE)
@@ -484,6 +560,24 @@ def _source_fragments(sql: str, dialect: str | None) -> list[str]:
     return pieces
 
 
+def _sqlite_conflict_script_analysis_sql(sql: str) -> str:
+    """Rewrite each analysis fragment while preserving its original separators."""
+    spans: list[str] = []
+    cursor = 0
+    for fragment in _source_fragments(sql, "sqlite"):
+        start = sql.find(fragment, cursor)
+        if start < 0:
+            raise AnalysisError(
+                "SQL statement boundaries could not be verified.",
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+            )
+        transformed, _ = _sqlite_conflict_analysis_sql(fragment)
+        spans.extend((sql[cursor:start], transformed))
+        cursor = start + len(fragment)
+    spans.append(sql[cursor:])
+    return "".join(spans)
+
+
 def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]:
     """Parse a multi-statement SQL script into individual ParsedStatement objects."""
     clean_sql = sql.strip()
@@ -524,11 +618,13 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
         return [parse_statement(piece, dialect="access") for piece in pieces]
 
     parse_sql = clean_sql
+    if norm_dialect == "sqlite":
+        parse_sql = _sqlite_conflict_script_analysis_sql(clean_sql)
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):
         parse_sql = re.sub(
             r"^(\s*)REPLACE\s+INTO\b",
             r"\1INSERT OR REPLACE INTO",
-            clean_sql,
+            parse_sql,
             count=1,
             flags=re.IGNORECASE,
         )

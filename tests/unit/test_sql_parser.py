@@ -16,6 +16,7 @@ from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
 from unsql.runtime.router import IntentRouter
 from unsql.sql.analyzer import _extract_function_name, analyze_statement
 from unsql.sql.parser import (
+    _sqlite_conflict_analysis_sql,
     parse_statement,
     split_statements,
     validate_statement_parameters,
@@ -139,6 +140,85 @@ def test_sqlite_strict_and_without_rowid_in_either_order(options: str) -> None:
         assert table[4:] == (1, 1)  # WITHOUT ROWID and STRICT are both enabled.
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT INTO probe VALUES (1, 'not-an-integer')")
+
+
+@pytest.mark.parametrize("policy", ["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"])
+@pytest.mark.parametrize("constraint", [
+    "v TEXT UNIQUE ON CONFLICT {policy}",
+    "v TEXT NOT NULL ON CONFLICT {policy}",
+    "v TEXT, UNIQUE(v) ON CONFLICT {policy}",
+    "v TEXT PRIMARY KEY ON CONFLICT {policy}",
+])
+def test_sqlite_constraint_conflict_policy_preserves_native_statement(policy, constraint) -> None:
+    sql = "CREATE TABLE probe (" + constraint.format(policy=policy) + ")"
+    statement = parse_statement(sql, "sqlite")
+    assert statement.raw_sql == sql
+    assert statement.canonical_sql == sql
+    assert analyze_statement(statement, dialect="sqlite").risk_class == "structural"
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute(statement.raw_sql)
+
+
+def test_sqlite_conflict_policies_retain_distinct_approval_and_execution_behavior() -> None:
+    ignore = "CREATE TABLE probe (id INTEGER PRIMARY KEY, v TEXT UNIQUE ON CONFLICT IGNORE)"
+    replace = "CREATE TABLE probe (id INTEGER PRIMARY KEY, v TEXT UNIQUE ON CONFLICT REPLACE)"
+    parsed_ignore = parse_statement(ignore, "sqlite")
+    parsed_replace = parse_statement(replace, "sqlite")
+    assert parsed_ignore.statement_fingerprint != parsed_replace.statement_fingerprint
+    assert analyze_statement(parsed_ignore).action_fingerprint != analyze_statement(
+        parsed_replace
+    ).action_fingerprint
+    for stmt, expected in [(parsed_ignore, 1), (parsed_replace, 2)]:
+        with sqlite3.connect(":memory:") as conn:
+            conn.execute(stmt.raw_sql)
+            conn.execute("INSERT INTO probe VALUES (1, 'same')")
+            conn.execute("INSERT INTO probe VALUES (2, 'same')")
+            assert conn.execute("SELECT id FROM probe").fetchone() == (expected,)
+
+
+def test_sqlite_conflict_rewrite_keeps_literals_and_script_boundaries() -> None:
+    literal = "CREATE TABLE untouched (v TEXT DEFAULT 'UNIQUE ON CONFLICT IGNORE')"
+    assert _sqlite_conflict_analysis_sql(literal) == (literal, False)
+    ddl = "CREATE TABLE probe (v TEXT UNIQUE /* safe */ ON CONFLICT IGNORE)"
+    pieces = split_statements("SELECT 1; " + ddl + "; SELECT 'x;y'", "sqlite")
+    assert [piece.raw_sql for piece in pieces] == ["SELECT 1", ddl, "SELECT 'x;y'"]
+    assert pieces[1].canonical_sql == ddl
+    with pytest.raises(ValidationError) as exc:
+        parse_statement(ddl + "; DROP TABLE probe", "sqlite")
+    assert exc.value.error_code == ErrorCode.VALIDATION_MULTI_STATEMENT
+
+
+def test_sqlite_conflict_rewrite_handles_multiple_constraints_and_native_options() -> None:
+    sql = (
+        "CREATE TABLE probe (id INTEGER PRIMARY KEY, "
+        "v TEXT NOT NULL ON CONFLICT FAIL UNIQUE ON CONFLICT IGNORE) "
+        "STRICT, WITHOUT ROWID"
+    )
+    parsed = parse_statement(sql, "sqlite")
+    assert parsed.raw_sql == sql
+    assert parsed.canonical_sql == sql
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute(parsed.raw_sql)
+        conn.execute("INSERT INTO probe VALUES (1, 'same')")
+        conn.execute("INSERT INTO probe VALUES (2, 'same')")
+        assert conn.execute("SELECT count(*) FROM probe").fetchone() == (1,)
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO probe VALUES (3, NULL)")
+
+
+def test_sqlite_table_primary_key_conflict_and_quoted_names() -> None:
+    sql = (
+        'CREATE TABLE probe ("ON" INTEGER, "CONFLICT" INTEGER, '
+        'PRIMARY KEY("ON", "CONFLICT") ON CONFLICT FAIL)'
+    )
+    parsed = parse_statement(sql, "sqlite")
+    assert parsed.raw_sql == sql
+    assert parsed.canonical_sql == sql
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute(parsed.raw_sql)
+        conn.execute("INSERT INTO probe VALUES (1, 2)")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO probe VALUES (1, 2)")
 
 
 def test_split_preserves_comments_and_semicolons_inside_literals() -> None:
