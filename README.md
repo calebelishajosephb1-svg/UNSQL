@@ -107,7 +107,7 @@ If the OS store is unavailable, use **F4** or an environment-backed profile.
 ## Platforms
 
 The launcher selects a runtime by OS and Node architecture. The build and test
-matrix uses Windows 11/Server 2025, macOS 15 and glibc Linux (Ubuntu 24.04).
+matrix uses Windows 11/Server 2025, macOS 15 (Intel), macOS 26 (Apple Silicon) and glibc Linux (Ubuntu 24.04).
 Use native Node.js. Alpine/musl and 32-bit terminals are outside the matrix.
 
 | Runtime | Bundled clients |
