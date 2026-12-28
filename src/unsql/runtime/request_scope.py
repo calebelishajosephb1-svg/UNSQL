@@ -201,7 +201,7 @@ def check_request_scope(
         if len(explicit_tables) != 1 or not analyzed.write_resources:
             raise ValidationError("The requested table scope is ambiguous. Review the plan.")
         requested = {
-            name.upper() if dialect in {"oracle", "db2", "snowflake"} else name
+            name.upper() if dialect == "oracle" else name
             for name in explicit_tables
         }
         _check_resources(ast, analyzed.write_resources, requested, dialect)

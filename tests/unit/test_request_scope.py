@@ -284,3 +284,13 @@ def test_explicit_table_scope_also_applies_to_ddl():
     result = analyze_statement(parse_statement(sql))
     with pytest.raises(ValidationError):
         check_request_scope("Only create table invoices.", step(result.risk_class), result, sql)
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres", "mysql", "mariadb", "oracle",
+                                    "mssql", "db2", "snowflake", "access"])
+def test_explicit_table_scope_uses_engine_identifier_rules(dialect):
+    sql = "UPDATE deliveries SET total=0 WHERE id=4"
+    result = analyze_statement(parse_statement(sql, dialect), dialect=dialect)
+    check_request_scope("Only update table deliveries.", step(result.risk_class), result, sql, dialect)
+    with pytest.raises(ValidationError):
+        check_request_scope("Only update table invoices.", step(result.risk_class), result, sql, dialect)
