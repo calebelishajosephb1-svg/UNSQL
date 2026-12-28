@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -145,7 +146,10 @@ def fixture_command(cid, *args, stdin="", stage="provision login"):
         markers = ("sql0551n", "sql1060n", "sql1024n", "sql1013n", "sql1092n", "sql30082n",
                    "db21034e", "permission denied", "already exists", "command not found",
                    "authentication token manipulation error")
-        issue = next((m for m in markers if m in text), "unclassified")
+        issue = next((m for m in markers if m in text), "")
+        if not issue:
+            code = re.search(r"\b(?:sql|db2|cli)\d{4,5}[a-z]\b", text)
+            issue = code.group() if code else "unclassified"
         raise FixtureError(f"{stage} (exit {result.returncode}, {issue})")
 
 
