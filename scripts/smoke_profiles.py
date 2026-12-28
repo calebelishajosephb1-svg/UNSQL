@@ -209,6 +209,15 @@ def prepare_probe(name: str, scratch: Path) -> None:
     )
     os.environ["ODBCSYSINI"] = str(scratch)
     import ctypes
+    # The image contains unixODBC, while the clean runner may not. Preload
+    # its runtime from the same disposable image without installing a driver.
+    for dependency in ("libltdl.so.7", "libodbcinst.so.2"):
+        target = private / dependency
+        subprocess.run(
+            ["docker", "cp", "-L", cid + ":/usr/lib/x86_64-linux-gnu/" + dependency, str(target)],
+            capture_output=True, timeout=30, check=True,
+        )
+        ctypes.CDLL(str(target), mode=ctypes.RTLD_GLOBAL)
     try:
         ctypes.CDLL(str(library))
     except OSError:
