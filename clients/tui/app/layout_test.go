@@ -51,6 +51,18 @@ func TestSlashMenuStaysAboveVisibleComposer(t *testing.T) {
 	}
 }
 
+func TestCommandPopoverShowsCompleteKeyHintsWhenTheyFit(t *testing.T) {
+	for _, width := range []int{80, 106, 130} {
+		lines := renderCommandPopover(width, 6, "/", 0)
+		if len(lines) == 0 || !strings.Contains(ansi.Strip(lines[0]), "Esc Close") {
+			t.Fatalf("width %d: command hints were truncated: %q", width, lines)
+		}
+		if lipgloss.Width(lines[0]) != width {
+			t.Fatalf("width %d: header is %d cells wide", width, lipgloss.Width(lines[0]))
+		}
+	}
+}
+
 func TestSlashMenuNeverMovesTheInputWhenFiltering(t *testing.T) {
 	for _, width := range []int{35, 80, 134} {
 		for _, height := range []int{12, 18, 24, 37} {
@@ -233,10 +245,10 @@ func Test2DGrid23RowsBy15ColumnsAndInspector(t *testing.T) {
 
 	g := NewGridModel(cols, rows, "plan")
 	rendered := g.Render(92)
-	if !strings.Contains(rendered, "Rows 1–7 of 23 [▲/▼]") {
+	if !strings.Contains(rendered, "Rows 1–7 of 23 [Up/Down]") {
 		t.Fatalf("expected 7-row vertical windowing tracker on 23 rows, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "of 15 [◀/▶]") {
+	if !strings.Contains(rendered, "of 15 [Left/Right]") {
 		t.Fatalf("expected 15-col horizontal windowing tracker, got:\n%s", rendered)
 	}
 
@@ -253,6 +265,28 @@ func Test2DGrid23RowsBy15ColumnsAndInspector(t *testing.T) {
 	insp := RenderRecordInspector(cols, rows[0], 0, len(rows), 92)
 	if !strings.Contains(insp, "Order Details: Row 1 of 23") || !strings.Contains(insp, "784910284910") {
 		t.Fatalf("expected Record Inspector with all 15 fields, got:\n%s", insp)
+	}
+}
+
+func TestGridNavigationHintsFitTerminalAndUseKeyNames(t *testing.T) {
+	rows := make([][]string, 20)
+	for i := range rows {
+		rows[i] = []string{fmt.Sprintf("row %d", i)}
+	}
+	for _, width := range []int{40, 80, 120} {
+		grid := NewGridModel([]string{"name"}, rows, "plan")
+		rendered := grid.Render(width)
+		for _, line := range strings.Split(rendered, "\n") {
+			if lipgloss.Width(line) > width {
+				t.Fatalf("width %d: line is %d cells wide: %q", width, lipgloss.Width(line), ansi.Strip(line))
+			}
+		}
+		if strings.ContainsAny(rendered, "◀▶▲▼↑↓") {
+			t.Fatalf("width %d: navigation contains a font-dependent arrow: %s", width, rendered)
+		}
+		if width >= 80 && (!strings.Contains(rendered, "[Left/Right]") || !strings.Contains(rendered, "[Up/Down]")) {
+			t.Fatalf("width %d: navigation key names are missing: %s", width, rendered)
+		}
 	}
 }
 

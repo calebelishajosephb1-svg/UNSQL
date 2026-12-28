@@ -189,7 +189,7 @@ func (g *GridModel) Render(availWidth int) string {
 	// Determine which columns fit in availWidth starting at ColOffset
 	var fittedCols []int
 	currentW := 0
-	cursorPrefixLen := 2 // "  " or "▶ "
+	cursorPrefixLen := 2 // "  " or "> "
 
 	for c := g.ColOffset; c < totalCols; c++ {
 		colName := g.Columns[c]
@@ -299,7 +299,7 @@ func (g *GridModel) Render(availWidth int) string {
 		isSelected := g.HasFocus && (actualRowIdx == g.SelectedRow)
 
 		if isSelected {
-			b.WriteString(cursorStyle.Render("▶ "))
+			b.WriteString(cursorStyle.Render("> "))
 		} else {
 			b.WriteString("  ")
 		}
@@ -346,26 +346,30 @@ func (g *GridModel) Render(availWidth int) string {
 		rowEnd = 0
 	}
 
-	navTracker := fmt.Sprintf("Cols %d–%d of %d [◀/▶] · Rows %d–%d of %d [▲/▼]",
+	navTracker := fmt.Sprintf("Cols %d–%d of %d [Left/Right] · Rows %d–%d of %d [Up/Down]",
 		colStart, colEnd, totalCols, rowStart, rowEnd, totalRows)
+	pageHint := ""
 	if totalRows > len(windowRows) {
-		navTracker += fmt.Sprintf(" (showing rows %d-%d of %d; PgUp/PgDn to page)", rowStart, rowEnd, totalRows)
+		pageHint = fmt.Sprintf("(showing rows %d-%d of %d; PgUp/PgDn to page)", rowStart, rowEnd, totalRows)
 	}
 
-	actionsHint := "[↑] Browse · Ctrl+E Export"
+	actionsHint := "Up Browse · Ctrl+E Export"
 	if g.HasFocus {
 		actionsHint = "Enter Inspect · x Export · Esc Query"
 	}
-	spacePad := tableContentWidth - lipgloss.Width(navTracker) - lipgloss.Width(actionsHint)
-	if spacePad < 2 {
-		spacePad = 2
+	footer := navTracker
+	for _, hint := range []string{pageHint, actionsHint} {
+		if hint == "" {
+			continue
+		}
+		if lipgloss.Width(footer)+2+lipgloss.Width(hint) <= max(1, availWidth-2) {
+			footer += "  " + hint
+		} else {
+			b.WriteString("  " + StyleMuted.Render(ansi.Truncate(footer, max(1, availWidth-2), "…")) + "\n")
+			footer = hint
+		}
 	}
-
-	b.WriteString("  ")
-	b.WriteString(StyleMuted.Render(navTracker))
-	b.WriteString(strings.Repeat(" ", spacePad))
-	b.WriteString(StyleMuted.Render(actionsHint))
-	b.WriteString("\n")
+	b.WriteString("  " + StyleMuted.Render(ansi.Truncate(footer, max(1, availWidth-2), "…")) + "\n")
 
 	return b.String()
 }
@@ -487,7 +491,7 @@ func renderRecordInspector(columns []string, row []string, rowIndex, totalRows, 
 	if page < len(fields) {
 		lines = append(lines, StyleMuted.Render(fmt.Sprintf("PgUp/PgDn  Fields  %d–%d/%d", start+1, end, len(fields))))
 	}
-	lines = append(lines, StyleMuted.Render(ansi.Truncate("↑/↓  Row   y  Copy JSON   Esc  Back", inner, "…")))
+	lines = append(lines, StyleMuted.Render(ansi.Truncate("Up/Down  Row   y  Copy JSON   Esc  Back", inner, "…")))
 	return lipgloss.NewStyle().Width(width).Padding(0, 1).Border(lipgloss.NormalBorder()).
 		BorderForeground(ColorPlan).Render(strings.Join(lines, "\n"))
 }

@@ -170,7 +170,7 @@ func (item SlashCommandItem) hint() string {
 func commandGuide() string {
 	var b strings.Builder
 	b.WriteString("Ctrl+O  Connect    F5  Add    F6  Model    Tab  Plan / Build\n")
-	b.WriteString("Type / and a keyword. Use ↑ ↓ to choose, Enter to open, Esc to go back.\n")
+	b.WriteString("Type / and a keyword. Use Up/Down to choose, Enter to open, Esc to go back.\n")
 	b.WriteString("For a saved database, type /connect followed by its profile name.\n")
 	for _, item := range DefaultSlashCommands {
 		if title := map[string]string{"/connect": "Start here", "/status": "Database & results", "/plan": "Review & history", "/triggers": "Database objects", "/init": "Workspace"}[item.Command]; title != "" {

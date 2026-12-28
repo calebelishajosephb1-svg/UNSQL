@@ -344,7 +344,7 @@ func (s *connectionSetup) render(width, height int) string {
 		item.input.SetWidth(max(4, width-22))
 		marker := "  "
 		if i == s.focus {
-			marker = StylePlan.Render("› ")
+			marker = StylePlan.Render("> ")
 		}
 		label := item.label + strings.Repeat(" ", max(1, 15-len(item.label)))
 		rows = append(rows, marker+StyleSecondary.Render(label)+item.input.View())

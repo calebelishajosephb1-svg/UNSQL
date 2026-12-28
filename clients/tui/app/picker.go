@@ -186,7 +186,7 @@ func (p *ModelPickerState) render(width, height int) string {
 	input := p.FilterInput
 	input.SetWidth(max(1, innerW-5))
 	lines = append(lines, StylePrimaryBold.Render(headerLeft)+StyleMuted.Render(strings.Repeat("─", midFill)+headerRight))
-	lines = append(lines, boxLine("  "+StylePlan.Render("› ")+StylePrimary.Render(input.View())))
+	lines = append(lines, boxLine("  "+StylePlan.Render("> ")+StylePrimary.Render(input.View())))
 	lines = append(lines, StyleMuted.Render("├"+strings.Repeat("─", innerW)+"┤"))
 
 	totalFiltered := len(p.FilteredIndices)
@@ -223,11 +223,13 @@ func (p *ModelPickerState) render(width, height int) string {
 		posMsg = "Scroll: [0 of 0]"
 	}
 	footerLine := "Esc  Cancel"
-	if innerW >= 41 {
-		footerLine = "↑/↓ Browse   Enter Pick   Esc  Cancel"
+	shortHelp := "Up/Down Browse   Enter Pick   Esc  Cancel"
+	longHelp := posMsg + "   Up/Down Browse   Enter Select   Esc  Cancel"
+	if innerW >= lipgloss.Width(shortHelp)+2 {
+		footerLine = shortHelp
 	}
-	if innerW >= lipgloss.Width(posMsg)+45 {
-		footerLine = posMsg + "   ↑/↓ Browse   Enter Select   Esc  Cancel"
+	if innerW >= lipgloss.Width(longHelp)+2 {
+		footerLine = longHelp
 	}
 	lines = append(lines, boxLine(StyleMuted.Render("  "+footerLine)))
 	lines = append(lines, StyleMuted.Render("└"+strings.Repeat("─", innerW)+"┘"))

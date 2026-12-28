@@ -65,6 +65,20 @@ def test_vault_rotation_restart_and_removal(tmp_path, monkeypatch):
     assert not values and store.restore() is None
 
 
+def test_keyless_local_profile_can_change_endpoint_and_restore(tmp_path):
+    store = ProviderStore(tmp_path)
+    initial = ProviderOperation(
+        action="save", alias="local", endpoint="http://localhost:11434/v1", model="local-one"
+    )
+    store.operate(initial)
+    revised = initial.model_copy(update={"endpoint": "http://127.0.0.1:1234/v1"})
+    store.operate(revised)
+    restored = ProviderStore(tmp_path).restore()
+    assert restored.base_url == "http://127.0.0.1:1234/v1"
+    assert restored.model_name == "local-one"
+    assert restored.api_key == ""
+
+
 @pytest.mark.parametrize(
     "url",
     [

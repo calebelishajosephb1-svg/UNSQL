@@ -197,10 +197,10 @@ class ProviderStore:
         }
 
     def _read(self, record: dict, endpoint: str) -> str:
-        if record["endpoint"] != endpoint:
-            raise SetupIssue("Endpoint changed. Enter a new API key or use a new local profile.")
         if not record["ref"]:
             return ""
+        if record["endpoint"] != endpoint:
+            raise SetupIssue("Endpoint changed. Enter a new API key or use a new local profile.")
         try:
             item = json.loads(_native_vault().get_password(self.service, record["ref"]))
             if (

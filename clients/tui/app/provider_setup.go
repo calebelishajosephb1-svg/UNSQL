@@ -269,7 +269,7 @@ func (p *providerSetup) render(width, height int) string {
 			item.input.SetWidth(max(5, w-20))
 			icon := "  "
 			if i == p.focus {
-				icon = StylePlan.Render("› ")
+				icon = StylePlan.Render("> ")
 			}
 			lines = append(lines, icon+StyleSecondary.Render(item.label+strings.Repeat(" ", 12-len(item.label)))+item.input.View())
 		}

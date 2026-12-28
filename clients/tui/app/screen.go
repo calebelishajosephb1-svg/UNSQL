@@ -378,7 +378,7 @@ func (p *commandPanel) render(width, height int) string {
 	}
 	content := []string{head, centerLine(status, inner), ""}
 	content = append(content, lines[start:end]...)
-	content = append(content, "", centerLine(StyleMuted.Render("↑/↓  Scroll     Esc  Close"), inner))
+	content = append(content, "", centerLine(StyleMuted.Render("Up/Down  Scroll     Esc  Close"), inner))
 	return lipgloss.NewStyle().Border(lipgloss.NormalBorder()).
 		BorderForeground(ColorPlan).Padding(0, 1).Width(width).Render(strings.Join(content, "\n"))
 }

@@ -64,17 +64,17 @@ func renderCommandPopover(boxWidth, rows int, inputVal string, selectedIdx int) 
 	count := min(len(matched), max(1, rows))
 	start := min(max(0, selectedIdx-count+1), len(matched)-count)
 	title := fmt.Sprintf(" Commands %d/%d", selectedIdx+1, len(matched))
-	help := "↑/↓ Browse   Enter Open   Tab Complete   Esc Close "
+	help := "Up/Down Browse   Enter Open   Tab Complete   Esc Close "
 	heading := StyleMuted.Render(title)
-	if boxWidth >= 74 {
-		heading = ends(heading, StyleMuted.Render(help), boxWidth)
+	if boxWidth >= lipgloss.Width(title)+lipgloss.Width(help)+1 {
+		heading += strings.Repeat(" ", boxWidth-lipgloss.Width(title)-lipgloss.Width(help)) + StyleMuted.Render(help)
 	}
 	lines := []string{fillSurface(heading, boxWidth, BgOverlay)}
 	for i := start; i < start+count; i++ {
 		item := matched[i]
 		marker, bg := "  ", BgOverlay
 		if i == selectedIdx {
-			marker, bg = "› ", BgContainer
+			marker, bg = "> ", BgContainer
 		}
 		row := StylePrimaryBold.Render(marker + item.Command)
 		if boxWidth >= 42 {

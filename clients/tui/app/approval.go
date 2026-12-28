@@ -233,7 +233,7 @@ func (a *ApprovalState) render(width, height int) string {
 	lines := []string{StyleDangerBold.Render(title), ""}
 	lines = append(lines, details[start:end]...)
 	if len(details) > page {
-		lines = append(lines, StyleMuted.Render(fmt.Sprintf("↑/↓  Scroll details  %d–%d/%d", start+1, end, len(details))))
+		lines = append(lines, StyleMuted.Render(fmt.Sprintf("Up/Down  Scroll details  %d–%d/%d", start+1, end, len(details))))
 	}
 	if a.RequiresTypedConfirmation {
 		input := a.TypedInput
