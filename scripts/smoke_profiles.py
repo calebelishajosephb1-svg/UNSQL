@@ -74,10 +74,12 @@ def verify(engine: str, directory: Path) -> None:
     )
     store = LocalConnections(directory, _create_default_adapter)
     if ENGINES[engine].catalog:
+        print(engine, "checking catalog", flush=True)
         catalog = store.browse(draft)
         require(draft.database in catalog, "authenticated database list")
     else:
         print(engine, "opens a named database directly; no server-wide directory", flush=True)
+    print(engine, "opening profile", flush=True)
     adapter = store.connect(draft, save=True)
     require(adapter.context.engine == engine, "selected adapter")
     query(adapter, directory)
@@ -85,6 +87,7 @@ def verify(engine: str, directory: Path) -> None:
     # A new service must recreate the adapter using the OS credential store.
     reopened = LocalConnections(directory, _create_default_adapter)
     require(reopened.startup_alias() == draft.alias, "startup preference")
+    print(engine, "reopening profile", flush=True)
     record = reopened.profile_factories()[reopened.startup_alias()]()
     require(record.context.engine == engine, "reconnected adapter")
     query(record, directory)
@@ -127,7 +130,7 @@ def isolate_fixture(name: str) -> str:
     return ids[0]
 
 
-def fixture_command(cid, *args, stdin=""):
+def fixture_command(cid, *args, stdin="", stage="provision login"):
     """Execute only owner-approved fixture setup. Keep SQL and credentials off argv."""
     result = subprocess.run(
         ["docker", "exec", "-i", cid, *args],
@@ -137,7 +140,35 @@ def fixture_command(cid, *args, stdin=""):
         check=False,
         text=True,
     )
-    require(result.returncode == 0, "disposable login provisioning")
+    if result.returncode:
+        text = (result.stdout + result.stderr).lower()
+        markers = ("sql0551n", "sql1060n", "sql1024n", "sql1013n", "sql1092n", "sql30082n",
+                   "db21034e", "permission denied", "already exists", "command not found",
+                   "authentication token manipulation error")
+        issue = next((m for m in markers if m in text), "unclassified")
+        raise FixtureError(f"{stage} (exit {result.returncode}, {issue})")
+
+
+def safe_result(error: Exception) -> str:
+    """Driver diagnostics can include a full locator. Emit only a category."""
+    if isinstance(error, FixtureError):
+        return str(error)
+    codes = {
+        "driver-load": ("im002", "im003", "can't open lib", "cannot open shared object file"),
+        "certificate": ("certificate verify", "ssl provider", "certificate chain"),
+        "login": ("28000", "18456", "sql30082n", "sql1060n"),
+        "timeout": ("hyt00", "hyt01", "unable to complete login"),
+        "network": ("08001", "sql30081n"),
+        "catalog-read": ("permission was denied", "sql0551n", "42000"),
+        "unsupported-operation": ("hyc00", "im001", "0a000"),
+    }
+    for failure in (error, error.__cause__):
+        if failure is not None:
+            detail = str(failure).casefold()
+            for category, tags in codes.items():
+                if any(code in detail for code in tags):
+                    return category
+    return type(error).__name__
 
 
 def prepare_probe(name: str, scratch: Path) -> None:
@@ -147,8 +178,8 @@ def prepare_probe(name: str, scratch: Path) -> None:
     login = FIXTURE_USERS[name]
     account_secret = os.environ[NAMES[name] + "_PROBE_PASSWORD"]
     if name == "db2":
-        fixture_command(cid, "useradd", "-m", "-s", "/bin/bash", login)
-        fixture_command(cid, "chpasswd", stdin=f"{login}:{account_secret}\n")
+        fixture_command(cid, "useradd", "-m", "-s", "/bin/bash", login, stage="create probe user")
+        fixture_command(cid, "chpasswd", stage="activate probe user", stdin=f"{login}:{account_secret}\n")
         fixture_command(
             cid,
             "su",
@@ -156,6 +187,7 @@ def prepare_probe(name: str, scratch: Path) -> None:
             "db2inst1",
             "-c",
             "db2 connect to unsqldb && db2 'grant connect on database to user unsqlqa'",
+            stage="database CONNECT grant",
         )
         return
 
@@ -175,6 +207,9 @@ def prepare_probe(name: str, scratch: Path) -> None:
         "[ODBC Driver 18 for SQL Server]\nDriver=" + str(library) + "\n", encoding="utf-8"
     )
     os.environ["ODBCSYSINI"] = str(scratch)
+    import ctypes
+    ctypes.CDLL(str(library))
+    print("mssql private ODBC runtime loaded", flush=True)
     fixture_command(
         cid,
         "bash",
@@ -257,7 +292,7 @@ def main() -> int:
                             print(
                                 engine,
                                 "verification failed",
-                                str(exc) if isinstance(exc, FixtureError) else type(exc).__name__,
+                                safe_result(exc),
                             )
                             failed.append(engine)
                         else:
@@ -280,6 +315,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as error:
-        step = str(error) if isinstance(error, FixtureError) else type(error).__name__
+        step = safe_result(error)
         print("Connection verification stopped:", step, file=sys.stderr)
         sys.exit(1)
