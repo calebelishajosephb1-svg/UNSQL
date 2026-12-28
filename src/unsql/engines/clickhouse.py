@@ -99,7 +99,8 @@ def diagnose_clickhouse_driver() -> ClickHouseDiagnostics:
             client_library="none",
             notes=[
                 "clickhouse-connect package is not installed. "
-                "Install with `uv add clickhouse-connect` or `pip install clickhouse-connect`."
+                "Reinstall the full UNSQL distribution or install clickhouse-connect "
+                "in your Python environment."
             ],
         )
 
@@ -362,8 +363,8 @@ class ClickHouseEngineAdapter(EngineAdapter):
         if not CLICKHOUSE_CONNECT_AVAILABLE:
             raise ConfigurationError(
                 "clickhouse-connect driver is not installed. "
-                "Install with `uv add clickhouse-connect`.",
-                error_code=ErrorCode.ENGINE_DRIVER_MISSING,
+                "Reinstall the full UNSQL distribution or install it in your Python environment.",
+                error_code=ErrorCode.ENGINE_CONNECT_FAILED,
             )
 
         self.config.validate()

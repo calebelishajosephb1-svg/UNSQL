@@ -55,7 +55,11 @@ _MULTI_STATEMENT_AFTER_END_RE = re.compile(
     r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;?\s*(?:(?:\$\$|\$[a-zA-Z0-9_]+\$)?\s*[^;]*;?|/\s*)?\s*;\s*(?:DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b",
     re.IGNORECASE | re.DOTALL,
 )
-_SQLITE_WITHOUT_ROWID = re.compile(r"\s+WITHOUT\s+ROWID(?=\s*;?\s*$)", re.IGNORECASE)
+_SQLITE_WITHOUT_ROWID = re.compile(
+    r"\s+(?:STRICT\s*,\s*WITHOUT\s+ROWID|WITHOUT\s+ROWID(?:\s*,\s*STRICT)?)"
+    r"(?=\s*;?\s*$)",
+    re.IGNORECASE,
+)
 _PG_IDENTIFIER = r'(?:[a-z_][\w$]*|"(?:[^"]|"")+")'
 _PG_DOMAIN_CREATE = re.compile(
     rf"^CREATE\s+DOMAIN\s+(?P<name>{_PG_IDENTIFIER}(?:\s*\.\s*{_PG_IDENTIFIER})?)"
@@ -101,11 +105,11 @@ def _is_single_procedural_statement(sql: str, dialect: str) -> bool:
             return False
         try:
             tokens = sqlglot.tokenize(clean, read=dialect)
-        except TokenError as exc:
+        except TokenError:
             raise AnalysisError(
                 "Could not tokenize programmable SQL",
                 error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
-            ) from exc
+            ) from None
         if dialect == "postgres" and not any(
             token.token_type == TokenType.HEREDOC_STRING for token in tokens
         ):
@@ -174,6 +178,17 @@ def _normalize_dialect(dialect: str) -> str:
             error_code=ErrorCode.VALIDATION_DIALECT_UNSUPPORTED,
         )
     return d
+
+
+def _parse_error_message(exc: Exception, *, split: bool = False) -> str:
+    """Report a location without echoing source text or an offending token."""
+    prefix = "SQL parse error during split" if split else "SQL parse error"
+    if isinstance(exc, ParseError) and exc.errors:
+        error = exc.errors[0]
+        line, column = error.get("line"), error.get("col")
+        if isinstance(line, int) and isinstance(column, int) and line > 0 and column > 0:
+            return f"{prefix} at line {line}, column {column}. Check the syntax and dialect."
+    return f"{prefix}. Check the syntax and database dialect."
 
 
 def _parse_postgres_domain(sql: str) -> Expr | None:
@@ -352,9 +367,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
                 expressions = [exp.Command(this=clean_sql)]
             else:
                 raise AnalysisError(
-                    message=f"SQL parse error: {exc}",
+                    message=_parse_error_message(exc),
                     error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
-                ) from exc
+                ) from None
 
     # Filter out empty or None expressions (e.g. from comments or trailing semicolons)
     is_comment_on = bool(re.match(r"^\s*COMMENT\s+ON\b", clean_sql, re.IGNORECASE))
@@ -389,8 +404,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             domain_ast = _parse_postgres_domain(clean_sql)
         except (ParseError, TokenError) as exc:
             raise AnalysisError(
-                message=f"SQL parse error: {exc}", error_code=ErrorCode.ANALYSIS_UNPARSEABLE
-            ) from exc
+                message=_parse_error_message(exc),
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+            ) from None
         if domain_ast is not None:
             statement_ast = domain_ast
             native_domain = True
@@ -405,7 +421,7 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             )
         ):
             raise AnalysisError(
-                message=f"SQL parse error: unsupported or invalid syntax near '{clean_sql[:60]}'",
+                message="SQL parse error: unsupported or invalid syntax for this database.",
                 error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
             )
 
@@ -447,11 +463,11 @@ def _source_fragments(sql: str, dialect: str | None) -> list[str]:
     """Split on tokenized semicolons while preserving the original source."""
     try:
         tokens = sqlglot.tokenize(sql, read=dialect)
-    except TokenError as exc:
+    except TokenError:
         raise AnalysisError(
             message="SQL could not be tokenized during split.",
             error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
-        ) from exc
+        ) from None
     pieces: list[str] = []
     start = 0
     has_content = False
@@ -526,9 +542,9 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
         ) from None
     except (ParseError, TokenError) as exc:
         raise AnalysisError(
-            message=f"SQL parse error during split: {exc}",
+            message=_parse_error_message(exc, split=True),
             error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
-        ) from exc
+        ) from None
 
     is_comment_on = bool(re.match(r"^\s*COMMENT\s+ON\b", clean_sql, re.IGNORECASE))
     valid_exprs = [

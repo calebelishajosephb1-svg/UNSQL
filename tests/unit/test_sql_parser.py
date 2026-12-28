@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import traceback
 
 import pytest
 from sqlglot import exp
@@ -125,6 +126,21 @@ def test_sqlite_strict_fingerprint_and_script_preserve_native_semantics() -> Non
         ]
 
 
+@pytest.mark.parametrize("options", ["STRICT, WITHOUT ROWID", "WITHOUT ROWID, STRICT"])
+def test_sqlite_strict_and_without_rowid_in_either_order(options: str) -> None:
+    sql = "CREATE TABLE probe (id INTEGER PRIMARY KEY, value INTEGER) " + options
+    statement = parse_statement(sql, "sqlite")
+    assert statement.raw_sql == sql
+    assert statement.canonical_sql == sql
+    assert split_statements(sql + "; SELECT 1", "sqlite")[0].raw_sql == sql
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute(statement.raw_sql)
+        table = next(row for row in conn.execute("PRAGMA table_list") if row[1] == "probe")
+        assert table[4:] == (1, 1)  # WITHOUT ROWID and STRICT are both enabled.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO probe VALUES (1, 'not-an-integer')")
+
+
 def test_split_preserves_comments_and_semicolons_inside_literals() -> None:
     statements = split_statements(
         "-- retained; comment\nSELECT 'a;b' AS label; /* next; comment */ SELECT :value;",
@@ -179,6 +195,31 @@ def test_parse_errors_do_not_include_sql_context() -> None:
     with pytest.raises(AnalysisError) as exc:
         parse_statement("SELECT 'synthetic-private-payload' FROM )", dialect="sqlite")
     assert marker not in str(exc.value)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_invalid_token_is_not_echoed_in_parse_errors(split: bool) -> None:
+    sql = "SELECT 1 syntheticprivatevalue syntheticprivatevalue"
+    parse = split_statements if split else parse_statement
+    with pytest.raises(AnalysisError) as exc:
+        parse(sql, "sqlite")
+    assert "syntheticprivatevalue" not in str(exc.value)
+    assert "line 1" in str(exc.value)
+
+
+def test_unsupported_command_error_does_not_echo_identifier() -> None:
+    sql = "CREATE TABLE syntheticprivatevalue (id INT) WITH SYSTEM VERSIONING"
+    with pytest.raises(AnalysisError) as exc:
+        parse_statement(sql, "sqlite")
+    assert "syntheticprivatevalue" not in str(exc.value)
+
+
+def test_programmable_tokenizer_error_does_not_echo_source_in_traceback() -> None:
+    sql = "CREATE TRIGGER syntheticprivatevalue AFTER INSERT ON t BEGIN SELECT 'unfinished"
+    with pytest.raises(AnalysisError) as exc:
+        parse_statement(sql, "sqlite")
+    trace = "".join(traceback.format_exception(exc.type, exc.value, exc.tb))
+    assert "syntheticprivatevalue" not in trace
 
 
 def test_function_analysis_does_not_log_unsupported_generator_arguments(caplog) -> None:

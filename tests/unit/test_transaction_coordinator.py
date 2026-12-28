@@ -108,6 +108,14 @@ def test_schema_projection_unsupported_ddl_fails_closed(
         project_schema_after_statement(snapshot, complex_sql, dialect="sqlite")
 
 
+def test_projection_parse_error_does_not_echo_invalid_token(sqlite_adapter) -> None:
+    snapshot = sqlite_adapter.introspect()
+    sql = "SELECT 1 syntheticprivatevalue syntheticprivatevalue"
+    with pytest.raises(UnsupportedProjectionError) as exc:
+        project_schema_after_statement(snapshot, sql, dialect="sqlite")
+    assert "syntheticprivatevalue" not in str(exc.value)
+
+
 def test_atomic_plan_full_rollback_on_failure(sqlite_adapter: SqliteEngineAdapter) -> None:
     """In all_or_nothing plan, a middle step failure rolls back all statements (D-91)."""
     gateway = ExecutionGateway(sqlite_adapter, mode="ask-on-elevated-risk")

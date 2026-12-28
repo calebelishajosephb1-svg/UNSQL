@@ -498,12 +498,12 @@ class SnowflakeEngineAdapter(EngineAdapter):
         if leak_hits:
             err_msg = f"Snowflake dialect-leak error: {'; '.join(leak_hits)}"
             if raise_on_error:
-                raise ValidationError(err_msg, error_code=ErrorCode.VALIDATION_PARSE_FAILED)
+                raise ValidationError(err_msg, error_code=ErrorCode.ANALYSIS_UNPARSEABLE)
             return _make_result(
                 step_id=step_id,
                 status="error",
                 execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                error_code=ErrorCode.VALIDATION_PARSE_FAILED,
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
                 error_message=err_msg,
             )
 
@@ -513,15 +513,15 @@ class SnowflakeEngineAdapter(EngineAdapter):
             is_proc = bool(re.search(r"^\s*CREATE(?:\s+OR\s+REPLACE)?\s+PROCEDURE\b", clean_sql, re.I))
             if not is_proc:
                 sqlglot.parse(clean_sql, read="snowflake", error_message_context=0)
-        except Exception as exc:
-            err_msg = f"Snowflake parse error: {exc}"
+        except Exception:
+            err_msg = "Snowflake parse error. Check the SQL syntax and database dialect."
             if raise_on_error:
-                raise ValidationError(err_msg, error_code=ErrorCode.VALIDATION_PARSE_FAILED) from exc
+                raise ValidationError(err_msg, error_code=ErrorCode.ANALYSIS_UNPARSEABLE) from None
             return _make_result(
                 step_id=step_id,
                 status="error",
                 execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                error_code=ErrorCode.VALIDATION_PARSE_FAILED,
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
                 error_message=err_msg,
             )
 

@@ -104,6 +104,24 @@ def test_snowflake_execute_unit_qualify(snowflake_adapter: SnowflakeEngineAdapte
         assert status_val is not None and status_val.upper() == "CANCELLED"
 
 
+def test_snowflake_parse_error_does_not_echo_invalid_token(snowflake_adapter):
+    sql = "SELECT 1 syntheticprivatevalue syntheticprivatevalue"
+    result = snowflake_adapter.execute_unit(sql)
+    assert result.status == "error"
+    assert result.error_code == "ERR_ANALYSIS_UNPARSEABLE"
+    assert "syntheticprivatevalue" not in result.error_message
+
+
+def test_snowflake_dialect_error_is_structured_and_can_raise(snowflake_adapter):
+    sql = "SELECT * FROM orders WHERE ROWNUM <= 5"
+    result = snowflake_adapter.execute_unit(sql)
+    assert result.status == "error"
+    assert result.error_code == "ERR_ANALYSIS_UNPARSEABLE"
+    with pytest.raises(ValidationError) as exc:
+        snowflake_adapter.execute_unit(sql, raise_on_error=True)
+    assert exc.value.error_code.value == "ERR_ANALYSIS_UNPARSEABLE"
+
+
 def test_snowflake_outline_analyzer():
     from unsql.sql.outline_analyzer import OutlineAnalyzer
 

@@ -14,9 +14,13 @@ from __future__ import annotations
 import pytest
 
 from tests.samples import sample, scheme
+from unsql.domain.contracts import ConnectionCapabilities, ConnectionContext
 from unsql.domain.errors import ConfigurationError, ErrorCode, PolicyError
+from unsql.domain.ids import ConnectionID
+from unsql.engines import clickhouse
 from unsql.engines.clickhouse import (
     ClickHouseConnectionConfig,
+    ClickHouseEngineAdapter,
     diagnose_clickhouse_driver,
     parse_clickhouse_dsn,
 )
@@ -28,6 +32,26 @@ def test_clickhouse_driver_diagnostics() -> None:
     assert diag.driver_available is True
     assert diag.healthy is True
     assert "clickhouse" in diag.driver_name
+
+
+def test_missing_clickhouse_driver_returns_structured_error(monkeypatch) -> None:
+    monkeypatch.setattr(clickhouse, "CLICKHOUSE_CONNECT_AVAILABLE", False)
+    context = ConnectionContext(
+        connection_id=ConnectionID.generate().value, engine="clickhouse", server_version="",
+        database_name="unsql_test_db", schema_name="unsql_test_db", role_name="unsql_admin",
+        read_only=False, policy_set_id="pol_default",
+        capabilities=ConnectionCapabilities(
+            transactional_ddl=False, savepoints=False, cancellation=True,
+            preview_rollback_safe=False, write_observation=True,
+        ),
+        secret_references={},
+    )
+    adapter = ClickHouseEngineAdapter(context, ClickHouseConnectionConfig())
+    with pytest.raises(ConfigurationError) as exc:
+        adapter.connect()
+    assert exc.value.error_code == ErrorCode.ENGINE_CONNECT_FAILED
+    assert "reinstall" in str(exc.value).lower()
+    assert any("reinstall" in note.lower() for note in diagnose_clickhouse_driver().notes)
 
 
 def test_parse_valid_clickhouse_dsn() -> None:
