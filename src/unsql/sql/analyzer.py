@@ -313,6 +313,14 @@ def _extract_resources(
             add_written_table(target)
     elif kind == "ddl":
         for table in ast.find_all(exp.Table):
+            if (
+                isinstance(ast, exp.Create)
+                and dialect == "sqlite"
+                and str(ast.kind).upper() == "TABLE"
+                and table.find_ancestor(exp.Reference) is not None
+            ):
+                # SQLite consults the foreign-key parent but does not modify it.
+                continue
             if not is_cte_reference(table):
                 add_written_table(table)
 

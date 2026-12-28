@@ -286,6 +286,20 @@ def test_explicit_table_scope_also_applies_to_ddl():
         check_request_scope("Only create table invoices.", step(result.risk_class), result, sql)
 
 
+def test_foreign_key_read_and_partition_parent_have_distinct_write_scope():
+    reviewed = step("structural").model_copy(
+        update={"targets": [PlanTarget(kind="table", name="child")]}
+    )
+    foreign_key = "CREATE TABLE child (id INT REFERENCES parent(id))"
+    analyzed = analyze_statement(parse_statement(foreign_key, "sqlite"), dialect="sqlite")
+    check_request_scope("Only create table child.", reviewed, analyzed, foreign_key, "sqlite")
+
+    partition = "CREATE TABLE child PARTITION OF parent FOR VALUES FROM (1) TO (10)"
+    analyzed = analyze_statement(parse_statement(partition, "postgres"), dialect="postgres")
+    with pytest.raises(ValidationError, match="target set"):
+        check_request_scope("Only create table child.", reviewed, analyzed, partition, "postgres")
+
+
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres", "mysql", "mariadb", "oracle",
                                     "mssql", "db2", "snowflake", "access"])
 def test_explicit_table_scope_uses_engine_identifier_rules(dialect):

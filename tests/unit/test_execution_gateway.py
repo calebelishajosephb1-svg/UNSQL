@@ -96,6 +96,42 @@ def _create_gateway(
 class TestExecutionGatewayPipeline:
     """Verify standard execution safety pipeline and audit trails (INV-01, INV-03, INV-10)."""
 
+    def test_approved_create_with_foreign_key_respects_child_write_scope(
+        self, tmp_path: Path
+    ) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            sql = (
+                "CREATE TABLE child (id INTEGER PRIMARY KEY, account_id INTEGER "
+                "REFERENCES accounts(id) DEFERRABLE INITIALLY DEFERRED)"
+            )
+            result = gateway.execute(sql, declared_write_set=["child"])
+            assert result.status == "ok"
+            assert result.approved
+            assert result.analyzed.write_resources == ["child"]
+            assert result.analyzed.read_resources == ["accounts"]
+            assert adapter.raw_connection is not None
+            definition = adapter.raw_connection.execute(
+                "SELECT sql FROM sqlite_master WHERE name = 'child'"
+            ).fetchone()[0]
+            assert "DEFERRABLE INITIALLY DEFERRED" in definition.upper()
+            foreign_key = adapter.raw_connection.execute(
+                "PRAGMA foreign_key_list(child)"
+            ).fetchone()
+            assert foreign_key[2] == "accounts"
+            child = next(table for table in adapter.introspect().tables if table.name == "child")
+            assert any(
+                constraint.type == "foreign_key" and constraint.referenced_table == "accounts"
+                for constraint in child.constraints
+            )
+            assert gateway.execute("INSERT INTO child VALUES (1, 1)").status == "ok"
+            assert gateway.execute("SELECT account_id FROM child").rows == [{"account_id": 1}]
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
     def test_sqlite_constraint_conflict_policy_survives_approved_execution(
         self, tmp_path: Path
     ) -> None:

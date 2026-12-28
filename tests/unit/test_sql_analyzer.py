@@ -106,6 +106,50 @@ class TestDigestsAndActionFingerprints:
 class TestStatementClassificationAndResources:
     """Verify statement kind classification and read/write resource extraction."""
 
+    def test_sqlite_create_foreign_key_reads_parent_but_only_writes_child(self) -> None:
+        sql = "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))"
+        analyzed = analyze_statement(parse_statement(sql, "sqlite"), dialect="sqlite")
+        assert analyzed.write_resources == ["child"]
+        assert analyzed.read_resources == ["parent"]
+
+    def test_postgres_foreign_key_retains_conservative_parent_scope(self) -> None:
+        sql = "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))"
+        analyzed = analyze_statement(parse_statement(sql, "postgres"), dialect="postgres")
+        assert analyzed.write_resources == ["child", "parent"]
+
+    def test_create_foreign_keys_keep_all_referenced_tables_as_reads(self) -> None:
+        sql = (
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, "
+            "p INTEGER REFERENCES parent(id) ON DELETE CASCADE, "
+            "q INTEGER REFERENCES other_parent(id))"
+        )
+        analyzed = analyze_statement(parse_statement(sql))
+        assert analyzed.write_resources == ["child"]
+        assert analyzed.read_resources == ["other_parent", "parent"]
+
+    def test_index_and_rename_still_retain_all_write_targets(self) -> None:
+        index = analyze_statement(parse_statement("CREATE INDEX ix ON child (id)"))
+        assert index.write_resources == ["child"]
+        rename = analyze_statement(parse_statement("ALTER TABLE child RENAME TO child_new"))
+        assert rename.write_resources == ["child", "child_new"]
+
+    @pytest.mark.parametrize("sql", [
+        "CREATE TABLE child AS SELECT id FROM parent",
+        "CREATE VIEW child AS SELECT id FROM parent",
+    ])
+    def test_create_from_query_preserves_write_and_read_resources(self, sql: str) -> None:
+        analyzed = analyze_statement(parse_statement(sql))
+        assert analyzed.write_resources == ["child"]
+        assert analyzed.read_resources == ["parent"]
+
+    @pytest.mark.parametrize("sql", [
+        "CREATE TABLE child PARTITION OF parent FOR VALUES FROM (1) TO (10)",
+        "CREATE TABLE child (id INT) INHERITS (parent)",
+    ])
+    def test_create_table_retains_structurally_affected_parent(self, sql: str) -> None:
+        analyzed = analyze_statement(parse_statement(sql, "postgres"), dialect="postgres")
+        assert analyzed.write_resources == ["child", "parent"]
+
     @pytest.mark.invariant("INV-04", "positive")
     def test_select_classification_and_cte_exclusion(self) -> None:
         sql = (

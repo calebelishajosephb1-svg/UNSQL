@@ -142,6 +142,19 @@ def test_sqlite_strict_and_without_rowid_in_either_order(options: str) -> None:
             conn.execute("INSERT INTO probe VALUES (1, 'not-an-integer')")
 
 
+@pytest.mark.parametrize("prefix", ["CREATE TEMP TABLE", "-- local note\nCREATE TABLE"])
+def test_sqlite_without_rowid_with_temporary_or_commented_create(prefix: str) -> None:
+    sql = prefix + " probe (id INTEGER PRIMARY KEY) WITHOUT ROWID"
+    parsed = parse_statement(sql, "sqlite")
+    assert parsed.raw_sql == sql
+    assert parsed.canonical_sql == sql
+    assert split_statements(sql + "; SELECT 1", "sqlite")[0].raw_sql == sql
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute(parsed.raw_sql)
+        table = next(row for row in conn.execute("PRAGMA table_list") if row[1] == "probe")
+        assert table[4] == 1
+
+
 @pytest.mark.parametrize("policy", ["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"])
 @pytest.mark.parametrize("constraint", [
     "v TEXT UNIQUE ON CONFLICT {policy}",

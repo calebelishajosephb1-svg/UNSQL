@@ -16,7 +16,7 @@ from sqlglot import exp
 from sqlglot.dialects.mysql import MySQL
 from sqlglot.errors import ErrorLevel, ParseError, TokenError
 from sqlglot.expressions import Expr
-from sqlglot.tokens import TokenType
+from sqlglot.tokens import Token, TokenType
 
 # Ensure MySQL/MariaDB parser recognizes ANSI NEXT VALUE FOR (supported by MariaDB)
 if "NEXT" not in MySQL.Parser.NO_PAREN_FUNCTION_PARSERS:
@@ -180,6 +180,17 @@ def _normalize_dialect(dialect: str) -> str:
     return d
 
 
+def _sqlite_create_table_position(tokens: list[Token]) -> int | None:
+    if not tokens or tokens[0].token_type != TokenType.CREATE:
+        return None
+    position = 1
+    if len(tokens) > position and tokens[position].token_type == TokenType.TEMPORARY:
+        position += 1
+    if len(tokens) <= position or tokens[position].token_type != TokenType.TABLE:
+        return None
+    return position
+
+
 def _sqlite_conflict_analysis_sql(sql: str) -> tuple[str, bool]:
     """Remove recognized table-constraint policies only from the analysis copy.
 
@@ -190,12 +201,8 @@ def _sqlite_conflict_analysis_sql(sql: str) -> tuple[str, bool]:
         tokens = sqlglot.tokenize(sql, read="sqlite")
     except TokenError:
         return sql, False  # The regular parser reports invalid input.
-    if not tokens or tokens[0].token_type != TokenType.CREATE:
-        return sql, False
-    table_pos = 1
-    if len(tokens) > table_pos and tokens[table_pos].token_type == TokenType.TEMPORARY:
-        table_pos += 1
-    if len(tokens) <= table_pos or tokens[table_pos].token_type != TokenType.TABLE:
+    table_pos = _sqlite_create_table_position(tokens)
+    if table_pos is None:
         return sql, False
     opening = next(
         (i for i in range(table_pos + 1, len(tokens))
@@ -402,9 +409,14 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 
     parse_sql = clean_sql
     removed_sqlite_clause = False
-    if norm_dialect == "sqlite" and re.match(r"^CREATE\s+TABLE\b", clean_sql, re.IGNORECASE):
-        parse_sql, removed = _SQLITE_WITHOUT_ROWID.subn("", clean_sql)
-        removed_sqlite_clause = bool(removed)
+    if norm_dialect == "sqlite" and _SQLITE_WITHOUT_ROWID.search(clean_sql):
+        try:
+            tokens = sqlglot.tokenize(clean_sql, read="sqlite")
+        except TokenError:
+            tokens = []
+        if _sqlite_create_table_position(tokens) is not None:
+            parse_sql, removed = _SQLITE_WITHOUT_ROWID.subn("", clean_sql)
+            removed_sqlite_clause = bool(removed)
     if norm_dialect == "sqlite":
         parse_sql, removed_conflict = _sqlite_conflict_analysis_sql(parse_sql)
         removed_sqlite_clause = removed_sqlite_clause or removed_conflict
