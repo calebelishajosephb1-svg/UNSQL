@@ -65,6 +65,26 @@ def _mock_snapshot() -> SchemaSnapshot:
 class TestApprovalBrokerLifecycle:
     """Verify approval creation, response, and time expiry (D-82)."""
 
+    def test_strict_table_approval_does_not_authorize_ordinary_table(self) -> None:
+        snap = _mock_snapshot()
+        strict_sql = "CREATE TABLE probe (id INTEGER PRIMARY KEY, value INTEGER) STRICT"
+        ordinary_sql = "CREATE TABLE probe (id INTEGER PRIMARY KEY, value INTEGER)"
+        strict = analyze_statement(parse_statement(strict_sql), schema_snapshot=snap)
+        ordinary = analyze_statement(parse_statement(ordinary_sql), schema_snapshot=snap)
+        broker = ApprovalBroker()
+        request = broker.create_request(
+            strict, evaluate_policy(strict), connection_id=snap.connection_id,
+            schema_fingerprint=snap.schema_fingerprint, raw_sql=strict_sql, now=1000.0,
+        )
+        record = broker.submit_response(
+            request, ApprovalResponse(approved=True, approval_id=request.approval_id), now=1001.0,
+        )
+        assert not broker.verify_approval(
+            record.approval_id, action_fingerprint=ordinary.action_fingerprint,
+            connection_id=snap.connection_id, schema_fingerprint=snap.schema_fingerprint,
+            now=1002.0,
+        )
+
     @pytest.mark.invariant("INV-07", "positive")
     def test_simple_approval_happy_path(self) -> None:
         snap = _mock_snapshot()

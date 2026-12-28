@@ -5,6 +5,8 @@ Enforces D-20, D-76, and INV-04.
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
@@ -94,6 +96,64 @@ def test_split_statements_multi_statement_script() -> None:
     assert statements[0].named_parameters == []
     assert statements[1].named_parameters == ["title"]
     assert statements[2].named_parameters == []
+
+
+def test_sqlite_strict_fingerprint_and_script_preserve_native_semantics() -> None:
+    strict = "CREATE TABLE probe (id INTEGER PRIMARY KEY, value INTEGER) STRICT"
+    ordinary = "CREATE TABLE probe (id INTEGER PRIMARY KEY, value INTEGER)"
+    strict_parsed = parse_statement(strict, dialect="sqlite")
+    assert (
+        strict_parsed.statement_fingerprint
+        != parse_statement(ordinary, "sqlite").statement_fingerprint
+    )
+    statements = split_statements(strict + "; SELECT 'semicolon; inside';", dialect="sqlite")
+    assert statements[0].raw_sql == strict
+    assert statements[0].statement_fingerprint == strict_parsed.statement_fingerprint
+    assert statements[1].raw_sql == "SELECT 'semicolon; inside'"
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute(statements[0].raw_sql)
+        conn.execute("INSERT INTO probe VALUES (1, '42'), (2, NULL)")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO probe VALUES (3, 'not-an-integer')")
+        assert conn.execute("SELECT id, value, typeof(value) FROM probe ORDER BY id").fetchall() == [
+            (1, 42, "integer"), (2, None, "null")
+        ]
+
+
+def test_split_preserves_comments_and_semicolons_inside_literals() -> None:
+    statements = split_statements(
+        "-- retained; comment\nSELECT 'a;b' AS label; /* next; comment */ SELECT :value;",
+        dialect="sqlite",
+    )
+    assert len(statements) == 2
+    assert "-- retained; comment" in statements[0].raw_sql
+    assert "'a;b'" in statements[0].raw_sql
+    assert "/* next; comment */" in statements[1].raw_sql
+    assert statements[1].named_parameters == ["value"]
+
+
+@pytest.mark.parametrize(
+    "dialect",
+    ["sqlite", "postgres", "mysql", "mariadb", "oracle", "mssql", "db2", "snowflake"],
+)
+def test_script_split_retains_literal_content_across_dialects(dialect: str) -> None:
+    sql = "SELECT 'first;value' AS label; SELECT 'second' AS label"
+    statements = split_statements(sql, dialect=dialect)
+    assert [item.raw_sql for item in statements] == [
+        "SELECT 'first;value' AS label", "SELECT 'second' AS label"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "first"),
+    [
+        ("postgres", "SELECT $$a;b$$ AS label"),
+        ("mssql", "SELECT [a;b] FROM records"),
+    ],
+)
+def test_script_split_respects_native_delimiters(dialect: str, first: str) -> None:
+    statements = split_statements(first + "; SELECT 1", dialect=dialect)
+    assert [item.raw_sql for item in statements] == [first, "SELECT 1"]
 
 
 def test_validate_statement_parameters_matching_and_mismatches() -> None:

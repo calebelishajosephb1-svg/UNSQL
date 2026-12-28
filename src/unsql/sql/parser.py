@@ -14,7 +14,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.mysql import MySQL
-from sqlglot.errors import ParseError, TokenError
+from sqlglot.errors import ErrorLevel, ParseError, TokenError
 from sqlglot.expressions import Expr
 from sqlglot.tokens import TokenType
 
@@ -358,7 +358,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
     valid_exprs = [
         e
         for e in expressions
-        if e is not None and (is_comment_on or not isinstance(e, exp.Comment))
+        if e is not None
+        and not isinstance(e, exp.Semicolon)
+        and (is_comment_on or not isinstance(e, exp.Comment))
     ]
     if not valid_exprs:
         raise ValidationError(
@@ -420,9 +422,9 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
     if norm_dialect != "access" and not removed_rowid_clause and not native_domain:
         try:
             canonical_sql = (
-                statement_ast.sql()
+                statement_ast.sql(unsupported_level=ErrorLevel.RAISE)
                 if norm_dialect == "db2"
-                else statement_ast.sql(dialect=norm_dialect)
+                else statement_ast.sql(dialect=norm_dialect, unsupported_level=ErrorLevel.RAISE)
             )
         except Exception:
             canonical_sql = clean_sql
@@ -436,6 +438,31 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
         canonical_sql=canonical_sql,
         statement_fingerprint=fp,
     )
+
+
+def _source_fragments(sql: str, dialect: str | None) -> list[str]:
+    """Split on tokenized semicolons while preserving the original source."""
+    try:
+        tokens = sqlglot.tokenize(sql, read=dialect)
+    except TokenError as exc:
+        raise AnalysisError(
+            message="SQL could not be tokenized during split.",
+            error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+        ) from exc
+    pieces: list[str] = []
+    start = 0
+    has_content = False
+    for token in tokens:
+        if token.token_type == TokenType.SEMICOLON:
+            if has_content:
+                pieces.append(sql[start:token.start].strip())
+            start = token.end + 1
+            has_content = False
+        else:
+            has_content = True
+    if has_content:
+        pieces.append(sql[start:].strip())
+    return pieces
 
 
 def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]:
@@ -504,7 +531,9 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
     valid_exprs = [
         e
         for e in expressions
-        if e is not None and (is_comment_on or not isinstance(e, exp.Comment))
+        if e is not None
+        and not isinstance(e, exp.Semicolon)
+        and (is_comment_on or not isinstance(e, exp.Comment))
     ]
     if not valid_exprs:
         raise ValidationError(
@@ -512,25 +541,19 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
             error_code=ErrorCode.VALIDATION_EMPTY_STATEMENT,
         )
 
-    parsed_list: list[ParsedStatement] = []
-    for item_ast in valid_exprs:
-        named_params = _check_and_extract_parameters(item_ast)
-        canonical_sql = (
-            item_ast.sql() if norm_dialect == "db2" else item_ast.sql(dialect=norm_dialect)
+    # Do not regenerate executable SQL from the AST: a generator can silently
+    # drop native clauses (for example SQLite STRICT), changing the proposal.
+    # Token offsets preserve literals and comments, including quoted semicolons.
+    pieces = _source_fragments(clean_sql, read_dialect)
+    if len(pieces) != len(valid_exprs):
+        raise AnalysisError(
+            message=(
+                "SQL statement boundaries could not be verified. "
+                "Submit one statement at a time."
+            ),
+            error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
         )
-        fp = hashlib.sha256(canonical_sql.encode("utf-8")).hexdigest()
-        parsed_list.append(
-            ParsedStatement(
-                raw_sql=canonical_sql,
-                dialect=norm_dialect,
-                ast=item_ast,
-                named_parameters=named_params,
-                canonical_sql=canonical_sql,
-                statement_fingerprint=fp,
-            )
-        )
-
-    return parsed_list
+    return [parse_statement(piece, dialect=norm_dialect) for piece in pieces]
 
 
 def validate_statement_parameters(
