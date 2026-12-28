@@ -264,7 +264,7 @@ def check_proposed_sql_exclusions(
         return True, None
 
     try:
-        parsed = sqlglot.parse_one(sql)
+        parsed = sqlglot.parse_one(sql, error_message_context=0)
         err = _check_sqlglot_exclusions(parsed, excluded_patterns)
     except Exception:
         err = _fallback_regex_exclusions(sql, excluded_patterns)

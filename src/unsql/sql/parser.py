@@ -183,7 +183,8 @@ def _parse_postgres_domain(sql: str) -> Expr | None:
         name = definition.group("name")
         body = definition.group("definition")
         expressions = sqlglot.parse(
-            f"CREATE TABLE {name} (unsql_domain_value {body})", read="postgres"
+            f"CREATE TABLE {name} (unsql_domain_value {body})", read="postgres",
+            error_message_context=0,
         )
         if len(expressions) != 1 or not isinstance(expressions[0], exp.Create):
             return None
@@ -209,7 +210,7 @@ def _parse_postgres_domain(sql: str) -> Expr | None:
 
     if _PG_DOMAIN_DROP.match(sql):
         equivalent = _PG_DOMAIN_DROP.sub(r"\1TYPE", sql, count=1)
-        drop = sqlglot.parse_one(equivalent, read="postgres")
+        drop = sqlglot.parse_one(equivalent, read="postgres", error_message_context=0)
         if isinstance(drop, exp.Drop):
             drop.set("kind", "DOMAIN")
             return drop
@@ -333,9 +334,11 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
     else:
         try:
             if norm_dialect == "access":
-                expressions = sqlglot.parse(analysis_input(parse_sql), read=AccessSyntax)
+                expressions = sqlglot.parse(
+                    analysis_input(parse_sql), read=AccessSyntax, error_message_context=0
+                )
             else:
-                expressions = sqlglot.parse(parse_sql, read=read_dialect)
+                expressions = sqlglot.parse(parse_sql, read=read_dialect, error_message_context=0)
         except (AttributeError, IndexError, RecursionError):
             # Some SQLGlot dialect builders fail before they can return a ParseError
             # for malformed argument lists. Do not expose query text or use a fallback.
@@ -515,7 +518,7 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
         )
     read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
     try:
-        expressions = sqlglot.parse(parse_sql, read=read_dialect)
+        expressions = sqlglot.parse(parse_sql, read=read_dialect, error_message_context=0)
     except (AttributeError, IndexError, RecursionError):
         raise AnalysisError(
             message="Invalid SQL expression. Check the function's arguments and dialect.",

@@ -512,7 +512,7 @@ class SnowflakeEngineAdapter(EngineAdapter):
             # Check for Snowflake Scripting procedure
             is_proc = bool(re.search(r"^\s*CREATE(?:\s+OR\s+REPLACE)?\s+PROCEDURE\b", clean_sql, re.I))
             if not is_proc:
-                sqlglot.parse(clean_sql, read="snowflake")
+                sqlglot.parse(clean_sql, read="snowflake", error_message_context=0)
         except Exception as exc:
             err_msg = f"Snowflake parse error: {exc}"
             if raise_on_error:
@@ -663,7 +663,8 @@ class SnowflakeEngineAdapter(EngineAdapter):
         # Standard SELECT queries: Transpile to SQLite surrogate
         assert self._surrogate_conn is not None
         try:
-            transpiled = sqlglot.transpile(clean_sql, read="snowflake", write="sqlite")[0]
+            expressions = sqlglot.parse(clean_sql, read="snowflake", error_message_context=0)
+            transpiled = expressions[0].sql(dialect="sqlite") if expressions[0] else ""
             cur = self._surrogate_conn.cursor()
             if params is not None:
                 if isinstance(params, (list, tuple, dict)):

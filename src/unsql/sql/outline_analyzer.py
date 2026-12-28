@@ -407,7 +407,7 @@ def _inspect_sqlite_body_tokens(  # noqa: PLR0912
     confidence: Literal["full", "opaque"] = "full"
     for stmt_sql in embedded_stmts:
         try:
-            parsed = sqlglot.parse_one(stmt_sql, read="sqlite")
+            parsed = sqlglot.parse_one(stmt_sql, read="sqlite", error_message_context=0)
             for t_node in parsed.find_all(exp.Table):
                 if t_node.name and t_node.name not in target_tables:
                     target_tables.append(t_node.name)
@@ -810,7 +810,7 @@ class OutlineAnalyzer:
         body_text = ""
 
         try:
-            ast = sqlglot.parse_one(sql, read="postgres")
+            ast = sqlglot.parse_one(sql, read="postgres", error_message_context=0)
         except Exception:
             ast = None
 

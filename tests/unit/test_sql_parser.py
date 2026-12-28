@@ -5,11 +5,15 @@ Enforces D-20, D-76, and INV-04.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 
 import pytest
+from sqlglot import exp
 
 from unsql.domain.errors import AnalysisError, ErrorCode, ValidationError
+from unsql.runtime.router import IntentRouter
+from unsql.sql.analyzer import _extract_function_name, analyze_statement
 from unsql.sql.parser import (
     parse_statement,
     split_statements,
@@ -115,7 +119,8 @@ def test_sqlite_strict_fingerprint_and_script_preserve_native_semantics() -> Non
         conn.execute("INSERT INTO probe VALUES (1, '42'), (2, NULL)")
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT INTO probe VALUES (3, 'not-an-integer')")
-        assert conn.execute("SELECT id, value, typeof(value) FROM probe ORDER BY id").fetchall() == [
+        rows = conn.execute("SELECT id, value, typeof(value) FROM probe ORDER BY id").fetchall()
+        assert rows == [
             (1, 42, "integer"), (2, None, "null")
         ]
 
@@ -154,6 +159,50 @@ def test_script_split_retains_literal_content_across_dialects(dialect: str) -> N
 def test_script_split_respects_native_delimiters(dialect: str, first: str) -> None:
     statements = split_statements(first + "; SELECT 1", dialect=dialect)
     assert [item.raw_sql for item in statements] == [first, "SELECT 1"]
+
+
+def test_unsupported_native_sql_does_not_leak_input_to_dependency_logs(caplog) -> None:
+    marker = "synthetic-private-payload"
+    statement = (
+        "CREATE TABLE audit_log (id INT DEFAULT 'synthetic-private-payload') WITH SYSTEM VERSIONING"
+    )
+    with caplog.at_level(logging.WARNING, logger="sqlglot"):
+        parse_statement(statement, dialect="mariadb")
+        split_statements(statement + "; SELECT 1", dialect="mariadb")
+        IntentRouter().route(statement, dialect="mariadb")
+    assert caplog.records  # Exercise the fallback warning, rather than only a quiet path.
+    assert marker not in caplog.text
+
+
+def test_parse_errors_do_not_include_sql_context() -> None:
+    marker = "synthetic-private-payload"
+    with pytest.raises(AnalysisError) as exc:
+        parse_statement("SELECT 'synthetic-private-payload' FROM )", dialect="sqlite")
+    assert marker not in str(exc.value)
+
+
+def test_function_analysis_does_not_log_unsupported_generator_arguments(caplog) -> None:
+    marker = "synthetic-private-payload"
+    statement = "SELECT LOG(5, 'synthetic-private-payload')"
+    with caplog.at_level(logging.DEBUG):
+        parsed = parse_statement(statement, dialect="clickhouse")
+        with pytest.raises(ValidationError, match="function identity") as exc:
+            analyze_statement(parsed, dialect="clickhouse")
+    assert marker not in str(exc.value)
+    assert marker not in caplog.text
+
+
+def test_unrenderable_qualified_function_is_not_downgraded_to_unqualified(monkeypatch) -> None:
+    parsed = parse_statement("SELECT untrusted.length(1)", dialect="postgres")
+    function = next(parsed.ast.find_all(exp.Anonymous))
+
+    def fail_render(*args, **kwargs):
+        raise ValueError("synthetic-sensitive-detail")
+
+    monkeypatch.setattr(exp.Dot, "sql", fail_render)
+    with pytest.raises(ValidationError, match="qualified function identity") as exc:
+        _extract_function_name(function, dialect="postgres")
+    assert "synthetic-sensitive-detail" not in str(exc.value)
 
 
 def test_validate_statement_parameters_matching_and_mismatches() -> None:

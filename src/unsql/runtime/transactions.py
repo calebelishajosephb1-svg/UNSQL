@@ -89,8 +89,10 @@ def project_schema_after_statement(  # noqa: PLR0911, PLR0912, PLR0915
     - Unsupported / unprojectable constructs raise UnsupportedProjectionError.
     """
     try:
-        sg_d = {"postgresql": "postgres", "mariadb": "mysql", "mssql": "tsql", "sqlserver": "tsql"}.get(dialect.lower(), dialect.lower())
-        parsed = sqlglot.parse_one(sql, read=sg_d)
+        sg_d = {
+            "postgresql": "postgres", "mariadb": "mysql", "mssql": "tsql", "sqlserver": "tsql"
+        }.get(dialect.lower(), dialect.lower())
+        parsed = sqlglot.parse_one(sql, read=sg_d, error_message_context=0)
     except Exception as exc:
         msg = f"Failed to parse statement for projection: {exc}"
         raise UnsupportedProjectionError(msg) from exc

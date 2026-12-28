@@ -4453,7 +4453,7 @@ class SingleStepPlanner:
                     sg_read = {"postgresql": "postgres", "mariadb": "mysql", "sqlserver": "tsql", "mssql": "tsql"}.get(
                         dialect.lower(), dialect.lower()
                     )
-                    ct_ast = sqlglot.parse_one(sql, read=sg_read)
+                    ct_ast = sqlglot.parse_one(sql, read=sg_read, error_message_context=0)
                     if isinstance(ct_ast, sg_exp.Create) and isinstance(ct_ast.this, sg_exp.Schema):
                         for expr in ct_ast.this.expressions:
                             if isinstance(expr, sg_exp.ColumnDef):
@@ -4999,7 +4999,10 @@ class SingleStepPlanner:
             if not re.match(r"^\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b", sql, re.I):
                 try:
                     import sqlglot as _sg_sl
-                    _sl_stmts = [s for s in _sg_sl.parse(sql, read="sqlite") if s is not None]
+                    _sl_stmts = [
+                        s for s in _sg_sl.parse(sql, read="sqlite", error_message_context=0)
+                        if s is not None
+                    ]
                     if len(_sl_stmts) > 1:
                         dialect_issues.append(
                             f"SQLite single-statement error: SQLite executes ONLY ONE statement per step (found {len(_sl_stmts)} statements). Emit ONLY the single SQL statement for this step."

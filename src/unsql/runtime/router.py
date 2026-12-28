@@ -392,9 +392,11 @@ class IntentRouter:
             if _SQL_PREFIX.match(sql_target):
                 read = _SQLGLOT_DIALECTS.get(dialect, dialect) if dialect else None
                 if dialect == "access":
-                    parsed = sqlglot.parse_one(analysis_input(sql_target), read=AccessSyntax)
+                    parsed = sqlglot.parse_one(
+                        analysis_input(sql_target), read=AccessSyntax, error_message_context=0
+                    )
                 else:
-                    parsed = sqlglot.parse_one(sql_target, read=read)
+                    parsed = sqlglot.parse_one(sql_target, read=read, error_message_context=0)
             # SQLGlot accepts MySQL's DELETE target syntax in a PostgreSQL parse.
             if dialect == "postgres" and isinstance(parsed, exp.Delete) and parsed.this is False:
                 parsed = None

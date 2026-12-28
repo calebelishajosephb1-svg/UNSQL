@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.errors import ErrorLevel
 from sqlglot.expressions import Expr
 
 from unsql.domain.contracts import (
@@ -356,7 +357,7 @@ def _extract_resources(
         if m:
             inner_select = "SELECT " + m.group(1)
             try:
-                inner_ast = sqlglot.parse_one(inner_select, read="tsql")
+                inner_ast = sqlglot.parse_one(inner_select, read="tsql", error_message_context=0)
                 for tbl in inner_ast.find_all(exp.Table):
                     t_name = _extract_table_name(tbl, dialect=dialect)
                     if t_name and not is_cte_reference(tbl) and t_name not in written:
@@ -522,7 +523,12 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
         cur_node = cur_node.parent
     if cur_node is not func:
         sg_d = {"postgresql": "postgres", "mariadb": "mysql", "mssql": "tsql", "sqlserver": "tsql"}.get(dialect.lower(), dialect.lower())
-        qualified_name = cur_node.sql(dialect=sg_d).split("(")[0].strip().lower()
+        try:
+            qualified_name = cur_node.sql(
+                dialect=sg_d, unsupported_level=ErrorLevel.RAISE
+            ).split("(")[0].strip().lower()
+        except Exception:
+            raise ValidationError("Unable to verify the qualified function identity.") from None
         if qualified_name and not any(ch in qualified_name for ch in " ,;:"):
             return qualified_name
 
@@ -548,50 +554,62 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
         if func.key.lower() in _SQLGLOT_KEY_TO_SQLITE:
             return _SQLGLOT_KEY_TO_SQLITE[func.key.lower()]
         try:
-            native_sql = func.sql(dialect="sqlite").split("(")[0].strip().lower()
+            native_sql = func.sql(
+                dialect="sqlite", unsupported_level=ErrorLevel.RAISE
+            ).split("(")[0].strip().lower()
             if native_sql and not any(ch in native_sql for ch in " ,;:"):
                 return native_sql
-        except Exception as exc:
-            logger.debug("Failed extracting native sqlite function name: %s", exc)
+        except Exception:
+            raise ValidationError("Unable to verify the native function identity.") from None
     elif dialect == "postgres":
         if sn in _SQLGLOT_KEY_TO_POSTGRES:
             return _SQLGLOT_KEY_TO_POSTGRES[sn]
         if func.key.lower() in _SQLGLOT_KEY_TO_POSTGRES:
             return _SQLGLOT_KEY_TO_POSTGRES[func.key.lower()]
         try:
-            native_sql = func.sql(dialect="postgres").split("(")[0].split("[")[0].strip().lower()
+            native_sql = func.sql(
+                dialect="postgres", unsupported_level=ErrorLevel.RAISE
+            ).split("(")[0].split("[")[0].strip().lower()
             if native_sql and not any(ch in native_sql for ch in " ,;:"):
                 return native_sql
-        except Exception as exc:
-            logger.debug("Failed extracting native postgres function name: %s", exc)
+        except Exception:
+            raise ValidationError("Unable to verify the native function identity.") from None
     elif dialect == "oracle":
         try:
-            native_sql = func.sql(dialect="oracle").split("(")[0].strip().lower()
+            native_sql = func.sql(
+                dialect="oracle", unsupported_level=ErrorLevel.RAISE
+            ).split("(")[0].strip().lower()
             if native_sql and not any(ch in native_sql for ch in " ,;:"):
                 return native_sql
-        except Exception as exc:
-            logger.debug("Failed extracting native oracle function name: %s", exc)
+        except Exception:
+            raise ValidationError("Unable to verify the native function identity.") from None
     elif dialect in ("mysql", "mariadb"):
         try:
-            native_sql = func.sql(dialect="mysql").split("(")[0].strip().lower()
+            native_sql = func.sql(
+                dialect="mysql", unsupported_level=ErrorLevel.RAISE
+            ).split("(")[0].strip().lower()
             if native_sql and not any(ch in native_sql for ch in " ,;:"):
                 return native_sql
-        except Exception as exc:
-            logger.debug("Failed extracting native mysql function name: %s", exc)
+        except Exception:
+            raise ValidationError("Unable to verify the native function identity.") from None
     elif dialect in ("clickhouse", "ch"):
         try:
-            native_sql = func.sql(dialect="clickhouse").split("(")[0].strip().lower()
+            native_sql = func.sql(
+                dialect="clickhouse", unsupported_level=ErrorLevel.RAISE
+            ).split("(")[0].strip().lower()
             if native_sql and not any(ch in native_sql for ch in " ,;:"):
                 return native_sql
-        except Exception as exc:
-            logger.debug("Failed extracting native clickhouse function name: %s", exc)
+        except Exception:
+            raise ValidationError("Unable to verify the native function identity.") from None
     elif dialect == "duckdb":
         try:
-            native_sql = func.sql(dialect="duckdb").split("(")[0].strip().lower()
+            native_sql = func.sql(
+                dialect="duckdb", unsupported_level=ErrorLevel.RAISE
+            ).split("(")[0].strip().lower()
             if native_sql and not any(ch in native_sql for ch in " ,;:"):
                 return native_sql
-        except Exception as exc:
-            logger.debug("Failed extracting native duckdb function name: %s", exc)
+        except Exception:
+            raise ValidationError("Unable to verify the native function identity.") from None
 
     return sn
 
