@@ -77,6 +77,20 @@ def _mock_snapshot(with_trigger: bool = False) -> SchemaSnapshot:
     )
 
 
+@pytest.mark.parametrize("sql", [
+    "CREATE TEMP TRIGGER trg AFTER INSERT ON users BEGIN INSERT INTO audit VALUES (1); END;",
+    "CREATE TEMPORARY TRIGGER trg AFTER INSERT ON users BEGIN INSERT INTO audit VALUES (1); END;",
+])
+def test_sqlite_temporary_trigger_receives_programmable_analysis(sql: str) -> None:
+    analyzed = analyze_statement(parse_statement(sql, "sqlite"))
+    assert analyzed.parsed_kind == "programmable_definition"
+    assert analyzed.risk_class == "programmable_definition"
+    assert any(
+        target.name == "trg" and target.kind == "trigger" for target in analyzed.resolved_targets
+    )
+    assert "audit" in analyzed.write_resources
+
+
 class TestDigestsAndActionFingerprints:
     """Verify deterministic parameter digest and action fingerprinting (D-83)."""
 

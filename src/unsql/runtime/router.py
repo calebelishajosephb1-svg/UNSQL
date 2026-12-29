@@ -376,7 +376,13 @@ class IntentRouter:
         # 2. Direct SQL parsing check
         # Check for direct procedural/programmable statements first (D-129)
         if (
-            re.match(r"^\s*CALL\s+[a-zA-Z_]\w*", sql_target, re.IGNORECASE)
+            (
+                dialect == "sqlite"
+                and re.match(
+                    r"^\s*CREATE\s+(?:TEMP|TEMPORARY)\s+TRIGGER\b", sql_target, re.IGNORECASE
+                )
+            )
+            or re.match(r"^\s*CALL\s+[a-zA-Z_]\w*", sql_target, re.IGNORECASE)
             or re.match(r"^\s*DO\s+(?:\$|\'|\bLANGUAGE\b)", sql_target, re.IGNORECASE)
             or re.match(
                 r"^\s*(?:CREATE|DROP|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",

@@ -96,6 +96,54 @@ def _create_gateway(
 class TestExecutionGatewayPipeline:
     """Verify standard execution safety pipeline and audit trails (INV-01, INV-03, INV-10)."""
 
+    def test_temporary_trigger_is_not_created_when_approval_is_denied(self, tmp_path: Path) -> None:
+        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            with pytest.raises(PolicyError) as exc_info:
+                gateway.execute(
+                    "CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+                    "BEGIN UPDATE accounts SET balance = 0; END;"
+                )
+            assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
+            assert adapter.raw_connection is not None
+            assert adapter.raw_connection.execute(
+                "SELECT name FROM sqlite_temp_master WHERE type='trigger' AND name='local_guard'"
+            ).fetchone() is None
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    def test_temporary_trigger_requires_approval_and_can_be_created(
+        self, tmp_path: Path
+    ) -> None:
+        requests = []
+
+        def approve(request):
+            requests.append(request)
+            return ApprovalResponse(approved=True, approval_id=request.approval_id)
+
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(callback=approve))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            result = gateway.execute(
+                "CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+                "BEGIN UPDATE accounts SET balance = 0; END;"
+            )
+            assert result.status == "ok"
+            assert result.approved
+            assert requests[0].risk_class == "programmable_definition"
+            assert requests[0].required_approval_type == "simple"
+            assert adapter.raw_connection is not None
+            assert adapter.raw_connection.execute(
+                "SELECT name FROM sqlite_temp_master WHERE type='trigger' AND name='local_guard'"
+            ).fetchone() is not None
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
     def test_generated_column_can_be_queried_through_gateway(self, tmp_path: Path) -> None:
         broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
         gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)

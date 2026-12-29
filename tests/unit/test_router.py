@@ -76,6 +76,17 @@ def test_sqlite_natural_language_mutation_remains_natural_language(router: Inten
     assert not decision.is_sql
 
 
+@pytest.mark.parametrize("modifier", ["TEMP", "TEMPORARY"])
+def test_route_sqlite_temporary_trigger_as_direct_programmable_sql(
+    router: IntentRouter, modifier: str
+) -> None:
+    sql = f"CREATE {modifier} TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END;"
+    decision = router.route(sql, dialect="sqlite")
+    assert decision.kind == RequestKind.PROGRAMMABLE
+    assert decision.is_sql
+    assert decision.normalized_query == sql
+
+
 @pytest.mark.parametrize(("sql", "kind"), [
     ("-- note\nSELECT 1", RequestKind.READ),
     (
