@@ -91,6 +91,17 @@ def test_sqlite_temporary_trigger_receives_programmable_analysis(sql: str) -> No
     assert "audit" in analyzed.write_resources
 
 
+@pytest.mark.parametrize("sql", [
+    "/* note */ SELECT 'CREATE TRIGGER example' AS value",
+    "/* CREATE TRIGGER example */ SELECT 1 AS value",
+])
+def test_sqlite_commented_select_with_trigger_text_remains_a_read(sql: str) -> None:
+    analyzed = analyze_statement(parse_statement(sql, "sqlite"))
+    assert analyzed.parsed_kind == "select"
+    assert analyzed.risk_class == "read"
+    assert analyzed.analysis_confidence == "full"
+
+
 class TestDigestsAndActionFingerprints:
     """Verify deterministic parameter digest and action fingerprinting (D-83)."""
 

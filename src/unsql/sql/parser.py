@@ -48,9 +48,6 @@ _PROCEDURAL_START_RE = re.compile(
     re.IGNORECASE,
 )
 _LEADING_SQL_COMMENTS = re.compile(r"\A(?:\s+|--[^\n]*(?:\n|\Z)|/\*[\s\S]*?\*/)*")
-_SQLITE_TRIGGER_START_RE = re.compile(
-    r"^CREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TRIGGER\b", re.IGNORECASE
-)
 
 
 def strip_leading_sql_comments(sql: str) -> str:
@@ -59,8 +56,15 @@ def strip_leading_sql_comments(sql: str) -> str:
 
 
 def is_sqlite_trigger(sql: str) -> bool:
-    """Identify a SQLite trigger header without treating comments as SQL."""
-    return bool(_SQLITE_TRIGGER_START_RE.match(strip_leading_sql_comments(sql)))
+    """Identify a SQLite trigger header, including comments between keywords."""
+    try:
+        tokens = sqlglot.tokenize(sql, read="sqlite")
+    except TokenError:
+        return False
+    kinds = [token.token_type for token in tokens[:3]]
+    return kinds[:2] == [TokenType.CREATE, TokenType.TRIGGER] or kinds == [
+        TokenType.CREATE, TokenType.TEMPORARY, TokenType.TRIGGER
+    ]
 
 
 _PROCEDURAL_END_RE = re.compile(
@@ -107,11 +111,12 @@ def _is_single_procedural_statement(sql: str, dialect: str) -> bool:
     if dialect == "sqlite":
         clean = strip_leading_sql_comments(clean)
     pg_block = dialect == "postgres" and bool(re.match(r"^DO\s+\$", clean, re.IGNORECASE))
-    if not pg_block and not _PROCEDURAL_START_RE.match(clean):
+    if dialect == "sqlite":
+        if not is_sqlite_trigger(clean):
+            return False
+    elif not pg_block and not _PROCEDURAL_START_RE.match(clean):
         return False
     if dialect in {"sqlite", "postgres"}:
-        if dialect == "sqlite" and not is_sqlite_trigger(clean):
-            return False
         if dialect == "postgres" and re.match(r"^(?:BEGIN|DECLARE)\b", clean, re.IGNORECASE):
             return False
         try:

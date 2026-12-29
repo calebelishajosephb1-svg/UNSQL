@@ -28,7 +28,12 @@ from unsql.domain.contracts import (
 from unsql.domain.errors import ErrorCode, ValidationError
 from unsql.domain.ids import StepID
 from unsql.sql.outline_analyzer import OutlineAnalyzer, postgres_security_definer
-from unsql.sql.parser import ParsedStatement, parse_statement
+from unsql.sql.parser import (
+    ParsedStatement,
+    is_sqlite_trigger,
+    parse_statement,
+    strip_leading_sql_comments,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -240,12 +245,14 @@ _PREFIX_KIND_MAP: tuple[tuple[tuple[str, ...], StatementKind], ...] = (
 )
 
 
-def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0911
+def _classify_statement(ast: Expr, raw_sql: str, dialect: str = "") -> StatementKind:  # noqa: PLR0911
     """Classify the root statement kind."""
     if _check_dynamic_sql(ast, raw_sql):
         return "dynamic_or_unknown"
 
-    upper = raw_sql.strip().upper()
+    upper = (
+        strip_leading_sql_comments(raw_sql) if dialect == "sqlite" else raw_sql.strip()
+    ).upper()
     if upper.startswith(("TRANSFORM ", "TRANSFORM\t", "TRANSFORM\n")):
         return "select"
     if upper.startswith("PARAMETERS"):
@@ -261,8 +268,14 @@ def _classify_statement(ast: Expr, raw_sql: str) -> StatementKind:  # noqa: PLR0
             elif pq == "DELETE":
                 return "delete"
         return "select"
-    if not upper.startswith("SELECT") and re.search(
-        r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:(?:TEMP|TEMPORARY)\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b", upper
+    if (dialect == "sqlite" and is_sqlite_trigger(raw_sql)) or (
+        not upper.startswith("SELECT")
+        and re.search(
+            r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?"
+            r"(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:(?:TEMP|TEMPORARY)\s+)?"
+            r"(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",
+            upper,
+        )
     ):
         return "programmable_definition"
     if upper.startswith(("CALL ", "CALL\t", "DO ", "DO\t", "EXEC ", "EXEC\t")):
@@ -1064,11 +1077,11 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
             else:
                 parsed_inner = parse_statement(inner_query, dialect=eff_dialect).ast
                 ast = parsed_inner
-                kind = _classify_statement(ast, inner_query)
+                kind = _classify_statement(ast, inner_query, eff_dialect)
         else:
             kind = "select"
     else:
-        kind = _classify_statement(ast, raw_sql)
+        kind = _classify_statement(ast, raw_sql, eff_dialect)
     if kind in {"update", "delete"} and isinstance(where := ast.args.get("where"), exp.Where):
         predicate = where.this.unnest()
         if isinstance(predicate, exp.EQ) and (
@@ -1117,11 +1130,14 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
 
     # Wire OutlineAnalyzer for programmable definitions or executions (D-119, D-120, D-125)
     raw_no_strings = re.sub(r"'(?:\\.|''|[^'])*'", "''", raw_sql)
-    is_procedural = kind in ("programmable_definition", "programmable_execution") or bool(
-        re.search(
-            r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:(?:TEMP|TEMPORARY)\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",
-            raw_no_strings,
-            re.IGNORECASE,
+    is_procedural = kind in ("programmable_definition", "programmable_execution") or (
+        eff_dialect != "sqlite"
+        and bool(
+            re.search(
+                r"\bCREATE\s+(?:DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|\S+)\s+)?(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:(?:TEMP|TEMPORARY)\s+)?(?:TRIGGER|FUNCTION|PROCEDURE|PACKAGE)\b",
+                raw_no_strings,
+                re.IGNORECASE,
+            )
         )
     )
     if is_procedural:

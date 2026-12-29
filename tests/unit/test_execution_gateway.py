@@ -122,6 +122,8 @@ class TestExecutionGatewayPipeline:
         "BEGIN UPDATE accounts SET balance = 0; END;",
         "-- note\nCREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
         "BEGIN UPDATE accounts SET balance = 0; END;",
+        "CREATE /* note */ TEMP /* note */ TRIGGER local_guard AFTER INSERT ON accounts "
+        "BEGIN UPDATE accounts SET balance = 0; END;",
     ])
     def test_temporary_trigger_requires_approval_and_can_be_created(
         self, tmp_path: Path, sql: str

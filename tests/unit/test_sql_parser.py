@@ -348,6 +348,22 @@ def test_sqlite_commented_trigger_rejects_appended_statement(suffix: str) -> Non
         parse_statement(sql, "sqlite")
 
 
+def test_sqlite_trigger_with_comments_between_keywords_is_one_statement() -> None:
+    sql = (
+        "/* lead */ CREATE /* first */ TEMP /* second */ TRIGGER trg "
+        "AFTER INSERT ON t BEGIN SELECT 1; END;"
+    )
+    parsed = parse_statement(sql, "sqlite")
+    assert parsed.raw_sql == sql
+    assert analyze_statement(parsed).risk_class == "programmable_definition"
+    with pytest.raises(ValidationError):
+        parse_statement(
+            "/* lead */ CREATE /* first */ TEMP /* second */ TRIGGER trg "
+            "AFTER INSERT ON t BEGIN SELECT 1; END; DELETE FROM t;",
+            "sqlite",
+        )
+
+
 def test_programmable_tokenizer_error_does_not_echo_source_in_traceback() -> None:
     sql = "CREATE TRIGGER syntheticprivatevalue AFTER INSERT ON t BEGIN SELECT 'unfinished"
     with pytest.raises(AnalysisError) as exc:

@@ -245,13 +245,15 @@ def test_sqlite_temp_ddl_with_trailing_comment_is_one_direct_statement(
     assert analyzed.write_resources == ["scratch"]
 
 
+@pytest.mark.parametrize("sql", [
+    "/* local note */ CREATE TEMP TRIGGER trg AFTER INSERT ON users "
+    "BEGIN UPDATE users SET email = 'changed' WHERE id = NEW.id; END;",
+    "CREATE /* a */ TEMP /* b */ TRIGGER trg AFTER INSERT ON users "
+    "BEGIN UPDATE users SET email = 'changed' WHERE id = NEW.id; END;",
+])
 def test_sqlite_commented_trigger_is_one_direct_programmable_statement(
-    sqlite_grounding: GroundingSnapshot,
+    sqlite_grounding: GroundingSnapshot, sql: str,
 ) -> None:
-    sql = (
-        "/* local note */ CREATE TEMP TRIGGER trg AFTER INSERT ON users "
-        "BEGIN UPDATE users SET email = 'changed' WHERE id = NEW.id; END;"
-    )
     step = PlanStep(
         step_id=StepID.generate().value,
         category="programmable_definition",
