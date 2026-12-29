@@ -25,11 +25,34 @@ from unsql.domain.contracts import (
     TypeMetadata,
     ViewMetadata,
 )
+from unsql.domain.errors import ErrorCode, ValidationError
 
 if TYPE_CHECKING:
     from unsql.engines.sqlite import SqliteEngineAdapter
 
 _MIN_PARTIAL_INDEX_FIELDS = 4
+_HIDDEN_COLUMN_INDEX = 6
+
+_CATALOG_QUERIES = {
+    "table": {
+        "main": "SELECT name FROM main.sqlite_master WHERE type='table' "
+                "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
+        "temp": "SELECT name FROM temp.sqlite_master WHERE type='table' "
+                "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
+    },
+    "view": {
+        "main": "SELECT name, sql FROM main.sqlite_master WHERE type='view' "
+                "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
+        "temp": "SELECT name, sql FROM temp.sqlite_master WHERE type='view' "
+                "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
+    },
+    "trigger": {
+        "main": "SELECT name, tbl_name, sql FROM main.sqlite_master WHERE type='trigger' "
+                "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
+        "temp": "SELECT name, tbl_name, sql FROM temp.sqlite_master WHERE type='trigger' "
+                "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
+    },
+}
 
 _TRIGGER_PARSE_RE = re.compile(
     r"CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\S+\.)?(\w+)\s+"
@@ -80,14 +103,18 @@ def quote_sqlite_identifier(name: str) -> str:
 
 
 def _introspect_table_columns(
-    cursor: sqlite3.Cursor, t_name: str
+    cursor: sqlite3.Cursor, t_name: str, schema: Literal["main", "temp"] = "main"
 ) -> tuple[list[TableColumn], list[str]]:
-    cursor.execute(f"PRAGMA main.table_info({quote_sqlite_identifier(t_name)});")
+    cursor.execute(f"PRAGMA {schema}.table_xinfo({quote_sqlite_identifier(t_name)});")
     col_rows = cursor.fetchall()
     columns: list[TableColumn] = []
     pk_cols: list[str] = []
 
     for c in col_rows:
+        # table_xinfo includes generated columns (2/3) and virtual-table
+        # implementation columns (1). Only the latter are hidden from users.
+        if len(c) > _HIDDEN_COLUMN_INDEX and int(c[_HIDDEN_COLUMN_INDEX]) == 1:
+            continue
         c_name = str(c[1])
         c_type = str(c[2]).upper() if c[2] else "TEXT"
         c_notnull = bool(c[3])
@@ -108,8 +135,10 @@ def _introspect_table_columns(
     return columns, pk_cols
 
 
-def _introspect_table_fks(cursor: sqlite3.Cursor, t_name: str) -> list[TableConstraint]:
-    cursor.execute(f"PRAGMA main.foreign_key_list({quote_sqlite_identifier(t_name)});")
+def _introspect_table_fks(
+    cursor: sqlite3.Cursor, t_name: str, schema: Literal["main", "temp"] = "main"
+) -> list[TableConstraint]:
+    cursor.execute(f"PRAGMA {schema}.foreign_key_list({quote_sqlite_identifier(t_name)});")
     fk_rows = cursor.fetchall()
     fks_by_id: dict[int, dict[str, Any]] = {}
     for fk in fk_rows:
@@ -147,8 +176,10 @@ def _introspect_table_fks(cursor: sqlite3.Cursor, t_name: str) -> list[TableCons
     return constraints
 
 
-def _introspect_table_indexes(cursor: sqlite3.Cursor, t_name: str) -> list[TableIndex]:
-    cursor.execute(f"PRAGMA main.index_list({quote_sqlite_identifier(t_name)});")
+def _introspect_table_indexes(
+    cursor: sqlite3.Cursor, t_name: str, schema: Literal["main", "temp"] = "main"
+) -> list[TableIndex]:
+    cursor.execute(f"PRAGMA {schema}.index_list({quote_sqlite_identifier(t_name)});")
     idx_rows = cursor.fetchall()
     indexes: list[TableIndex] = []
     for idx in idx_rows:
@@ -156,7 +187,7 @@ def _introspect_table_indexes(cursor: sqlite3.Cursor, t_name: str) -> list[Table
         is_unique = bool(idx[2])
         is_partial = bool(idx[4]) if len(idx) > _MIN_PARTIAL_INDEX_FIELDS else False
 
-        cursor.execute(f"PRAGMA main.index_info({quote_sqlite_identifier(idx_name)});")
+        cursor.execute(f"PRAGMA {schema}.index_info({quote_sqlite_identifier(idx_name)});")
         idx_cols = [str(r[2]) for r in cursor.fetchall()]
 
         indexes.append(
@@ -171,18 +202,16 @@ def _introspect_table_indexes(cursor: sqlite3.Cursor, t_name: str) -> list[Table
     return indexes
 
 
-def _introspect_tables(cursor: sqlite3.Cursor) -> list[TableMetadata]:
-    cursor.execute(
-        "SELECT name FROM sqlite_master "
-        "WHERE type='table' AND name NOT LIKE 'sqlite_%' "
-        "ORDER BY name;"
-    )
+def _introspect_tables(
+    cursor: sqlite3.Cursor, schema: Literal["main", "temp"] = "main"
+) -> list[TableMetadata]:
+    cursor.execute(_CATALOG_QUERIES["table"][schema])
     table_rows = cursor.fetchall()
     tables: list[TableMetadata] = []
 
     for t_row in table_rows:
         t_name = str(t_row[0])
-        columns, pk_cols = _introspect_table_columns(cursor, t_name)
+        columns, pk_cols = _introspect_table_columns(cursor, t_name, schema)
 
         constraints: list[TableConstraint] = []
         if pk_cols:
@@ -193,8 +222,8 @@ def _introspect_tables(cursor: sqlite3.Cursor) -> list[TableMetadata]:
                     columns=sorted(pk_cols),
                 )
             )
-        constraints.extend(_introspect_table_fks(cursor, t_name))
-        indexes = _introspect_table_indexes(cursor, t_name)
+        constraints.extend(_introspect_table_fks(cursor, t_name, schema))
+        indexes = _introspect_table_indexes(cursor, t_name, schema)
 
         tbl_dict = {
             "name": t_name,
@@ -202,6 +231,8 @@ def _introspect_tables(cursor: sqlite3.Cursor) -> list[TableMetadata]:
             "constraints": [k.model_dump() for k in constraints],
             "indexes": [i.model_dump() for i in indexes],
         }
+        if schema == "temp":
+            tbl_dict["schema"] = "temp"
         tbl_fp = compute_sha256(tbl_dict)
 
         tables.append(
@@ -217,18 +248,16 @@ def _introspect_tables(cursor: sqlite3.Cursor) -> list[TableMetadata]:
     return tables
 
 
-def _introspect_views(cursor: sqlite3.Cursor) -> list[ViewMetadata]:
-    cursor.execute(
-        "SELECT name, sql FROM sqlite_master "
-        "WHERE type='view' AND name NOT LIKE 'sqlite_%' "
-        "ORDER BY name;"
-    )
+def _introspect_views(
+    cursor: sqlite3.Cursor, schema: Literal["main", "temp"] = "main"
+) -> list[ViewMetadata]:
+    cursor.execute(_CATALOG_QUERIES["view"][schema])
     view_rows = cursor.fetchall()
     views: list[ViewMetadata] = []
 
     for v_row in view_rows:
         v_name = str(v_row[0])
-        cursor.execute(f"PRAGMA main.table_info({quote_sqlite_identifier(v_name)});")
+        cursor.execute(f"PRAGMA {schema}.table_info({quote_sqlite_identifier(v_name)});")
         v_cols = [
             TableColumn(
                 name=str(c[1]),
@@ -244,17 +273,17 @@ def _introspect_views(cursor: sqlite3.Cursor) -> list[ViewMetadata]:
             "columns": [c.model_dump() for c in v_cols],
             "sql": str(v_row[1]),
         }
+        if schema == "temp":
+            v_dict["schema"] = "temp"
         v_fp = compute_sha256(v_dict)
         views.append(ViewMetadata(name=v_name, columns=v_cols, object_fingerprint=v_fp))
     return views
 
 
-def _introspect_triggers(cursor: sqlite3.Cursor) -> list[TriggerMetadata]:
-    cursor.execute(
-        "SELECT name, tbl_name, sql FROM sqlite_master "
-        "WHERE type='trigger' AND name NOT LIKE 'sqlite_%' "
-        "ORDER BY name;"
-    )
+def _introspect_triggers(
+    cursor: sqlite3.Cursor, schema: Literal["main", "temp"] = "main"
+) -> list[TriggerMetadata]:
+    cursor.execute(_CATALOG_QUERIES["trigger"][schema])
     trigger_rows = cursor.fetchall()
     triggers: list[TriggerMetadata] = []
 
@@ -272,6 +301,8 @@ def _introspect_triggers(cursor: sqlite3.Cursor) -> list[TriggerMetadata]:
             "when_clause": when_clause,
             "source_hash": source_hash,
         }
+        if schema == "temp":
+            tr_dict["schema"] = "temp"
         tr_fp = compute_sha256(tr_dict)
         triggers.append(
             TriggerMetadata(
@@ -327,11 +358,26 @@ def introspect_sqlite(adapter: SqliteEngineAdapter) -> SchemaSnapshot:
         raise ValueError("Adapter is not connected to SQLite")
 
     cursor = conn.cursor()
-    tables = _introspect_tables(cursor)
-    views = _introspect_views(cursor)
-    triggers = _introspect_triggers(cursor)
-    sequences = _introspect_sqlite_sequences(cursor)
-    cursor.close()
+    try:
+        main_tables, temp_tables = _introspect_tables(cursor), _introspect_tables(cursor, "temp")
+        main_views, temp_views = _introspect_views(cursor), _introspect_views(cursor, "temp")
+        main_names = {item.name.casefold() for item in [*main_tables, *main_views]}
+        temp_names = {item.name.casefold() for item in [*temp_tables, *temp_views]}
+        if main_names & temp_names:
+            raise ValidationError(
+                "A temporary table or view shadows a persistent object. "
+                "Disconnect to clear the temporary object before continuing.",
+                error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+            )
+        tables = sorted([*main_tables, *temp_tables], key=lambda item: item.name.casefold())
+        views = sorted([*main_views, *temp_views], key=lambda item: item.name.casefold())
+        triggers = sorted(
+            [*_introspect_triggers(cursor), *_introspect_triggers(cursor, "temp")],
+            key=lambda item: (item.name.casefold(), item.object_fingerprint),
+        )
+        sequences = _introspect_sqlite_sequences(cursor)
+    finally:
+        cursor.close()
 
     routines: list[RoutineMetadata] = []
     types: list[TypeMetadata] = []

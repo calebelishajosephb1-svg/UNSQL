@@ -22,6 +22,8 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Literal
 
+from sqlglot import exp
+
 from unsql.domain.contracts import (
     Actor,
     AnalyzedStatement,
@@ -43,6 +45,7 @@ from unsql.domain.ids import StepID, TurnID
 from unsql.domain.tickets import ExecutionTicket, mint_execution_ticket
 from unsql.engines.base import EngineAdapter
 from unsql.engines.execution import DEFAULT_LIMITS, ExecutionLimits
+from unsql.engines.sqlite import SqliteEngineAdapter
 from unsql.events.audit import AuditWriter
 from unsql.events.bus import Event, EventBus
 from unsql.policy.broker import (
@@ -145,6 +148,45 @@ def _checks_affected_data(pc: Postcondition, resources: list[str]) -> bool:
     if pc.type == "column_value_equals":
         return bool(conditions and (params.get("column") or params.get("col")) and "expected" in params)
     return pc.type == "row_exists" or (pc.type == "row_absent" and bool(conditions))
+
+
+def _reject_sqlite_shadow(adapter: EngineAdapter, statement: exp.Expression) -> None:
+    if not isinstance(adapter, SqliteEngineAdapter):
+        return
+    if isinstance(statement, exp.Create):
+        target = statement.this.this if isinstance(statement.this, exp.Schema) else statement.this
+        if str(statement.kind).upper() not in {"TABLE", "VIEW"} or not isinstance(
+            target, exp.Table
+        ):
+            return
+        schema = target.db.lower()
+        if schema not in {"", "main", "temp"}:
+            return
+        temporary = schema == "temp" or bool(statement.find(exp.TemporaryProperty))
+    elif isinstance(statement, exp.Alter) and isinstance(statement.this, exp.Table):
+        source = statement.this
+        schema = source.db.lower()
+        if schema not in {"", "main", "temp"}:
+            return
+        rename = next(
+            (action for action in statement.args.get("actions") or []
+             if isinstance(action, exp.AlterRename) and isinstance(action.this, exp.Table)),
+            None,
+        )
+        if rename is None:
+            return
+        target = rename.this
+        temporary = schema == "temp" or (
+            not schema and adapter.has_opposite_namespace_object(source.name, temporary=False)
+        )
+    else:
+        return
+    if adapter.has_opposite_namespace_object(target.name, temporary=temporary):
+        raise ValidationError(
+            "This operation would shadow an existing SQLite table or view. "
+            "Choose a different name.",
+            error_code=ErrorCode.VALIDATION_SCHEMA_INVALID,
+        )
 
 
 class ExecutionGateway:
@@ -288,6 +330,7 @@ class ExecutionGateway:
         # 2. Parse Statement: Fail closed on syntax error or multiple statements (INV-04)
         try:
             parsed = parse_statement(raw_sql, dialect=self._adapter.context.engine)
+            _reject_sqlite_shadow(self._adapter, parsed.ast)
         except (ValidationError, AnalysisError) as err:
             self._record_audit(
                 "policy.decision",

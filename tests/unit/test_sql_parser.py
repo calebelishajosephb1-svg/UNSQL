@@ -155,6 +155,32 @@ def test_sqlite_without_rowid_with_temporary_or_commented_create(prefix: str) ->
         assert table[4] == 1
 
 
+@pytest.mark.parametrize("suffix", [
+    "WITHOUT ROWID; -- trailing note",
+    "WITHOUT ROWID /* trailing note */;",
+    "WITHOUT /* between words */ ROWID;",
+    "STRICT, WITHOUT ROWID /* trailing note */;",
+    "WITHOUT ROWID, STRICT; -- trailing note",
+])
+def test_sqlite_without_rowid_preserves_trailing_comments_and_options(suffix: str) -> None:
+    sql = "CREATE TEMP TABLE probe (id INTEGER PRIMARY KEY) " + suffix
+    parsed = parse_statement(sql, "sqlite")
+    assert parsed.raw_sql == sql
+    assert parsed.canonical_sql == sql
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute(parsed.raw_sql)
+        table = next(row for row in conn.execute("PRAGMA table_list") if row[1] == "probe")
+        assert table[4] == 1
+        assert table[5] == int("STRICT" in suffix)
+
+
+def test_sqlite_without_rowid_comment_does_not_hide_second_statement() -> None:
+    sql = "CREATE TABLE probe (id INTEGER PRIMARY KEY) WITHOUT ROWID; DROP TABLE probe"
+    with pytest.raises(ValidationError) as exc:
+        parse_statement(sql, "sqlite")
+    assert exc.value.error_code == ErrorCode.VALIDATION_MULTI_STATEMENT
+
+
 @pytest.mark.parametrize("policy", ["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"])
 @pytest.mark.parametrize("constraint", [
     "v TEXT UNIQUE ON CONFLICT {policy}",

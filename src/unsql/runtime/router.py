@@ -18,7 +18,9 @@ from pydantic import BaseModel, Field
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from unsql.domain.errors import AnalysisError, ValidationError
 from unsql.sql.access_syntax import AccessSyntax, analysis_input
+from unsql.sql.parser import parse_statement
 
 _MIN_CLARIFICATION_WORDS = 2
 _MAX_REQUEST_CHARS = 32_768
@@ -31,6 +33,7 @@ _SQLGLOT_DIALECTS: dict[str, str | None] = {
     "db2": None,
 }
 _SQL_FENCE = re.compile(r"\A\s*```(?:sql)?\s*([\s\S]*?)\s*```\s*\Z", re.IGNORECASE)
+_LEADING_SQL_COMMENTS = re.compile(r"\A(?:\s+|--[^\n]*(?:\n|\Z)|/\*[\s\S]*?\*/)*")
 _SQL_PREFIX = re.compile(
     r"^(?:select|with|values|explain|insert|update|delete|create|alter|drop|merge|"
     r"truncate|replace|pragma|attach|detach|copy|grant|revoke|call|do)\b",
@@ -368,6 +371,7 @@ class IntentRouter:
         )
         if prefix_match:
             sql_target = prefix_match.group(1).strip()
+        sql_probe = _LEADING_SQL_COMMENTS.sub("", sql_target, count=1)
 
         # 2. Direct SQL parsing check
         # Check for direct procedural/programmable statements first (D-129)
@@ -389,16 +393,32 @@ class IntentRouter:
 
         try:
             parsed = None
-            if _SQL_PREFIX.match(sql_target):
+            if _SQL_PREFIX.match(sql_probe):
                 read = _SQLGLOT_DIALECTS.get(dialect, dialect) if dialect else None
                 if dialect == "access":
                     parsed = sqlglot.parse_one(
                         analysis_input(sql_target), read=AccessSyntax, error_message_context=0
                     )
+                elif dialect == "sqlite":
+                    try:
+                        # The shared parser understands native SQLite constructs
+                        # that SQLGlot alone reports as opaque commands.
+                        parsed = parse_statement(sql_target, "sqlite").ast
+                    except (AnalysisError, ValidationError):
+                        # Preserve natural-language routing for ambiguous text.
+                        # The execution gateway independently rejects invalid or
+                        # multi-statement SQL before any database operation.
+                        parsed = sqlglot.parse_one(
+                            sql_target, read=read, error_message_context=0
+                        )
                 else:
                     parsed = sqlglot.parse_one(sql_target, read=read, error_message_context=0)
-            # SQLGlot accepts MySQL's DELETE target syntax in a PostgreSQL parse.
-            if dialect == "postgres" and isinstance(parsed, exp.Delete) and parsed.this is False:
+            # SQLGlot accepts MySQL's DELETE target syntax in these dialects.
+            if (
+                dialect in {"postgres", "sqlite"}
+                and isinstance(parsed, exp.Delete)
+                and parsed.this is False
+            ):
                 parsed = None
             if dialect == "access" and isinstance(parsed, exp.Copy):
                 parsed = None

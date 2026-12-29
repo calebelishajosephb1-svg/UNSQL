@@ -10,8 +10,11 @@ import pathlib
 import pytest
 
 from unsql.domain.contracts import ConnectionCapabilities, ConnectionContext
+from unsql.domain.errors import ValidationError
 from unsql.engines.introspection import introspect_sqlite
 from unsql.engines.sqlite import SqliteEngineAdapter
+from unsql.sql.analyzer import analyze_statement
+from unsql.sql.parser import parse_statement
 
 
 def make_context(
@@ -90,6 +93,82 @@ def test_introspect_tables_columns_and_fk_actions(tmp_path: pathlib.Path) -> Non
         assert fk_cons.columns == ["org_id"]
         assert fk_cons.on_delete == "CASCADE"
         assert fk_cons.on_update == "RESTRICT"
+
+
+def test_generated_columns_and_temporary_schema_objects_are_visible(tmp_path: pathlib.Path) -> None:
+    adapter = SqliteEngineAdapter(make_context(str(tmp_path / "temp_objects.db")))
+    with adapter:
+        conn = adapter.raw_connection
+        assert conn is not None
+        conn.executescript(
+            "CREATE TABLE parent(id INTEGER PRIMARY KEY, n INTEGER, "
+            "doubled INTEGER GENERATED ALWAYS AS (n * 2) VIRTUAL, "
+            "tripled INTEGER GENERATED ALWAYS AS (n * 3) STORED);"
+            "CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY, label TEXT);"
+            "CREATE INDEX temp.scratch_label ON scratch(label);"
+            "CREATE TEMP VIEW scratch_view AS SELECT id FROM scratch;"
+            "CREATE TEMP TRIGGER temp_guard AFTER INSERT ON main.parent BEGIN SELECT 1; END;"
+        )
+        snapshot = introspect_sqlite(adapter)
+        parent = next(table for table in snapshot.tables if table.name == "parent")
+        assert {column.name for column in parent.columns} == {"id", "n", "doubled", "tripled"}
+        scratch = next(table for table in snapshot.tables if table.name == "scratch")
+        assert {column.name for column in scratch.columns} == {"id", "label"}
+        assert any(index.name == "scratch_label" for index in scratch.indexes)
+        assert any(view.name == "scratch_view" for view in snapshot.views)
+        assert any(trigger.name == "temp_guard" for trigger in snapshot.triggers)
+        analyzed = analyze_statement(
+            parse_statement("INSERT INTO parent (id, n) VALUES (1, 2)"),
+            schema_snapshot=snapshot,
+        )
+        assert analyzed.risk_class == "broad_write"
+        assert any("temp_guard" in finding for finding in analyzed.validation_findings)
+
+
+def test_sqlite_like_names_are_not_mistaken_for_internal_objects(tmp_path: pathlib.Path) -> None:
+    adapter = SqliteEngineAdapter(make_context(str(tmp_path / "names.db")))
+    with adapter:
+        conn = adapter.raw_connection
+        assert conn is not None
+        conn.executescript(
+            "CREATE TABLE sqliteXreport(id INTEGER);"
+            "CREATE TEMP TABLE sqliteYscratch(id INTEGER);"
+            "CREATE VIEW sqliteZview AS SELECT id FROM sqliteXreport;"
+        )
+        snapshot = introspect_sqlite(adapter)
+        assert {table.name for table in snapshot.tables} == {"sqliteXreport", "sqliteYscratch"}
+        assert {view.name for view in snapshot.views} == {"sqliteZview"}
+
+
+def test_temporary_schema_changes_the_fingerprint_and_drop_restores_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    adapter = SqliteEngineAdapter(make_context(str(tmp_path / "temp_fingerprint.db")))
+    with adapter:
+        conn = adapter.raw_connection
+        assert conn is not None
+        conn.execute("CREATE TABLE parent(id INTEGER)")
+        baseline = introspect_sqlite(adapter).schema_fingerprint
+        conn.execute("CREATE TEMP TABLE scratch(id INTEGER)")
+        assert introspect_sqlite(adapter).schema_fingerprint != baseline
+        conn.execute("DROP TABLE temp.scratch")
+        assert introspect_sqlite(adapter).schema_fingerprint == baseline
+
+
+@pytest.mark.parametrize("temporary", [
+    "CREATE TEMP TABLE accounts(id INTEGER)",
+    "CREATE TEMP VIEW accounts AS SELECT id FROM main.accounts",
+])
+def test_temporary_object_shadowing_main_fails_closed(tmp_path, temporary) -> None:
+    adapter = SqliteEngineAdapter(make_context(str(tmp_path / "shadow.db")))
+    with adapter:
+        conn = adapter.raw_connection
+        assert conn is not None
+        conn.execute("CREATE TABLE accounts(id INTEGER)")
+        conn.execute(temporary)
+        with pytest.raises(ValidationError, match="shadows"):
+            introspect_sqlite(adapter)
+        assert conn.execute("SELECT COUNT(*) FROM main.accounts").fetchone()[0] == 0
 
 
 @pytest.mark.invariant("INV-05", "positive")

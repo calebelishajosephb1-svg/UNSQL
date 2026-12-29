@@ -58,13 +58,50 @@ def test_route_direct_sql_mutations(router: IntentRouter) -> None:
     assert router.route("DROP TABLE items").kind == RequestKind.MUTATION
 
 
+@pytest.mark.parametrize("sql", [
+    "CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID; -- note",
+    "CREATE TABLE scratch(id INTEGER PRIMARY KEY) STRICT, WITHOUT ROWID",
+    "CREATE TABLE scratch(v TEXT UNIQUE ON CONFLICT IGNORE)",
+])
+def test_route_native_sqlite_ddl_without_a_model(router: IntentRouter, sql: str) -> None:
+    decision = router.route(sql, dialect="sqlite")
+    assert decision.kind == RequestKind.MUTATION
+    assert decision.is_sql
+    assert decision.normalized_query == sql
+
+
+def test_sqlite_natural_language_mutation_remains_natural_language(router: IntentRouter) -> None:
+    decision = router.route("delete all employees", dialect="sqlite")
+    assert decision.kind == RequestKind.MUTATION
+    assert not decision.is_sql
+
+
+@pytest.mark.parametrize(("sql", "kind"), [
+    ("-- note\nSELECT 1", RequestKind.READ),
+    (
+        "/* note */ CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID",
+        RequestKind.MUTATION,
+    ),
+    ("/* note */ DELETE FROM employees", RequestKind.MUTATION),
+])
+def test_sqlite_direct_sql_with_leading_comment_keeps_original_text(router, sql, kind) -> None:
+    decision = router.route(sql, dialect="sqlite")
+    assert decision.kind == kind
+    assert decision.is_sql
+    assert decision.normalized_query == sql
+
+
 @pytest.mark.parametrize(
     ("query", "is_sql"),
     [
         ("delete all employees", False),
         ("delete the employees", False),
         ("DELETE /* comment */ FROM employees", True),
-        ("WITH ids AS (SELECT id FROM old) DELETE FROM employees USING ids WHERE employees.id = ids.id", True),
+        (
+            "WITH ids AS (SELECT id FROM old) DELETE FROM employees "
+            "USING ids WHERE employees.id = ids.id",
+            True,
+        ),
     ],
 )
 def test_route_postgres_delete_syntax(router: IntentRouter, query: str, is_sql: bool) -> None:
@@ -76,7 +113,9 @@ def test_route_postgres_delete_syntax(router: IntentRouter, query: str, is_sql: 
 def test_route_postgres_refuses_drop_connected_database(router: IntentRouter) -> None:
     decision = router.route("drop the database", dialect="postgres")
     assert decision.kind == RequestKind.CLARIFICATION_NEEDED
-    assert decision.clarification_question == "PostgreSQL refuses to drop the database you are connected to."
+    assert decision.clarification_question == (
+        "PostgreSQL refuses to drop the database you are connected to."
+    )
     assert router.route("DROP DATABASE test_db", dialect="postgres").is_sql
 
 

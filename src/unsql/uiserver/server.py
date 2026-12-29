@@ -493,8 +493,14 @@ class UIServer:
             summary = ""
             try:
                 clean = frame.prompt.strip()
-                if clean.startswith(("/", ".")) or clean.lower() in ("resume", "continue", "continue plan", "finish plan", "complete plan", "run the rest"):
-                    cmd = "/resume" if clean.lower() in ("resume", "continue", "continue plan", "finish plan", "complete plan", "run the rest") else clean
+                is_command = clean.startswith(".") or (
+                    clean.startswith("/") and not clean.startswith("/*")
+                )
+                is_continuation = clean.lower() in (
+                    "resume", "continue", "continue plan", "finish plan", "complete plan", "run the rest"
+                )
+                if is_command or is_continuation:
+                    cmd = "/resume" if is_continuation else clean
                     previous_turn = self.app_service.last_turn
                     cmd_res = self.app_service.execute_command(cmd)
                     outcome = "Success" if cmd_res.success else "Failed"

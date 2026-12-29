@@ -96,6 +96,132 @@ def _create_gateway(
 class TestExecutionGatewayPipeline:
     """Verify standard execution safety pipeline and audit trails (INV-01, INV-03, INV-10)."""
 
+    def test_generated_column_can_be_queried_through_gateway(self, tmp_path: Path) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            ddl = (
+                "CREATE TABLE measured (id INTEGER PRIMARY KEY, value INTEGER, "
+                "doubled INTEGER GENERATED ALWAYS AS (value * 2) STORED)"
+            )
+            assert gateway.execute(ddl).status == "ok"
+            assert gateway.execute("INSERT INTO measured(id, value) VALUES (1, 7)").status == "ok"
+            assert gateway.execute("SELECT doubled FROM measured").rows == [{"doubled": 14}]
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    def test_temporary_sqlite_table_can_be_used_after_approved_creation(
+        self, tmp_path: Path
+    ) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            result = gateway.execute(
+                "CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID; -- note"
+            )
+            assert result.status == "ok"
+            assert result.approved
+            assert gateway.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID"
+            ).status == "ok"
+            assert gateway.execute("INSERT INTO scratch VALUES (7)").status == "ok"
+            assert gateway.execute("SELECT id FROM scratch").rows == [{"id": 7}]
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    def test_temporary_shadow_blocks_gateway_before_mutation(self, tmp_path: Path) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            assert adapter.raw_connection is not None
+            adapter.raw_connection.execute(
+                "CREATE TEMP TABLE ACCOUNTS(id INTEGER, balance INTEGER)"
+            )
+            with pytest.raises(ValidationError, match="shadows"):
+                gateway.execute("UPDATE accounts SET balance = 0 WHERE id = 1")
+            balance = adapter.raw_connection.execute(
+                "SELECT balance FROM main.accounts WHERE id = 1"
+            ).fetchone()[0]
+            assert balance == 100
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    @pytest.mark.parametrize("sql", [
+        "CREATE TEMP TABLE ACCOUNTS(id INTEGER)",
+        "CREATE TABLE temp.accounts(id INTEGER)",
+        "CREATE TEMP VIEW accounts AS SELECT 1 AS id",
+        "CREATE TEMP TABLE IF NOT EXISTS accounts(id INTEGER)",
+    ])
+    def test_temporary_create_rejects_shadow_before_changing_schema(
+        self, tmp_path: Path, sql: str
+    ) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            with pytest.raises(ValidationError, match="shadow"):
+                gateway.execute(sql)
+            assert gateway.execute("SELECT balance FROM accounts WHERE id = 1").rows == [
+                {"balance": 100}
+            ]
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    def test_main_create_rejects_shadow_of_existing_temp_table(self, tmp_path: Path) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            assert gateway.execute("CREATE TEMP TABLE scratch(id INTEGER)").status == "ok"
+            with pytest.raises(ValidationError, match="shadow"):
+                gateway.execute("CREATE TABLE scratch(id INTEGER)")
+            assert gateway.execute("SELECT id FROM scratch").rows == []
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    def test_main_rename_rejects_shadow_of_existing_temp_table(self, tmp_path: Path) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            assert gateway.execute("CREATE TEMP TABLE scratch(id INTEGER)").status == "ok"
+            with pytest.raises(ValidationError, match="shadow"):
+                gateway.execute("ALTER TABLE main.accounts RENAME TO scratch")
+            assert gateway.execute("SELECT id FROM scratch").rows == []
+            assert gateway.execute("SELECT balance FROM accounts WHERE id = 1").rows == [
+                {"balance": 100}
+            ]
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    @pytest.mark.parametrize("source", ["scratch", "temp.scratch"])
+    def test_rename_rejects_temporary_shadow_before_changing_schema(
+        self, tmp_path: Path, source: str
+    ) -> None:
+        broker = ApprovalBroker(provider=InjectableApprovalBroker(default_decision=True))
+        gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
+        try:
+            assert gateway.execute("CREATE TEMP TABLE scratch(id INTEGER)").status == "ok"
+            with pytest.raises(ValidationError, match="shadow"):
+                gateway.execute("ALTER TABLE " + source + " RENAME TO accounts")
+            assert gateway.execute("SELECT id FROM scratch").rows == []
+            assert gateway.execute("SELECT balance FROM accounts WHERE id = 1").rows == [
+                {"balance": 100}
+            ]
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
     def test_approved_create_with_foreign_key_respects_child_write_scope(
         self, tmp_path: Path
     ) -> None:

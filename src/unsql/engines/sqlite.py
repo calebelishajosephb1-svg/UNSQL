@@ -58,6 +58,20 @@ class SqliteEngineAdapter(EngineAdapter):
         """Access underlying sqlite3 connection for introspection or testing."""
         return self._conn
 
+    def has_opposite_namespace_object(self, name: str, *, temporary: bool) -> bool:
+        """Check whether a new table/view would shadow another SQLite object."""
+        if self._conn is None:
+            raise EngineError("Not connected", error_code=ErrorCode.ENGINE_CONNECT_FAILED)
+        query = (
+            "SELECT 1 FROM main.sqlite_master "
+            "WHERE type IN ('table', 'view') AND name = ? COLLATE NOCASE LIMIT 1"
+            if temporary else
+            "SELECT 1 FROM temp.sqlite_master "
+            "WHERE type IN ('table', 'view') AND name = ? COLLATE NOCASE LIMIT 1"
+        )
+        row = self._conn.execute(query, (name,)).fetchone()
+        return row is not None
+
     def _build_connection_target(self) -> tuple[str, bool]:
         """Resolve database path or URI and determine uri flag."""
         db_name = self.context.database_name.strip()

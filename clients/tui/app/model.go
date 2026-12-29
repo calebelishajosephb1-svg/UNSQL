@@ -687,7 +687,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// 8. Anchored Slash Command Popover Navigation (when input starts with "/")
-		if strings.HasPrefix(strings.TrimLeft(m.Input.Value(), " "), "/") {
+		if isSlashCommandInput(strings.TrimLeft(m.Input.Value(), " ")) {
 			matched := FilterSlashCommands(m.Input.Value())
 			if key == "esc" {
 				m.Input.Reset()
@@ -798,7 +798,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			inputVal := strings.TrimSpace(m.Input.Value())
 			if inputVal != "" && !m.InFlightTurn {
 				// If user typed a slash prefix and selected a command from popover without args
-				if strings.HasPrefix(inputVal, "/") && !strings.Contains(inputVal, " ") {
+				if isSlashCommandInput(inputVal) && !strings.Contains(inputVal, " ") {
 					matched := FilterSlashCommands(m.Input.Value())
 					if len(matched) > 0 && m.CommandPopoverIndex < len(matched) &&
 						(m.CommandPopoverIndex > 0 || !exactAlias(inputVal)) {
@@ -925,7 +925,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if bare == "disconnect" {
 					inputVal = "/disconnect"
 				}
-				if strings.HasPrefix(inputVal, "/") || strings.HasPrefix(inputVal, ".") {
+				if isSlashCommandInput(inputVal) || strings.HasPrefix(inputVal, ".") {
 					m.InFlightTurn = true
 					m.ActiveTurnID = generateID("turn")
 					m.OutcomeMessage = ""

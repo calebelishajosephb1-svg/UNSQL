@@ -55,11 +55,6 @@ _MULTI_STATEMENT_AFTER_END_RE = re.compile(
     r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;?\s*(?:(?:\$\$|\$[a-zA-Z0-9_]+\$)?\s*[^;]*;?|/\s*)?\s*;\s*(?:DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b",
     re.IGNORECASE | re.DOTALL,
 )
-_SQLITE_WITHOUT_ROWID = re.compile(
-    r"\s+(?:STRICT\s*,\s*WITHOUT\s+ROWID|WITHOUT\s+ROWID(?:\s*,\s*STRICT)?)"
-    r"(?=\s*;?\s*$)",
-    re.IGNORECASE,
-)
 _PG_IDENTIFIER = r'(?:[a-z_][\w$]*|"(?:[^"]|"")+")'
 _PG_DOMAIN_CREATE = re.compile(
     rf"^CREATE\s+DOMAIN\s+(?P<name>{_PG_IDENTIFIER}(?:\s*\.\s*{_PG_IDENTIFIER})?)"
@@ -189,6 +184,41 @@ def _sqlite_create_table_position(tokens: list[Token]) -> int | None:
     if len(tokens) <= position or tokens[position].token_type != TokenType.TABLE:
         return None
     return position
+
+
+def _sqlite_without_rowid_analysis_sql(sql: str) -> tuple[str, bool]:
+    """Remove native table options from analysis, preserving the submitted SQL."""
+    if "ROWID" not in sql.upper():
+        return sql, False
+    try:
+        tokens = sqlglot.tokenize(sql, read="sqlite")
+    except TokenError:
+        return sql, False
+    if _sqlite_create_table_position(tokens) is None:
+        return sql, False
+    if tokens and tokens[-1].token_type == TokenType.SEMICOLON:
+        tokens = tokens[:-1]
+    if any(token.token_type == TokenType.SEMICOLON for token in tokens):
+        return sql, False
+    patterns = (
+        ("STRICT", ",", "WITHOUT", "ROWID"),
+        ("WITHOUT", "ROWID", ",", "STRICT"),
+        ("WITHOUT", "ROWID"),
+    )
+    for pattern in patterns:
+        if len(tokens) <= len(pattern):
+            continue
+        start = len(tokens) - len(pattern)
+        if tokens[start - 1].token_type != TokenType.R_PAREN:
+            continue
+        tail = tokens[start:]
+        if all(
+            token.text.upper() == word
+            and token.token_type == (TokenType.COMMA if word == "," else TokenType.VAR)
+            for token, word in zip(tail, pattern, strict=True)
+        ):
+            return sql[:tail[0].start] + sql[tail[-1].end + 1:], True
+    return sql, False
 
 
 def _sqlite_conflict_analysis_sql(sql: str) -> tuple[str, bool]:
@@ -409,15 +439,8 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
 
     parse_sql = clean_sql
     removed_sqlite_clause = False
-    if norm_dialect == "sqlite" and _SQLITE_WITHOUT_ROWID.search(clean_sql):
-        try:
-            tokens = sqlglot.tokenize(clean_sql, read="sqlite")
-        except TokenError:
-            tokens = []
-        if _sqlite_create_table_position(tokens) is not None:
-            parse_sql, removed = _SQLITE_WITHOUT_ROWID.subn("", clean_sql)
-            removed_sqlite_clause = bool(removed)
     if norm_dialect == "sqlite":
+        parse_sql, removed_sqlite_clause = _sqlite_without_rowid_analysis_sql(parse_sql)
         parse_sql, removed_conflict = _sqlite_conflict_analysis_sql(parse_sql)
         removed_sqlite_clause = removed_sqlite_clause or removed_conflict
     if norm_dialect == "sqlite" and re.match(r"^\s*REPLACE\s+INTO\b", clean_sql, re.IGNORECASE):

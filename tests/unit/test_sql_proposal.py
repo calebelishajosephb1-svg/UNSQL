@@ -219,3 +219,27 @@ def test_propose_statement_deterministic_from_sql(
     assert proposal.parameters == {"id": 10}
     assert analyzed.risk_class == "read"
     assert analyzed.read_resources == ["users"]
+
+
+def test_sqlite_temp_ddl_with_trailing_comment_is_one_direct_statement(
+    sqlite_grounding: GroundingSnapshot,
+) -> None:
+    sql = "CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID; -- note"
+    step = PlanStep(
+        step_id=StepID.generate().value,
+        category="structural",
+        purpose="Create a scratch table",
+        targets=[PlanTarget(name="scratch", kind="table")],
+        preconditions=[],
+        postconditions=[],
+        dependencies=[],
+        consumes_prior_results=False,
+        declared_write_set=None,
+        language=None,
+    )
+    proposal, analyzed = SingleStepPlanner().propose_statement_from_sql(
+        sql=sql, parameters={}, step=step, grounding=sqlite_grounding, dialect="sqlite"
+    )
+    assert proposal.sql == sql
+    assert analyzed.risk_class == "structural"
+    assert analyzed.write_resources == ["scratch"]

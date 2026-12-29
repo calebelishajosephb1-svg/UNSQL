@@ -41,9 +41,14 @@ var commandAliases = map[string]string{
 	".help": "/help", ".tables": "/tables", ".schema": "/schema", ".quit": "/exit",
 }
 
+// A SQL block comment starts with /* and must reach the SQL router unchanged.
+func isSlashCommandInput(input string) bool {
+	return strings.HasPrefix(input, "/") && !strings.HasPrefix(input, "/*")
+}
+
 // canonicalCommand never lowercases SQL, file paths or profile arguments.
 func canonicalCommand(line string) string {
-	if !strings.HasPrefix(line, "/") && !strings.HasPrefix(line, ".") {
+	if !isSlashCommandInput(line) && !strings.HasPrefix(line, ".") {
 		return line
 	}
 	token, args := line, ""
@@ -74,7 +79,7 @@ func canonicalCommand(line string) string {
 
 // Escape hatches from earlier releases are deliberately kept out of search.
 func commandProblem(input string) string {
-	if !strings.HasPrefix(input, "/") {
+	if !isSlashCommandInput(input) {
 		return ""
 	}
 	fields := strings.Fields(input)

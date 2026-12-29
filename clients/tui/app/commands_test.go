@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"unsql/tui/protocol"
 	"unsql/tui/session"
 )
 
@@ -50,6 +51,28 @@ func TestPartialExitDoesNotQuit(t *testing.T) {
 	after := next.(Model)
 	if after.Done || after.Input.Value() != "/exit" {
 		t.Fatal("partial exit must complete before it can run")
+	}
+}
+
+func TestLeadingSQLBlockCommentIsSubmittedAsQuery(t *testing.T) {
+	sess := session.NewMockSession()
+	m := New(sess)
+	m.State = StateConnected
+	sql := "/* local note */ CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID"
+	m.Input.SetValue(sql)
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	after := next.(Model)
+	if cmd == nil || after.CommandPanel != nil || after.LastPrompt != sql {
+		t.Fatal("SQL block comment was not submitted as a query")
+	}
+	cmd()
+	frames := sess.SentFrames()
+	if len(frames) != 1 {
+		t.Fatalf("expected one submitted frame, got %d", len(frames))
+	}
+	frame, ok := frames[0].(*protocol.SubmitRequestFrame)
+	if !ok || frame.Prompt != sql {
+		t.Fatalf("SQL was not sent unchanged: %#v", frames[0])
 	}
 }
 

@@ -205,7 +205,8 @@ def test_ui_server_stdout_discipline() -> None:
 # ==============================================================================
 
 
-def test_ui_server_submit_query() -> None:
+@pytest.mark.parametrize("query", ["SELECT 42 AS val;", "/* note */ SELECT 42 AS val;"])
+def test_ui_server_submit_query(query: str) -> None:
     app_service, adapter = _create_test_app_service(mode="plan")
     try:
         out_buf = io.StringIO()
@@ -216,7 +217,7 @@ def test_ui_server_submit_query() -> None:
             ClientHelloFrame(frame_id="f1", client_name="tui", client_version="0.1.0")
         )
         server.handle_client_frame(
-            SubmitRequestFrame(frame_id="f2", request_id="r1", prompt="SELECT 42 AS val;")
+            SubmitRequestFrame(frame_id="f2", request_id="r1", prompt=query)
         )
         assert server._worker_thread is not None
         server._worker_thread.join(timeout=2)

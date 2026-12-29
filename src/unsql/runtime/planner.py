@@ -4999,9 +4999,11 @@ class SingleStepPlanner:
             if not re.match(r"^\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b", sql, re.I):
                 try:
                     import sqlglot as _sg_sl
+                    from sqlglot import exp as _sl_exp
+
                     _sl_stmts = [
                         s for s in _sg_sl.parse(sql, read="sqlite", error_message_context=0)
-                        if s is not None
+                        if s is not None and not isinstance(s, (_sl_exp.Comment, _sl_exp.Semicolon))
                     ]
                     if len(_sl_stmts) > 1:
                         dialect_issues.append(
