@@ -52,6 +52,7 @@ from unsql.sql import (
     split_statements,
     validate_statement_parameters,
 )
+from unsql.sql.parser import is_sqlite_trigger
 
 PLAN_PROPOSAL_SYSTEM_PROMPT = """You are the deterministic database planner for UNSQL.
 Your task is to plan one or more safe sequential steps based ONLY on the grounded database schema provided.
@@ -4996,7 +4997,7 @@ class SingleStepPlanner:
                 dialect_issues.append(
                     "SQLite syntax error: use `NOT DEFERRABLE` or `DEFERRABLE INITIALLY IMMEDIATE` / `DEFERRABLE INITIALLY DEFERRED` (never `NOT DEFERRABLE IMMEDIATE` without `INITIALLY`)."
                 )
-            if not re.match(r"^\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b", sql, re.I):
+            if not is_sqlite_trigger(sql):
                 try:
                     import sqlglot as _sg_sl
                     from sqlglot import exp as _sl_exp

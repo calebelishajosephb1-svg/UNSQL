@@ -333,6 +333,21 @@ def test_unsupported_command_error_does_not_echo_identifier() -> None:
     assert "syntheticprivatevalue" not in str(exc.value)
 
 
+@pytest.mark.parametrize("prefix", ["/* note */ ", "-- note\n", "/* one */ -- two\n"])
+def test_sqlite_commented_trigger_is_one_statement_and_preserves_sql(prefix: str) -> None:
+    sql = prefix + "CREATE TEMP TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END; -- done"
+    parsed = parse_statement(sql, "sqlite")
+    assert parsed.raw_sql == sql
+    assert isinstance(parsed.ast, exp.Command)
+
+
+@pytest.mark.parametrize("suffix", [" SELECT 2;", " DROP TABLE t;", " /* x */ DELETE FROM t;"])
+def test_sqlite_commented_trigger_rejects_appended_statement(suffix: str) -> None:
+    sql = "/* note */ CREATE TEMP TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END;" + suffix
+    with pytest.raises(ValidationError):
+        parse_statement(sql, "sqlite")
+
+
 def test_programmable_tokenizer_error_does_not_echo_source_in_traceback() -> None:
     sql = "CREATE TRIGGER syntheticprivatevalue AFTER INSERT ON t BEGIN SELECT 'unfinished"
     with pytest.raises(AnalysisError) as exc:

@@ -20,7 +20,7 @@ from sqlglot.errors import SqlglotError
 
 from unsql.domain.errors import AnalysisError, ValidationError
 from unsql.sql.access_syntax import AccessSyntax, analysis_input
-from unsql.sql.parser import parse_statement
+from unsql.sql.parser import is_sqlite_trigger, parse_statement, strip_leading_sql_comments
 
 _MIN_CLARIFICATION_WORDS = 2
 _MAX_REQUEST_CHARS = 32_768
@@ -33,7 +33,6 @@ _SQLGLOT_DIALECTS: dict[str, str | None] = {
     "db2": None,
 }
 _SQL_FENCE = re.compile(r"\A\s*```(?:sql)?\s*([\s\S]*?)\s*```\s*\Z", re.IGNORECASE)
-_LEADING_SQL_COMMENTS = re.compile(r"\A(?:\s+|--[^\n]*(?:\n|\Z)|/\*[\s\S]*?\*/)*")
 _SQL_PREFIX = re.compile(
     r"^(?:select|with|values|explain|insert|update|delete|create|alter|drop|merge|"
     r"truncate|replace|pragma|attach|detach|copy|grant|revoke|call|do)\b",
@@ -371,17 +370,12 @@ class IntentRouter:
         )
         if prefix_match:
             sql_target = prefix_match.group(1).strip()
-        sql_probe = _LEADING_SQL_COMMENTS.sub("", sql_target, count=1)
+        sql_probe = strip_leading_sql_comments(sql_target)
 
         # 2. Direct SQL parsing check
         # Check for direct procedural/programmable statements first (D-129)
         if (
-            (
-                dialect == "sqlite"
-                and re.match(
-                    r"^\s*CREATE\s+(?:TEMP|TEMPORARY)\s+TRIGGER\b", sql_target, re.IGNORECASE
-                )
-            )
+            (dialect == "sqlite" and is_sqlite_trigger(sql_target))
             or re.match(r"^\s*CALL\s+[a-zA-Z_]\w*", sql_target, re.IGNORECASE)
             or re.match(r"^\s*DO\s+(?:\$|\'|\bLANGUAGE\b)", sql_target, re.IGNORECASE)
             or re.match(

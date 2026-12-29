@@ -87,6 +87,15 @@ def test_route_sqlite_temporary_trigger_as_direct_programmable_sql(
     assert decision.normalized_query == sql
 
 
+@pytest.mark.parametrize("prefix", ["/* note */ ", "-- note\n", "/* a */ -- b\n"])
+def test_route_commented_sqlite_trigger_as_direct_sql(router: IntentRouter, prefix: str) -> None:
+    sql = prefix + "CREATE TEMP TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END;"
+    decision = router.route(sql, dialect="sqlite")
+    assert decision.kind == RequestKind.PROGRAMMABLE
+    assert decision.is_sql
+    assert decision.normalized_query == sql
+
+
 @pytest.mark.parametrize(("sql", "kind"), [
     ("-- note\nSELECT 1", RequestKind.READ),
     (

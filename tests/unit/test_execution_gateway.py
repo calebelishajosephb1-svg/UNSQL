@@ -115,8 +115,16 @@ class TestExecutionGatewayPipeline:
                 gateway.audit_writer.close()
             adapter.disconnect()
 
+    @pytest.mark.parametrize("sql", [
+        "CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+        "BEGIN UPDATE accounts SET balance = 0; END;",
+        "/* note */ CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+        "BEGIN UPDATE accounts SET balance = 0; END;",
+        "-- note\nCREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+        "BEGIN UPDATE accounts SET balance = 0; END;",
+    ])
     def test_temporary_trigger_requires_approval_and_can_be_created(
-        self, tmp_path: Path
+        self, tmp_path: Path, sql: str
     ) -> None:
         requests = []
 
@@ -127,10 +135,7 @@ class TestExecutionGatewayPipeline:
         broker = ApprovalBroker(provider=InjectableApprovalBroker(callback=approve))
         gateway, adapter, _ = _create_gateway(tmp_path, approval_broker=broker)
         try:
-            result = gateway.execute(
-                "CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
-                "BEGIN UPDATE accounts SET balance = 0; END;"
-            )
+            result = gateway.execute(sql)
             assert result.status == "ok"
             assert result.approved
             assert requests[0].risk_class == "programmable_definition"

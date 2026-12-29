@@ -47,6 +47,22 @@ _PROCEDURAL_START_RE = re.compile(
     r"^\s*(?:CREATE(?:\s+OR\s+(?:REPLACE|ALTER))?(?:\s+DEFINER\s*=\s*(?:CURRENT_USER|`[^`]+`|'[^']+'|[a-zA-Z0-9_@%]+))?(?:\s+(?:EDITIONABLE|NONEDITIONABLE))?(?:\s+(?:TEMPORARY|TEMP))?\s+(?:TRIGGER|PACKAGE(?:\s+BODY)?|PROCEDURE|FUNCTION|TYPE(?:\s+BODY)?)\b|DECLARE\b|BEGIN\b)",
     re.IGNORECASE,
 )
+_LEADING_SQL_COMMENTS = re.compile(r"\A(?:\s+|--[^\n]*(?:\n|\Z)|/\*[\s\S]*?\*/)*")
+_SQLITE_TRIGGER_START_RE = re.compile(
+    r"^CREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TRIGGER\b", re.IGNORECASE
+)
+
+
+def strip_leading_sql_comments(sql: str) -> str:
+    """Remove complete leading SQL comments for detection, never for execution."""
+    return _LEADING_SQL_COMMENTS.sub("", sql, count=1)
+
+
+def is_sqlite_trigger(sql: str) -> bool:
+    """Identify a SQLite trigger header without treating comments as SQL."""
+    return bool(_SQLITE_TRIGGER_START_RE.match(strip_leading_sql_comments(sql)))
+
+
 _PROCEDURAL_END_RE = re.compile(
     r"\bEND(?:\s+[a-zA-Z0-9_$#\"]+)?\s*;?\s*(?:(?:\$\$|\$[a-zA-Z0-9_]+\$)?\s*[^;]*;?|/\s*)?\s*$",
     re.IGNORECASE | re.DOTALL,
@@ -88,13 +104,13 @@ _NATIVE_COMMANDS = {
 def _is_single_procedural_statement(sql: str, dialect: str) -> bool:
     """Detect single procedural unit or PL/SQL block fail-closed against multi-statement."""
     clean = sql.strip()
+    if dialect == "sqlite":
+        clean = strip_leading_sql_comments(clean)
     pg_block = dialect == "postgres" and bool(re.match(r"^DO\s+\$", clean, re.IGNORECASE))
     if not pg_block and not _PROCEDURAL_START_RE.match(clean):
         return False
     if dialect in {"sqlite", "postgres"}:
-        if dialect == "sqlite" and not re.match(
-            r"^CREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TRIGGER\b", clean, re.IGNORECASE
-        ):
+        if dialect == "sqlite" and not is_sqlite_trigger(clean):
             return False
         if dialect == "postgres" and re.match(r"^(?:BEGIN|DECLARE)\b", clean, re.IGNORECASE):
             return False

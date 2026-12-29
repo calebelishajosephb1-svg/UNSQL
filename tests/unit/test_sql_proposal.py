@@ -243,3 +243,55 @@ def test_sqlite_temp_ddl_with_trailing_comment_is_one_direct_statement(
     assert proposal.sql == sql
     assert analyzed.risk_class == "structural"
     assert analyzed.write_resources == ["scratch"]
+
+
+def test_sqlite_commented_trigger_is_one_direct_programmable_statement(
+    sqlite_grounding: GroundingSnapshot,
+) -> None:
+    sql = (
+        "/* local note */ CREATE TEMP TRIGGER trg AFTER INSERT ON users "
+        "BEGIN UPDATE users SET email = 'changed' WHERE id = NEW.id; END;"
+    )
+    step = PlanStep(
+        step_id=StepID.generate().value,
+        category="programmable_definition",
+        purpose="Create a trigger",
+        targets=[PlanTarget(name="trg", kind="trigger")],
+        preconditions=[],
+        postconditions=[],
+        dependencies=[],
+        consumes_prior_results=False,
+        declared_write_set=["users"],
+        language="sqlite_trigger",
+    )
+    proposal, analyzed = SingleStepPlanner().propose_statement_from_sql(
+        sql=sql, parameters={}, step=step, grounding=sqlite_grounding, dialect="sqlite"
+    )
+    assert proposal.sql == sql
+    assert analyzed.risk_class == "programmable_definition"
+    assert "users" in analyzed.write_resources
+
+
+def test_sqlite_commented_trigger_cannot_hide_a_second_statement(
+    sqlite_grounding: GroundingSnapshot,
+) -> None:
+    sql = (
+        "/* note */ CREATE TEMP TRIGGER trg AFTER INSERT ON users "
+        "BEGIN SELECT 1; END; DELETE FROM users;"
+    )
+    step = PlanStep(
+        step_id=StepID.generate().value,
+        category="programmable_definition",
+        purpose="Create a trigger",
+        targets=[PlanTarget(name="trg", kind="trigger")],
+        preconditions=[],
+        postconditions=[],
+        dependencies=[],
+        consumes_prior_results=False,
+        declared_write_set=["users"],
+        language="sqlite_trigger",
+    )
+    with pytest.raises(ValidationError):
+        SingleStepPlanner().propose_statement_from_sql(
+            sql=sql, parameters={}, step=step, grounding=sqlite_grounding, dialect="sqlite"
+        )
