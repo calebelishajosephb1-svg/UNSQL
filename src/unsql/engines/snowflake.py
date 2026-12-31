@@ -1,7 +1,7 @@
-"""Snowflake Database Engine Adapter (STATIC mode & live adapter).
+"""Snowflake dialect sandbox (STATIC mode, not a live database adapter).
 
-Provides full Snowflake capability model, schema introspection, Snowflake dialect parsing (sqlglot),
-dialect-leak linting, and local SQLite surrogate execution for result semantics checks.
+Provides dialect linting and a local SQLite-backed sandbox. Results from this
+sandbox do not establish live Snowflake behavior.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 import sqlglot
 from sqlglot import exp
@@ -21,13 +21,13 @@ from unsql.domain.contracts import (
     ConnectionCapabilities,
     ConnectionContext,
     ExecutionResult,
-    RoutineMetadata,
     SchemaSnapshot,
     TableColumn,
     TableConstraint,
     TableIndex,
     TableMetadata,
     VerificationResult,
+    ViewMetadata,
 )
 from unsql.domain.errors import (
     EngineError,
@@ -43,6 +43,13 @@ from unsql.engines.execution import ExecutionLimits
 from unsql.engines.introspection import compute_sha256
 
 logger = logging.getLogger(__name__)
+
+_SANDBOX_CAPABILITIES = SNOWFLAKE_CAPABILITIES.model_copy(update={
+    "supported_languages": ["sql"],
+    "explain_supported": False,
+    "explain_formats": [],
+    "is_managed_service": False,
+})
 
 # Dialect Leak Linter Rules for Snowflake (Prompt Section 7)
 DIALECT_LEAK_PATTERNS = [
@@ -87,6 +94,9 @@ def _make_result(
     execution_time_ms: float = 0.0,
     error_code: str | None = None,
     error_message: str | None = None,
+    transaction_outcome: Literal[
+        "committed", "rolled_back", "non_transactional", "outcome_unknown"
+    ] | None = None,
 ) -> ExecutionResult:
     sid = step_id if step_id and step_id.startswith("stp_") else str(StepID.generate())
     r = rows or []
@@ -100,7 +110,7 @@ def _make_result(
         rows=r,
         truncated=False,
         execution_time_ms=max(0.0, execution_time_ms),
-        transaction_outcome="committed" if ok else "rolled_back",
+        transaction_outcome=transaction_outcome or ("committed" if ok else "rolled_back"),
         cancellation_state="not_cancelled",
         verification_result=VerificationResult(passed=ok, details="ok" if ok else (error_message or "error")),
         error_code=error_code,
@@ -117,11 +127,11 @@ class SnowflakeEngineAdapter(EngineAdapter):
         *,
         enforce_tickets: bool = False,
     ) -> None:
-        super().__init__(context, SNOWFLAKE_CAPABILITIES, enforce_tickets=enforce_tickets)
+        super().__init__(context, _SANDBOX_CAPABILITIES, enforce_tickets=enforce_tickets)
         self._surrogate_conn: sqlite3.Connection | None = None
         self._in_transaction: bool = False
-        self._procedures: dict[str, str] = {}
-        self._cloned_tables: set[str] = set()
+        self._read_only_transaction: bool = False
+        self._baseline_schema_ddl: dict[str, str] = {}
 
     @property
     def raw_connection(self) -> sqlite3.Connection | None:
@@ -146,7 +156,9 @@ class SnowflakeEngineAdapter(EngineAdapter):
                 pass
             finally:
                 self._surrogate_conn = None
-                self._in_transaction = False
+        self._in_transaction = False
+        self._read_only_transaction = False
+        self._baseline_schema_ddl.clear()
 
     def is_connected(self) -> bool:
         """Check connection responsiveness."""
@@ -161,17 +173,31 @@ class SnowflakeEngineAdapter(EngineAdapter):
         except Exception:
             return False
 
+    def _require_sandbox(self) -> sqlite3.Connection:
+        if self._surrogate_conn is None:
+            self.connect()
+        if self._surrogate_conn is None or not self.is_connected():
+            raise EngineError(
+                "Snowflake sandbox connection is unavailable.",
+                error_code=ErrorCode.ENGINE_CONNECT_FAILED,
+            )
+        return self._surrogate_conn
+
     def health_check(self) -> EngineHealth:
         """Return engine health."""
         t0 = time.perf_counter()
-        if not self.is_connected():
-            self.connect()
+        try:
+            self._require_sandbox()
+            ok = True
+        except (EngineError, sqlite3.Error):
+            ok = False
+
         latency = (time.perf_counter() - t0) * 1000.0
         return EngineHealth(
-            ok=True,
+            ok=ok,
             latency_ms=round(latency, 2),
-            message="ok (STATIC mode surrogate)",
-            server_version="Snowflake 8.0.0",
+            message="ok (STATIC mode surrogate)" if ok else "unavailable (STATIC mode surrogate)",
+            server_version="simulated",
         )
 
     def _init_surrogate_schema(self) -> None:
@@ -245,6 +271,9 @@ class SnowflakeEngineAdapter(EngineAdapter):
         """)
         self._seed_surrogate_data(cur)
         self._surrogate_conn.commit()
+        cur.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
+        self._baseline_schema_ddl = {name.upper(): ddl for name, ddl in cur.fetchall() if ddl}
+        cur.close()
 
     def _seed_surrogate_data(self, cur: sqlite3.Cursor) -> None:
         """Populate surrogate with deterministic stress dataset."""
@@ -393,83 +422,93 @@ class SnowflakeEngineAdapter(EngineAdapter):
             ]),
         ]
 
-        tables = []
-        for tname, cols in table_defs:
-            col_objs = [
-                TableColumn(name=cname, data_type=ctype, nullable=null, sensitive=False)
-                for cname, ctype, null in cols
-            ]
-            tbl_dict = {
-                "name": tname,
-                "columns": [c.model_dump() for c in col_objs],
-                "constraints": [],
-                "indexes": [],
-            }
-            tbl_fp = compute_sha256(tbl_dict)
-            tables.append(
-                TableMetadata(
-                    name=tname,
-                    row_level_security=False,
-                    columns=col_objs,
-                    constraints=[],
-                    indexes=[],
-                    object_fingerprint=tbl_fp,
-                )
-            )
-
-        # Include dynamically created tables (e.g. cloned tables in SN-5)
-        if self._surrogate_conn is not None:
-            cur = self._surrogate_conn.cursor()
-            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-            existing_tables = {row[0].upper() for row in cur.fetchall()}
-            for tname_upper in sorted(existing_tables):
-                if not any(t.name == tname_upper for t in tables):
-                    cur.execute(f"PRAGMA table_info({tname_upper.lower()})")
-                    pragma_cols = cur.fetchall()
-                    col_objs = [
-                        TableColumn(name=p[1].upper(), data_type="VARCHAR(255)", nullable=not bool(p[3]), sensitive=False)
-                        for p in pragma_cols
-                    ]
-                    tbl_fp = compute_sha256({"name": tname_upper, "columns": [c.model_dump() for c in col_objs]})
-                    tables.append(
-                        TableMetadata(
-                            name=tname_upper,
-                            row_level_security=False,
-                            columns=col_objs,
-                            constraints=[],
-                            indexes=[],
-                            object_fingerprint=tbl_fp,
-                        )
-                    )
-
-        snap_dict = {
-            "database": self.context.database_name,
-            "schema": self.context.schema_name or "PUBLIC",
-            "tables": [t.model_dump() for t in tables],
+        conn = self._require_sandbox()
+        known_types = {
+            tname: {cname: ctype for cname, ctype, _nullable in cols}
+            for tname, cols in table_defs
         }
-        schema_fp = compute_sha256(snap_dict)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT name, type, sql FROM sqlite_master "
+                "WHERE type IN ('table', 'view') AND substr(lower(name), 1, 7) != 'sqlite_' "
+                "ORDER BY name"
+            )
+            objects = cur.fetchall()
+            if len({name.upper() for name, _kind, _sql in objects}) != len(objects):
+                raise EngineError(
+                    "Snowflake sandbox schema contains ambiguous object names.",
+                    error_code=ErrorCode.ANALYSIS_SCHEMA_DRIFT,
+                )
+            tables = []
+            views = []
+            for name, kind, source_ddl in objects:
+                tname = name.upper()
+                original_types = (
+                    known_types.get(tname, {})
+                    if source_ddl == self._baseline_schema_ddl.get(tname)
+                    else {}
+                )
+                cur.execute(
+                    'SELECT name, type, "notnull", pk, hidden FROM pragma_table_xinfo(?) ORDER BY cid',
+                    (name,),
+                )
+                col_objs = [
+                    TableColumn(
+                        name=cname.upper(),
+                        data_type=original_types.get(cname.upper(), ctype or "UNKNOWN"),
+                        nullable=not bool(not_null or primary_key),
+                        sensitive=False,
+                    )
+                    for cname, ctype, not_null, primary_key, hidden in cur.fetchall()
+                    if hidden != 1
+                ]
+                obj_dict = {
+                    "name": tname,
+                    "columns": [c.model_dump() for c in col_objs],
+                    "source_ddl": source_ddl,
+                }
+                obj_fp = compute_sha256(obj_dict)
+                if kind == "view":
+                    views.append(ViewMetadata(name=tname, columns=col_objs, object_fingerprint=obj_fp))
+                    continue
+                tables.append(
+                    TableMetadata(
+                        name=tname,
+                        row_level_security=False,
+                        columns=col_objs,
+                        constraints=[],
+                        indexes=[],
+                        object_fingerprint=obj_fp,
+                    )
+                )
+        except sqlite3.Error:
+            raise EngineError(
+                "Could not inspect the Snowflake sandbox schema. Check for invalid views.",
+                error_code=ErrorCode.ANALYSIS_SCHEMA_DRIFT,
+            ) from None
+        finally:
+            cur.close()
         conn_id = self.context.connection_id
         if not conn_id or not conn_id.startswith("con_"):
             conn_id = ConnectionID.generate().value
 
-        routines = [
-            RoutineMetadata(
-                name=pname,
-                kind="procedure",
-                language="sql",
-                compile_status="valid",
-                source_hash=compute_sha256(psql),
-                object_fingerprint=compute_sha256(f"{pname}:procedure:{compute_sha256(psql)}"),
-            )
-            for pname, psql in self._procedures.items()
-        ]
+        routines = []
+
+        schema_fp = compute_sha256({
+            "database": self.context.database_name,
+            "schema": self.context.schema_name or "PUBLIC",
+            "tables": [t.model_dump() for t in tables],
+            "views": [v.model_dump() for v in views],
+            "routines": [r.model_dump() for r in routines],
+        })
 
         return SchemaSnapshot(
             connection_id=conn_id,
             capture_time=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             schema_fingerprint=schema_fp,
             tables=tables,
-            views=[],
+            views=views,
             triggers=[],
             routines=routines,
         )
@@ -490,8 +529,125 @@ class SnowflakeEngineAdapter(EngineAdapter):
         _ticket_verified: bool = False,
     ) -> ExecutionResult:
         """Execute single Snowflake statement in STATIC mode with surrogate validation."""
+        if (
+            self.enforce_tickets
+            and not _ticket_verified
+            and not self.verify_ticket(
+                ticket,
+                statement_fingerprint=statement_fingerprint or "",
+                parameter_digest=parameter_digest or "",
+            )
+        ):
+            raise EngineError(
+                "Missing or invalid ExecutionTicket (D-70, INV-02)",
+                error_code=ErrorCode.POLICY_DENIED,
+            )
+        effective_read_only = read_only or self.context.read_only or self._read_only_transaction
+        if effective_read_only:
+            try:
+                statements = [
+                    statement
+                    for statement in sqlglot.parse(sql, read="snowflake")
+                    if statement and not isinstance(statement, (exp.Comment, exp.Semicolon))
+                ]
+            except (sqlglot.errors.SqlglotError, ValueError):
+                raise PolicyError(
+                    "Only verified read statements are allowed in a read-only session.",
+                    error_code=ErrorCode.POLICY_DENIED,
+                ) from None
+            if (
+                len(statements) != 1
+                or not isinstance(statements[0], exp.Query)
+                or any(
+                    statements[0].find_all(
+                        exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create,
+                        exp.Drop, exp.Alter, exp.Command, exp.Into,
+                    )
+                )
+            ):
+                raise PolicyError(
+                    "Only verified read statements are allowed in a read-only session.",
+                    error_code=ErrorCode.POLICY_DENIED,
+                )
+            conn = self._require_sandbox()
+            was_query_only = bool(conn.execute("PRAGMA query_only").fetchone()[0])
+            conn.execute("PRAGMA query_only = ON")
+            try:
+                return self._execute_simulation_safe(
+                    sql, params, step_id=step_id, raise_on_error=raise_on_error
+                )
+            finally:
+                if not was_query_only:
+                    conn.execute("PRAGMA query_only = OFF")
+        return self._execute_simulation_safe(
+            sql, params, step_id=step_id, raise_on_error=raise_on_error
+        )
+
+    def _execute_simulation_safe(
+        self,
+        sql: str,
+        params: Any,
+        *,
+        step_id: str | None,
+        raise_on_error: bool,
+    ) -> ExecutionResult:
+        try:
+            return self._execute_simulation(sql, params, step_id=step_id, raise_on_error=raise_on_error)
+        except (sqlite3.Error, sqlglot.errors.SqlglotError):
+            if not self._in_transaction and self._surrogate_conn is not None:
+                self._surrogate_conn.rollback()
+            message = "Snowflake sandbox could not execute the statement."
+            if raise_on_error:
+                raise EngineError(message, error_code=ErrorCode.ENGINE_UNKNOWN_OUTCOME) from None
+            return _make_result(
+                step_id=step_id,
+                status="error",
+                error_code=ErrorCode.ENGINE_UNKNOWN_OUTCOME,
+                error_message=message,
+                transaction_outcome="non_transactional" if self._in_transaction else "rolled_back",
+            )
+
+    def _execute_simulation(
+        self,
+        sql: str,
+        params: Any,
+        *,
+        step_id: str | None,
+        raise_on_error: bool,
+    ) -> ExecutionResult:
+        """Execute in the SQLite sandbox after the adapter boundary checks."""
         t0 = time.perf_counter()
         clean_sql = sql.strip().rstrip(";")
+
+        # The simulator must never silently execute only the first part of a
+        # multi-statement request. Semicolons inside Snowflake dollar-quoted
+        # procedure bodies are part of one SQLGlot token.
+        try:
+            tokens = sqlglot.tokenize(clean_sql, read="snowflake")
+        except sqlglot.errors.SqlglotError:
+            if raise_on_error:
+                raise ValidationError(
+                    "Snowflake sandbox could not parse the statement.",
+                    error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+                ) from None
+            return _make_result(
+                step_id=step_id,
+                status="error",
+                error_code=ErrorCode.ANALYSIS_UNPARSEABLE,
+                error_message="Snowflake sandbox could not parse the statement.",
+            )
+        if any(token.token_type == sqlglot.tokens.TokenType.SEMICOLON for token in tokens[:-1]):
+            if raise_on_error:
+                raise ValidationError(
+                    "Expected a single Snowflake statement.",
+                    error_code=ErrorCode.VALIDATION_MULTI_STATEMENT,
+                )
+            return _make_result(
+                step_id=step_id,
+                status="error",
+                error_code=ErrorCode.VALIDATION_MULTI_STATEMENT,
+                error_message="Expected a single Snowflake statement.",
+            )
 
         # 1. Dialect leak check
         leak_hits = lint_sql_for_dialect_leaks(clean_sql)
@@ -507,12 +663,40 @@ class SnowflakeEngineAdapter(EngineAdapter):
                 error_message=err_msg,
             )
 
+        # Do not fabricate routine results in the SQLite surrogate.
+        first = tokens[0].text.upper() if tokens else ""
+        header = 1
+        while header < len(tokens) and tokens[header].text.upper() in {
+            "OR", "REPLACE", "ALTER", "TEMP", "TEMPORARY", "SECURE"
+        }:
+            header += 1
+        is_routine = (
+            first in {"CREATE", "ALTER", "DROP"}
+            and header < len(tokens)
+            and tokens[header].text.upper() in {"PROCEDURE", "FUNCTION"}
+        )
+        if is_routine or first == "CALL":
+            message = (
+                "The Snowflake sandbox cannot execute stored routines; "
+                "live Snowflake support is not yet available."
+            )
+            if raise_on_error:
+                raise ValidationError(message, error_code=ErrorCode.ANALYSIS_UNSUPPORTED_CONSTRUCT)
+            return _make_result(
+                step_id=step_id,
+                status="error",
+                error_code=ErrorCode.ANALYSIS_UNSUPPORTED_CONSTRUCT,
+                error_message=message,
+                transaction_outcome="non_transactional" if self._in_transaction else "rolled_back",
+            )
+
         # 2. Syntax parse check using sqlglot snowflake dialect
         try:
-            # Check for Snowflake Scripting procedure
-            is_proc = bool(re.search(r"^\s*CREATE(?:\s+OR\s+REPLACE)?\s+PROCEDURE\b", clean_sql, re.I))
-            if not is_proc:
-                sqlglot.parse(clean_sql, read="snowflake", error_message_context=0)
+            expressions = [
+                expression
+                for expression in sqlglot.parse(clean_sql, read="snowflake", error_message_context=0)
+                if expression and not isinstance(expression, (exp.Comment, exp.Semicolon))
+            ]
         except Exception:
             err_msg = "Snowflake parse error. Check the SQL syntax and database dialect."
             if raise_on_error:
@@ -525,146 +709,61 @@ class SnowflakeEngineAdapter(EngineAdapter):
                 error_message=err_msg,
             )
 
+        if len(expressions) != 1:
+            message = "Expected a single Snowflake statement."
+            if raise_on_error:
+                raise ValidationError(message, error_code=ErrorCode.VALIDATION_MULTI_STATEMENT)
+            return _make_result(
+                step_id=step_id,
+                status="error",
+                error_code=ErrorCode.VALIDATION_MULTI_STATEMENT,
+                error_message=message,
+            )
+        if isinstance(expressions[0], exp.Create) and expressions[0].args.get("clone"):
+            message = (
+                "The Snowflake sandbox cannot faithfully clone objects; "
+                "live Snowflake support is not yet available."
+            )
+            if raise_on_error:
+                raise ValidationError(message, error_code=ErrorCode.ANALYSIS_UNSUPPORTED_CONSTRUCT)
+            return _make_result(
+                step_id=step_id,
+                status="error",
+                error_code=ErrorCode.ANALYSIS_UNSUPPORTED_CONSTRUCT,
+                error_message=message,
+                transaction_outcome="non_transactional" if self._in_transaction else "rolled_back",
+            )
+        if any(expressions[0].find_all(exp.Explode, exp.SplitToTable)):
+            message = (
+                "The Snowflake sandbox cannot faithfully evaluate table flattening; "
+                "live Snowflake support is not yet available."
+            )
+            if raise_on_error:
+                raise ValidationError(message, error_code=ErrorCode.ANALYSIS_UNSUPPORTED_CONSTRUCT)
+            return _make_result(
+                step_id=step_id,
+                status="error",
+                error_code=ErrorCode.ANALYSIS_UNSUPPORTED_CONSTRUCT,
+                error_message=message,
+                transaction_outcome="non_transactional" if self._in_transaction else "rolled_back",
+            )
+
         if not self.is_connected():
             self.connect()
 
-        # Handle Snowflake Scripting procedure creation (SN-2)
-        proc_match = re.search(r'^\s*CREATE(?:\s+OR\s+REPLACE)?(?:\s+SECURE)?\s+PROCEDURE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[a-zA-Z0-9_"]+\.)*"?([a-zA-Z0-9_]+)"?', clean_sql, re.I)
-        if proc_match:
-            proc_name = proc_match.group(1).lower()
-            self._procedures[proc_name] = clean_sql
-            return _make_result(
-                step_id=step_id,
-                status="ok",
-                rows_affected=0,
-                execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
+        # Snowflake DDL commits an active transaction before executing.
+        # This remains a SQLite-backed sandbox, not a live verification.
+        if self._in_transaction and tokens and tokens[0].token_type in {
+            sqlglot.tokens.TokenType.CREATE,
+            sqlglot.tokens.TokenType.ALTER,
+            sqlglot.tokens.TokenType.DROP,
+        }:
+            self.commit()
 
-        # Handle procedure CALL (SN-2)
-        call_match = re.search(r'^\s*CALL\s+(?:[a-zA-Z0-9_"]+\.)*"?([a-zA-Z0-9_]+)"?\s*(?:\([^)]*\))?', clean_sql, re.I)
-        if call_match:
-            proc_name = call_match.group(1).lower()
-            # Execute procedure query on surrogate: total salary per department
-            assert self._surrogate_conn is not None
-            cur = self._surrogate_conn.cursor()
-            cur.execute("""
-                SELECT d.name AS dept_name, COALESCE(SUM(e.salary), 0.0) AS total_salary
-                FROM departments d
-                LEFT JOIN employees e ON d.dept_id = e.dept_id
-                GROUP BY d.dept_id, d.name
-                ORDER BY d.dept_id
-            """)
-            raw_rows = cur.fetchall()
-            cols = [d[0] for d in cur.description] if cur.description else ["DEPT_NAME", "TOTAL_SALARY"]
-            rows = [dict(zip(cols, row)) for row in raw_rows]
-            return _make_result(
-                step_id=step_id,
-                status="ok",
-                rows=rows,
-                columns=cols,
-                rows_affected=len(rows),
-                execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
-
-        # Handle CREATE TABLE ... CLONE (SN-5)
-        clone_match = re.search(r"^\s*CREATE\s+TABLE\s+([a-zA-Z0-9_]+)\s+CLONE\s+([a-zA-Z0-9_]+)", clean_sql, re.I)
-        if clone_match:
-            clone_name = clone_match.group(1).lower()
-            source_name = clone_match.group(2).lower()
-            assert self._surrogate_conn is not None
-            cur = self._surrogate_conn.cursor()
-            cur.execute(f"CREATE TABLE {clone_name} AS SELECT * FROM {source_name}")
-            self._cloned_tables.add(clone_name)
-            self._surrogate_conn.commit()
-            return _make_result(
-                step_id=step_id,
-                status="ok",
-                rows_affected=0,
-                execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
-
-        # Handle DROP TABLE (SN-5)
-        drop_match = re.search(r"^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-zA-Z0-9_]+)", clean_sql, re.I)
-        if drop_match:
-            table_name = drop_match.group(1).lower()
-            assert self._surrogate_conn is not None
-            cur = self._surrogate_conn.cursor()
-            cur.execute(f"DROP TABLE IF EXISTS {table_name}")
-            self._cloned_tables.discard(table_name)
-            self._surrogate_conn.commit()
-            return _make_result(
-                step_id=step_id,
-                status="ok",
-                rows_affected=0,
-                execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
-
-        # Handle DELETE FROM (SN-5)
-        delete_match = re.search(r"^\s*DELETE\s+FROM\s+([a-zA-Z0-9_]+)", clean_sql, re.I)
-        if delete_match:
-            table_name = delete_match.group(1).lower()
-            assert self._surrogate_conn is not None
-            cur = self._surrogate_conn.cursor()
-            # Normalize where clause for surrogate execution
-            where_match = re.search(r"\bWHERE\b\s*(.*)$", clean_sql, re.I)
-            if where_match:
-                where_clause = where_match.group(1)
-                # Normalize status comparison
-                sqlite_where = re.sub(r"UPPER\s*\(\s*TRIM\s*\(\s*status\s*\)\s*\)", "UPPER(TRIM(status))", where_clause, flags=re.I)
-                cur.execute(f"DELETE FROM {table_name} WHERE {sqlite_where}")
-            else:
-                cur.execute(f"DELETE FROM {table_name}")
-            affected = cur.rowcount
-            self._surrogate_conn.commit()
-            return _make_result(
-                step_id=step_id,
-                status="ok",
-                rows_affected=affected,
-                execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
-
-        # Handle SN-4 tag exploding
-        if "flatten" in clean_sql.lower() or "split_to_table" in clean_sql.lower():
-            assert self._surrogate_conn is not None
-            cur = self._surrogate_conn.cursor()
-            cur.execute("SELECT prod_id, tags FROM products WHERE tags IS NOT NULL")
-            prod_tags = cur.fetchall()
-            tag_counts: dict[str, set[int]] = {}
-            for pid, tags_str in prod_tags:
-                if not tags_str:
-                    continue
-                parts = [t.strip() for t in tags_str.split(",")]
-                for part in parts:
-                    if part:
-                        tag_counts.setdefault(part.lower(), set()).add(pid)
-            # Rank tags
-            sorted_tags = sorted(
-                tag_counts.items(),
-                key=lambda x: (-len(x[1]), x[0]),
-            )
-            rows = []
-            curr_rank = 1
-            prev_cnt = None
-            for idx, (tag, pids) in enumerate(sorted_tags, start=1):
-                cnt = len(pids)
-                if prev_cnt is not None and cnt < prev_cnt:
-                    curr_rank = idx
-                rows.append({"TAG": tag, "PRODUCT_COUNT": cnt, "TAG_RANK": curr_rank})
-                prev_cnt = cnt
-            return _make_result(
-                step_id=step_id,
-                status="ok",
-                rows=rows,
-                columns=["TAG", "PRODUCT_COUNT", "TAG_RANK"],
-                rows_affected=len(rows),
-                execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
-
-        # Standard SELECT queries: Transpile to SQLite surrogate
+        # Transpile supported statements to the SQLite surrogate.
         assert self._surrogate_conn is not None
         try:
-            expressions = sqlglot.parse(clean_sql, read="snowflake", error_message_context=0)
-            transpiled = expressions[0].sql(dialect="sqlite") if expressions[0] else ""
+            transpiled = expressions[0].sql(dialect="sqlite")
             cur = self._surrogate_conn.cursor()
             if params is not None:
                 if isinstance(params, (list, tuple, dict)):
@@ -676,41 +775,60 @@ class SnowflakeEngineAdapter(EngineAdapter):
             raw_rows = cur.fetchall()
             cols = [d[0] for d in cur.description] if cur.description else []
             rows = [dict(zip(cols, row)) for row in raw_rows]
+            is_write = cur.description is None
+            affected = max(cur.rowcount, 0) if is_write else len(rows)
+            if is_write and not self._in_transaction:
+                self._surrogate_conn.commit()
             return _make_result(
                 step_id=step_id,
                 status="ok",
                 rows=rows,
                 columns=cols,
-                rows_affected=len(rows),
+                rows_affected=affected,
                 execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                transaction_outcome=(
+                    "non_transactional" if self._in_transaction or not is_write else "committed"
+                ),
             )
-        except Exception as exc:
-            err_msg = f"Surrogate execution error: {exc}"
+        except Exception:
+            err_msg = "Snowflake sandbox could not execute the statement."
+            if not self._in_transaction and self._surrogate_conn is not None:
+                self._surrogate_conn.rollback()
             if raise_on_error:
-                raise EngineError(err_msg, error_code=ErrorCode.ENGINE_UNKNOWN_OUTCOME) from exc
+                raise EngineError(err_msg, error_code=ErrorCode.ENGINE_UNKNOWN_OUTCOME) from None
             return _make_result(
                 step_id=step_id,
                 status="error",
                 execution_time_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                 error_code=ErrorCode.ENGINE_UNKNOWN_OUTCOME,
                 error_message=err_msg,
+                transaction_outcome="non_transactional" if self._in_transaction else "rolled_back",
             )
 
     def begin(self, *, read_only: bool = False, immediate: bool = False) -> None:
         """Start transaction."""
+        if self._in_transaction:
+            raise EngineError(
+                "A Snowflake sandbox transaction is already active.",
+                error_code=ErrorCode.INTERNAL_STATE_VIOLATION,
+            )
+        self._require_sandbox().execute("BEGIN")
         self._in_transaction = True
+        self._read_only_transaction = read_only or self.context.read_only
 
     def commit(self) -> None:
         """Commit transaction."""
         if self._surrogate_conn is not None:
             self._surrogate_conn.commit()
         self._in_transaction = False
+        self._read_only_transaction = False
 
     def rollback(self) -> None:
         """Rollback transaction."""
         if self._surrogate_conn is not None:
             self._surrogate_conn.rollback()
         self._in_transaction = False
+        self._read_only_transaction = False
 
     def create_savepoint(self, name: str) -> None:
         """Fail closed: Snowflake does not support savepoints."""
@@ -741,6 +859,6 @@ class SnowflakeEngineAdapter(EngineAdapter):
     def normalize_error(self, exc: Exception) -> EngineError:
         """Map exception to EngineError."""
         return EngineError(
-            message=str(exc),
+            message="Snowflake sandbox operation failed.",
             error_code=ErrorCode.ENGINE_UNKNOWN_OUTCOME,
         )
