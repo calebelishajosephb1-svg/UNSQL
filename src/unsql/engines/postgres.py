@@ -1018,11 +1018,28 @@ def _query_pg_tables(
         cols_by_table.setdefault(tname, []).append(c)
 
     pk_sql = """
-        SELECT tc.table_name, kcu.column_name
+        SELECT tc.table_name, kcu.column_name, tc.is_deferrable,
+               (pc.convalidated AND pi.indisvalid AND pi.indimmediate) AS key_valid,
+               (pi.indexprs IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM generate_subscripts(pi.indkey, 1) AS k
+                   LEFT JOIN pg_attribute a ON a.attrelid = pi.indrelid AND a.attnum = pi.indkey[k]
+                   LEFT JOIN pg_opclass opc ON opc.oid = pi.indclass[k]
+                   WHERE k < pi.indnkeyatts AND (
+                       a.attnum IS NULL OR pi.indcollation[k] <> a.attcollation
+                       OR NOT COALESCE(opc.opcdefault, false)
+                       OR opc.opcnamespace <> 'pg_catalog'::regnamespace
+                   )
+               )) AS comparison_compatible
         FROM information_schema.table_constraints tc
         JOIN information_schema.key_column_usage kcu
           ON tc.constraint_name = kcu.constraint_name
           AND tc.table_schema = kcu.table_schema
+          AND tc.table_name = kcu.table_name
+        JOIN pg_namespace ns ON ns.nspname = tc.table_schema
+        JOIN pg_class tbl ON tbl.relnamespace = ns.oid AND tbl.relname = tc.table_name
+        JOIN pg_constraint pc ON pc.conrelid = tbl.oid
+          AND pc.conname = tc.constraint_name AND pc.contype = 'p'
+        LEFT JOIN pg_index pi ON pi.indexrelid = pc.conindid
         WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = %s;
     """
     with conn.cursor() as cur:
@@ -1031,8 +1048,17 @@ def _query_pg_tables(
 
     constraints_by_table: dict[str, list[TableConstraint]] = {}
     pks_by_table: dict[str, list[str]] = {}
+    pk_deferrable: dict[str, bool | None] = {}
+    pk_valid: dict[str, bool] = {}
+    pk_comparison: dict[str, bool] = {}
     for r in pk_rows:
         pks_by_table.setdefault(r["table_name"], []).append(r["column_name"])
+        setting = r.get("is_deferrable")
+        pk_deferrable[r["table_name"]] = (
+            setting.upper() == "YES" if setting in {"YES", "NO"} else None
+        )
+        pk_valid[r["table_name"]] = r.get("key_valid") is True
+        pk_comparison[r["table_name"]] = r.get("comparison_compatible") is True
 
     for tname, pcols in pks_by_table.items():
         constraints_by_table.setdefault(tname, []).append(
@@ -1040,6 +1066,10 @@ def _query_pg_tables(
                 name=f"pk_{tname}",
                 type="primary_key",
                 columns=sorted(pcols),
+                enforced=pk_valid[tname],
+                validated=pk_valid[tname],
+                deferrable=pk_deferrable[tname],
+                comparison_compatible=pk_comparison[tname],
             )
         )
 
@@ -1047,8 +1077,18 @@ def _query_pg_tables(
         SELECT
             t.relname AS table_name,
             i.relname AS index_name,
-            (ix.indisunique AND ix.indisvalid) AS is_unique,
+            (ix.indisunique AND ix.indisvalid AND ix.indimmediate) AS is_unique,
             (ix.indpred IS NOT NULL) AS is_partial,
+            (ix.indexprs IS NULL AND NOT EXISTS (
+                SELECT 1 FROM generate_subscripts(ix.indkey, 1) AS k
+                LEFT JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = ix.indkey[k]
+                LEFT JOIN pg_opclass opc ON opc.oid = ix.indclass[k]
+                WHERE k < ix.indnkeyatts AND (
+                    a.attnum IS NULL OR ix.indcollation[k] <> a.attcollation
+                    OR NOT COALESCE(opc.opcdefault, false)
+                    OR opc.opcnamespace <> 'pg_catalog'::regnamespace
+                )
+            )) AS comparison_compatible,
             ARRAY(
                 SELECT pg_get_indexdef(ix.indexrelid, k + 1, true)
                 FROM generate_subscripts(ix.indkey, 1) as k
@@ -1073,6 +1113,9 @@ def _query_pg_tables(
             columns=list(r["column_names"]),
             unique=r["is_unique"],
             partial=r["is_partial"],
+            enforced=r["is_unique"],
+            validated=r["is_unique"],
+            comparison_compatible=r.get("comparison_compatible") is True,
         )
         indexes_by_table.setdefault(tname, []).append(idx_obj)
 

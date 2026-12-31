@@ -480,13 +480,13 @@ def _check_d80_bounded_proof(
         and c.enforced is not False
         and c.validated is not False
         and c.deferrable is not True
-        and (dialect != "sqlite" or c.comparison_compatible is True)
+        and (dialect not in {"sqlite", "postgres", "postgresql"} or c.comparison_compatible is True)
         and (
-            dialect not in {"oracle", "snowflake"}
+            dialect not in {"oracle", "snowflake", "postgres", "postgresql"}
             or (
                 c.enforced is True
                 and c.validated is True
-                and (dialect != "oracle" or c.deferrable is False)
+                and (dialect not in {"oracle", "postgres", "postgresql"} or c.deferrable is False)
             )
         )
     ]
@@ -496,9 +496,9 @@ def _check_d80_bounded_proof(
             and not idx.partial
             and idx.enforced is not False
             and idx.validated is not False
-            and (dialect != "sqlite" or idx.comparison_compatible is True)
+            and (dialect not in {"sqlite", "postgres", "postgresql"} or idx.comparison_compatible is True)
             and (
-                dialect not in {"oracle", "snowflake"}
+                dialect not in {"oracle", "snowflake", "postgres", "postgresql"}
                 or (idx.enforced is True and idx.validated is True)
             )
         ):
