@@ -107,24 +107,31 @@ class TestExecutionGatewayPipeline:
                 )
             assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
             assert adapter.raw_connection is not None
-            assert adapter.raw_connection.execute(
-                "SELECT name FROM sqlite_temp_master WHERE type='trigger' AND name='local_guard'"
-            ).fetchone() is None
+            assert (
+                adapter.raw_connection.execute(
+                    "SELECT name FROM sqlite_temp_master "
+                    "WHERE type='trigger' AND name='local_guard'"
+                ).fetchone()
+                is None
+            )
         finally:
             if gateway.audit_writer is not None:
                 gateway.audit_writer.close()
             adapter.disconnect()
 
-    @pytest.mark.parametrize("sql", [
-        "CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
-        "BEGIN UPDATE accounts SET balance = 0; END;",
-        "/* note */ CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
-        "BEGIN UPDATE accounts SET balance = 0; END;",
-        "-- note\nCREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
-        "BEGIN UPDATE accounts SET balance = 0; END;",
-        "CREATE /* note */ TEMP /* note */ TRIGGER local_guard AFTER INSERT ON accounts "
-        "BEGIN UPDATE accounts SET balance = 0; END;",
-    ])
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+            "BEGIN UPDATE accounts SET balance = 0; END;",
+            "/* note */ CREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+            "BEGIN UPDATE accounts SET balance = 0; END;",
+            "-- note\nCREATE TEMP TRIGGER local_guard AFTER INSERT ON accounts "
+            "BEGIN UPDATE accounts SET balance = 0; END;",
+            "CREATE /* note */ TEMP /* note */ TRIGGER local_guard AFTER INSERT ON accounts "
+            "BEGIN UPDATE accounts SET balance = 0; END;",
+        ],
+    )
     def test_temporary_trigger_requires_approval_and_can_be_created(
         self, tmp_path: Path, sql: str
     ) -> None:
@@ -143,9 +150,13 @@ class TestExecutionGatewayPipeline:
             assert requests[0].risk_class == "programmable_definition"
             assert requests[0].required_approval_type == "simple"
             assert adapter.raw_connection is not None
-            assert adapter.raw_connection.execute(
-                "SELECT name FROM sqlite_temp_master WHERE type='trigger' AND name='local_guard'"
-            ).fetchone() is not None
+            assert (
+                adapter.raw_connection.execute(
+                    "SELECT name FROM sqlite_temp_master "
+                    "WHERE type='trigger' AND name='local_guard'"
+                ).fetchone()
+                is not None
+            )
         finally:
             if gateway.audit_writer is not None:
                 gateway.audit_writer.close()
@@ -178,9 +189,12 @@ class TestExecutionGatewayPipeline:
             )
             assert result.status == "ok"
             assert result.approved
-            assert gateway.execute(
-                "CREATE TEMP TABLE IF NOT EXISTS scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID"
-            ).status == "ok"
+            assert (
+                gateway.execute(
+                    "CREATE TEMP TABLE IF NOT EXISTS scratch(id INTEGER PRIMARY KEY) WITHOUT ROWID"
+                ).status
+                == "ok"
+            )
             assert gateway.execute("INSERT INTO scratch VALUES (7)").status == "ok"
             assert gateway.execute("SELECT id FROM scratch").rows == [{"id": 7}]
         finally:
@@ -207,12 +221,15 @@ class TestExecutionGatewayPipeline:
                 gateway.audit_writer.close()
             adapter.disconnect()
 
-    @pytest.mark.parametrize("sql", [
-        "CREATE TEMP TABLE ACCOUNTS(id INTEGER)",
-        "CREATE TABLE temp.accounts(id INTEGER)",
-        "CREATE TEMP VIEW accounts AS SELECT 1 AS id",
-        "CREATE TEMP TABLE IF NOT EXISTS accounts(id INTEGER)",
-    ])
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "CREATE TEMP TABLE ACCOUNTS(id INTEGER)",
+            "CREATE TABLE temp.accounts(id INTEGER)",
+            "CREATE TEMP VIEW accounts AS SELECT 1 AS id",
+            "CREATE TEMP TABLE IF NOT EXISTS accounts(id INTEGER)",
+        ],
+    )
     def test_temporary_create_rejects_shadow_before_changing_schema(
         self, tmp_path: Path, sql: str
     ) -> None:
@@ -394,6 +411,73 @@ class TestExecutionGatewayPipeline:
 
 class TestExecutionGatewayModesAndApprovals:
     """Verify ExecutionModes and approval enforcement (INV-06, INV-07)."""
+
+    def test_collation_mismatch_requires_approval_and_preserves_rows(self, tmp_path: Path) -> None:
+        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
+        gateway, adapter, _ = _create_gateway(
+            tmp_path, mode="ask-on-elevated-risk", approval_broker=broker
+        )
+        try:
+            assert adapter.raw_connection is not None
+            raw = adapter.raw_connection
+            raw.executescript(
+                "CREATE TABLE collated(name TEXT COLLATE NOCASE, value INTEGER);"
+                "CREATE UNIQUE INDEX collated_binary ON collated(name COLLATE BINARY);"
+                "INSERT INTO collated VALUES ('a', 0), ('A', 0);"
+            )
+            with pytest.raises(PolicyError) as exc:
+                gateway.execute("UPDATE collated SET value=1 WHERE name='a'")
+            assert exc.value.error_code == ErrorCode.POLICY_DENIED
+            assert raw.execute("SELECT SUM(value) FROM collated").fetchone()[0] == 0
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    def test_cascade_requires_approval_in_elevated_risk_mode(self, tmp_path: Path) -> None:
+        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
+        gateway, adapter, _ = _create_gateway(
+            tmp_path, mode="ask-on-elevated-risk", approval_broker=broker
+        )
+        try:
+            assert adapter.raw_connection is not None
+            raw = adapter.raw_connection
+            raw.execute("PRAGMA foreign_keys = ON")
+            raw.execute(
+                "CREATE TABLE child_accounts (id INTEGER PRIMARY KEY, account_id INTEGER "
+                "REFERENCES accounts(id) ON DELETE CASCADE)"
+            )
+            raw.execute("INSERT INTO child_accounts VALUES (1, 1)")
+            raw.commit()
+            with pytest.raises(PolicyError) as exc:
+                gateway.execute("DELETE FROM accounts WHERE id = 1")
+            assert exc.value.error_code == ErrorCode.POLICY_DENIED
+            assert raw.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
+            assert raw.execute("SELECT COUNT(*) FROM child_accounts").fetchone()[0] == 1
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
+
+    def test_attached_schema_requires_approval_for_otherwise_bounded_write(
+        self, tmp_path: Path
+    ) -> None:
+        broker = ApprovalBroker(provider=HeadlessDenyApprovalBroker())
+        gateway, adapter, _ = _create_gateway(
+            tmp_path, mode="ask-on-elevated-risk", approval_broker=broker
+        )
+        try:
+            assert adapter.raw_connection is not None
+            raw = adapter.raw_connection
+            raw.execute("ATTACH DATABASE ':memory:' AS external_scope")
+            with pytest.raises(PolicyError) as exc:
+                gateway.execute("UPDATE accounts SET balance=200 WHERE id=1")
+            assert exc.value.error_code == ErrorCode.POLICY_DENIED
+            assert raw.execute("SELECT balance FROM accounts WHERE id=1").fetchone()[0] == 100
+        finally:
+            if gateway.audit_writer is not None:
+                gateway.audit_writer.close()
+            adapter.disconnect()
 
     @pytest.mark.invariant("INV-03", "negative")
     @pytest.mark.invariant("INV-06", "negative")

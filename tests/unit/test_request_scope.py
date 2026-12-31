@@ -7,6 +7,7 @@ from unsql.domain.errors import ValidationError
 from unsql.runtime.request_scope import check_request_scope
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement, split_statements
+from tests.unit.schema_test_helpers import unique_key_snapshot
 
 
 def step(category):
@@ -213,7 +214,10 @@ def test_wrong_single_id_is_denied_even_with_matching_risk_and_relation(predicat
 @pytest.mark.parametrize("word", ["merge", "refresh", "replace"])
 def test_identifiers_never_supply_mutation_keywords(word, dialect):
     sql = f"UPDATE test_{word} SET label='MERGE' WHERE id=4"
-    analysis = analyze_statement(parse_statement(sql, dialect), dialect=dialect)
+    analysis = analyze_statement(
+        parse_statement(sql, dialect), dialect=dialect,
+        schema_snapshot=unique_key_snapshot(f"test_{word}", "id"),
+    )
     assert analysis.risk_class == "bounded_write"
 
 

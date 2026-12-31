@@ -7,6 +7,7 @@ from unsql.domain.errors import AnalysisError, ValidationError
 from unsql.runtime.router import IntentRouter, RequestKind
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement
+from tests.unit.schema_test_helpers import unique_key_snapshot
 
 
 @pytest.mark.parametrize(
@@ -74,7 +75,11 @@ def test_split_preserves_native_dates_bracket_identifiers_and_quoted_semicolons(
     write = "DELETE FROM probe WHERE id=4"
     parts = split_statements(f"{read}; {write};", dialect="access")
     assert [part.raw_sql for part in parts] == [read, write]
-    assert [analyze_statement(part, dialect="access").risk_class for part in parts] == [
+    snapshot = unique_key_snapshot("probe", "id")
+    assert [
+        analyze_statement(part, dialect="access", schema_snapshot=snapshot).risk_class
+        for part in parts
+    ] == [
         "read", "bounded_write",
     ]
 

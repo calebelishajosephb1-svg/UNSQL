@@ -16,6 +16,7 @@ from unsql.domain.contracts import (
     TriggerMetadata,
 )
 from unsql.domain.ids import ConnectionID
+from unsql.policy.modes import evaluate_mode_policy
 from unsql.sql.analyzer import (
     analyze_statement,
     compute_action_fingerprint,
@@ -39,11 +40,21 @@ def _mock_snapshot(with_trigger: bool = False) -> SchemaSnapshot:
         ),
     ]
     constraints = [
-        TableConstraint(name="pk_users", type="primary_key", columns=["id"]),
-        TableConstraint(name="uq_users_email", type="unique", columns=["email"]),
+        TableConstraint(
+            name="pk_users", type="primary_key", columns=["id"], comparison_compatible=True
+        ),
+        TableConstraint(
+            name="uq_users_email", type="unique", columns=["email"], comparison_compatible=True
+        ),
     ]
     indexes = [
-        TableIndex(name="idx_users_email", columns=["email"], unique=True, partial=False),
+        TableIndex(
+            name="idx_users_email",
+            columns=["email"],
+            unique=True,
+            partial=False,
+            comparison_compatible=True,
+        ),
     ]
     tbl = TableMetadata(
         name="users",
@@ -77,10 +88,14 @@ def _mock_snapshot(with_trigger: bool = False) -> SchemaSnapshot:
     )
 
 
-@pytest.mark.parametrize("sql", [
-    "CREATE TEMP TRIGGER trg AFTER INSERT ON users BEGIN INSERT INTO audit VALUES (1); END;",
-    "CREATE TEMPORARY TRIGGER trg AFTER INSERT ON users BEGIN INSERT INTO audit VALUES (1); END;",
-])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TEMP TRIGGER trg AFTER INSERT ON users BEGIN INSERT INTO audit VALUES (1); END;",
+        "CREATE TEMPORARY TRIGGER trg AFTER INSERT ON users "
+        "BEGIN INSERT INTO audit VALUES (1); END;",
+    ],
+)
 def test_sqlite_temporary_trigger_receives_programmable_analysis(sql: str) -> None:
     analyzed = analyze_statement(parse_statement(sql, "sqlite"))
     assert analyzed.parsed_kind == "programmable_definition"
@@ -91,10 +106,13 @@ def test_sqlite_temporary_trigger_receives_programmable_analysis(sql: str) -> No
     assert "audit" in analyzed.write_resources
 
 
-@pytest.mark.parametrize("sql", [
-    "/* note */ SELECT 'CREATE TRIGGER example' AS value",
-    "/* CREATE TRIGGER example */ SELECT 1 AS value",
-])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/* note */ SELECT 'CREATE TRIGGER example' AS value",
+        "/* CREATE TRIGGER example */ SELECT 1 AS value",
+    ],
+)
 def test_sqlite_commented_select_with_trigger_text_remains_a_read(sql: str) -> None:
     analyzed = analyze_statement(parse_statement(sql, "sqlite"))
     assert analyzed.parsed_kind == "select"
@@ -158,19 +176,25 @@ class TestStatementClassificationAndResources:
         rename = analyze_statement(parse_statement("ALTER TABLE child RENAME TO child_new"))
         assert rename.write_resources == ["child", "child_new"]
 
-    @pytest.mark.parametrize("sql", [
-        "CREATE TABLE child AS SELECT id FROM parent",
-        "CREATE VIEW child AS SELECT id FROM parent",
-    ])
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "CREATE TABLE child AS SELECT id FROM parent",
+            "CREATE VIEW child AS SELECT id FROM parent",
+        ],
+    )
     def test_create_from_query_preserves_write_and_read_resources(self, sql: str) -> None:
         analyzed = analyze_statement(parse_statement(sql))
         assert analyzed.write_resources == ["child"]
         assert analyzed.read_resources == ["parent"]
 
-    @pytest.mark.parametrize("sql", [
-        "CREATE TABLE child PARTITION OF parent FOR VALUES FROM (1) TO (10)",
-        "CREATE TABLE child (id INT) INHERITS (parent)",
-    ])
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "CREATE TABLE child PARTITION OF parent FOR VALUES FROM (1) TO (10)",
+            "CREATE TABLE child (id INT) INHERITS (parent)",
+        ],
+    )
     def test_create_table_retains_structurally_affected_parent(self, sql: str) -> None:
         analyzed = analyze_statement(parse_statement(sql, "postgres"), dialect="postgres")
         assert analyzed.write_resources == ["child", "parent"]
@@ -233,6 +257,55 @@ class TestStatementClassificationAndResources:
 
 class TestBoundedWriteProofD80:
     """Verify D-80 bounded-write proof logic against schema primary and unique keys."""
+
+    @pytest.mark.parametrize("dialect", ["sqlite", "postgres", "snowflake"])
+    def test_missing_snapshot_cannot_prove_bounded_write(self, dialect: str) -> None:
+        stmt = parse_statement("UPDATE users SET name = 'x' WHERE id = 1", dialect)
+        analyzed = analyze_statement(stmt, dialect=dialect)
+        assert analyzed.risk_class == "broad_write"
+        assert analyzed.scope_evidence is None
+        assert evaluate_mode_policy(analyzed, "ask-on-elevated-risk").effect == "ask"
+
+    @pytest.mark.parametrize(
+        ("enforced", "validated"),
+        [(None, None), (False, True), (True, False), (True, None), (None, True)],
+    )
+    def test_snowflake_unproven_key_is_not_bounded(self, enforced, validated) -> None:
+        snap = _mock_snapshot()
+        table = snap.tables[0].model_copy(
+            update={
+                "constraints": [
+                    c.model_copy(update={"enforced": enforced, "validated": validated})
+                    for c in snap.tables[0].constraints
+                ],
+                "indexes": [
+                    i.model_copy(update={"enforced": enforced, "validated": validated})
+                    for i in snap.tables[0].indexes
+                ],
+            }
+        )
+        snap = snap.model_copy(update={"tables": [table]})
+        stmt = parse_statement("UPDATE users SET name = 'x' WHERE id = 1", "snowflake")
+        analyzed = analyze_statement(stmt, schema_snapshot=snap, dialect="snowflake")
+        assert analyzed.risk_class == "broad_write"
+        assert evaluate_mode_policy(analyzed, "ask-on-elevated-risk").effect == "ask"
+
+    def test_snowflake_enforced_and_validated_key_can_prove_bound(self) -> None:
+        snap = _mock_snapshot()
+        table = snap.tables[0].model_copy(
+            update={
+                "constraints": [
+                    c.model_copy(update={"enforced": True, "validated": True})
+                    for c in snap.tables[0].constraints
+                ],
+                "indexes": [],
+            }
+        )
+        snap = snap.model_copy(update={"tables": [table]})
+        stmt = parse_statement("UPDATE users SET name = 'x' WHERE id = 1", "snowflake")
+        analyzed = analyze_statement(stmt, schema_snapshot=snap, dialect="snowflake")
+        assert analyzed.risk_class == "bounded_write"
+        assert analyzed.scope_evidence["bounded_by"] == "primary_key"
 
     @pytest.mark.invariant("INV-04", "positive")
     def test_update_proved_bounded_by_primary_key(self) -> None:

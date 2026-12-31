@@ -54,6 +54,7 @@ from unsql.engines.execution import (
     ExecutionLimits,
     format_cell_value,
 )
+from unsql.engines.introspection import compute_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -665,7 +666,7 @@ class OracleEngineAdapter(EngineAdapter):
         finally:
             cur.close()
 
-    def _introspect_tables(self, cur: oracledb.Cursor, owner: str) -> list[TableMetadata]:
+    def _introspect_tables(self, cur: oracledb.Cursor, owner: str) -> list[TableMetadata]:  # noqa: PLR0912
         cur.execute(
             "SELECT table_name, column_name, data_type, nullable, data_default "
             "FROM all_tab_columns "
@@ -676,10 +677,25 @@ class OracleEngineAdapter(EngineAdapter):
             owner=owner,
         )
         tables_map: dict[str, list[TableColumn]] = {}
+        table_names: dict[str, str] = {}
         for t_name, c_name, d_type, nullable, d_default in cur.fetchall():
             tbl = t_name.upper()
+            if tbl in table_names and table_names[tbl] != t_name:
+                raise EngineError(
+                    "Oracle schema contains ambiguous table names.",
+                    error_code=ErrorCode.ANALYSIS_SCHEMA_DRIFT,
+                )
+            table_names[tbl] = t_name
             if tbl not in tables_map:
                 tables_map[tbl] = []
+            if any(
+                c.name.casefold() == c_name.casefold() and c.name != c_name
+                for c in tables_map[tbl]
+            ):
+                raise EngineError(
+                    "Oracle schema contains ambiguous column names.",
+                    error_code=ErrorCode.ANALYSIS_SCHEMA_DRIFT,
+                )
             tables_map[tbl].append(
                 TableColumn(
                     name=c_name,
@@ -692,21 +708,25 @@ class OracleEngineAdapter(EngineAdapter):
 
         cur.execute(
             "SELECT c.table_name, c.constraint_name, c.constraint_type, "
-            "       cc.column_name, r.table_name as ref_table "
+            "       cc.column_name, r.table_name as ref_table, c.status, c.validated, "
+            "       c.deferrable, c.delete_rule, rc.column_name, r.owner "
             "FROM all_constraints c "
             "JOIN all_cons_columns cc ON c.owner = cc.owner "
             "  AND c.constraint_name = cc.constraint_name "
             "LEFT JOIN all_constraints r ON c.r_owner = r.owner "
             "  AND c.r_constraint_name = r.constraint_name "
+            "LEFT JOIN all_cons_columns rc ON c.r_owner = rc.owner "
+            "  AND c.r_constraint_name = rc.constraint_name AND rc.position = cc.position "
             "WHERE c.owner = :owner "
             "ORDER BY c.table_name, c.constraint_name, cc.position",
             owner=owner,
         )
-        cons_by_table: dict[str, list[TableConstraint]] = {}
-        for t_name, c_name, c_type, col_name, ref_tbl in cur.fetchall():
+        grouped_constraints: dict[tuple[str, str], dict[str, Any]] = {}
+        for (
+            t_name, c_name, c_type, col_name, ref_tbl, status, validated,
+            deferrable, delete_rule, ref_col, ref_owner,
+        ) in cur.fetchall():
             tbl = t_name.upper()
-            if tbl not in cons_by_table:
-                cons_by_table[tbl] = []
             type_label: Literal["primary_key", "unique", "foreign_key", "check"] = "check"
             if c_type == "P":
                 type_label = "primary_key"
@@ -715,14 +735,30 @@ class OracleEngineAdapter(EngineAdapter):
             elif c_type == "U":
                 type_label = "unique"
 
-            cons_by_table[tbl].append(
-                TableConstraint(
-                    name=c_name,
-                    type=type_label,
-                    columns=[col_name],
-                    referenced_table=ref_tbl,
-                )
-            )
+            reference = ref_tbl
+            if ref_tbl and ref_owner and ref_owner != owner:
+                reference = f"{ref_owner}.{ref_tbl}"
+            key = (tbl, c_name)
+            entry = grouped_constraints.setdefault(key, {
+                "name": c_name,
+                "type": type_label,
+                "columns": [],
+                "referenced_table": reference,
+                "referenced_columns": [],
+                "on_delete": delete_rule,
+                "enforced": None if status is None else status == "ENABLED",
+                "validated": None if validated is None else validated == "VALIDATED",
+                "deferrable": None if deferrable is None else deferrable != "NOT DEFERRABLE",
+            })
+            entry["columns"].append(col_name)
+            if ref_col is not None:
+                entry["referenced_columns"].append(ref_col)
+
+        cons_by_table: dict[str, list[TableConstraint]] = {}
+        for (tbl, _name), entry in grouped_constraints.items():
+            if len(entry["referenced_columns"]) != len(entry["columns"]):
+                entry["referenced_columns"] = None
+            cons_by_table.setdefault(tbl, []).append(TableConstraint(**entry))
 
         cur.execute(
             "SELECT index_name, column_name "
@@ -736,14 +772,14 @@ class OracleEngineAdapter(EngineAdapter):
             ind_cols.setdefault(idx_name.upper(), []).append(col_name)
 
         cur.execute(
-            "SELECT table_name, index_name, uniqueness "
+            "SELECT table_name, index_name, uniqueness, status, index_type "
             "FROM all_indexes "
             "WHERE owner = :owner "
             "ORDER BY table_name, index_name",
             owner=owner,
         )
         indexes_by_table: dict[str, list[TableIndex]] = {}
-        for t_name, idx_name, uniq in cur.fetchall():
+        for t_name, idx_name, uniq, status, index_type in cur.fetchall():
             tbl = t_name.upper()
             if tbl not in indexes_by_table:
                 indexes_by_table[tbl] = []
@@ -753,20 +789,28 @@ class OracleEngineAdapter(EngineAdapter):
                     columns=ind_cols.get(idx_name.upper(), []),
                     unique=(uniq == "UNIQUE"),
                     partial=False,
+                    enforced=(status == "VALID" and index_type == "NORMAL"),
+                    validated=(status == "VALID" and index_type == "NORMAL"),
                 )
             )
 
         table_metadata_list: list[TableMetadata] = []
         for t_name, cols in sorted(tables_map.items()):
-            fp_data = f"{t_name}:" + ",".join(f"{c.name}:{c.data_type}:{c.nullable}" for c in cols)
-            tbl_fp = hashlib.sha256(fp_data.encode()).hexdigest()
+            constraints = cons_by_table.get(t_name, [])
+            indexes = indexes_by_table.get(t_name, [])
+            tbl_fp = compute_sha256({
+                "name": t_name,
+                "columns": [column.model_dump() for column in cols],
+                "constraints": [constraint.model_dump() for constraint in constraints],
+                "indexes": [index.model_dump() for index in indexes],
+            })
             table_metadata_list.append(
                 TableMetadata(
                     name=t_name,
                     row_level_security=False,
                     columns=cols,
-                    constraints=cons_by_table.get(t_name, []),
-                    indexes=indexes_by_table.get(t_name, []),
+                    constraints=constraints,
+                    indexes=indexes,
                     object_fingerprint=tbl_fp,
                 )
             )

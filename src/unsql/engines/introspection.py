@@ -12,6 +12,9 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+import sqlglot
+from sqlglot.tokens import TokenType
+
 from unsql.domain.contracts import (
     MaterializedViewMetadata,
     RoutineMetadata,
@@ -35,9 +38,9 @@ _HIDDEN_COLUMN_INDEX = 6
 
 _CATALOG_QUERIES = {
     "table": {
-        "main": "SELECT name FROM main.sqlite_master WHERE type='table' "
+        "main": "SELECT name, sql FROM main.sqlite_master WHERE type='table' "
                 "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
-        "temp": "SELECT name FROM temp.sqlite_master WHERE type='table' "
+        "temp": "SELECT name, sql FROM temp.sqlite_master WHERE type='table' "
                 "AND substr(lower(name), 1, 7) != 'sqlite_' ORDER BY name;",
     },
     "view": {
@@ -55,7 +58,7 @@ _CATALOG_QUERIES = {
 }
 
 _TRIGGER_PARSE_RE = re.compile(
-    r"CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\S+\.)?(\w+)\s+"
+    r"\A\s*CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\S+\.)?(\w+)\s+"
     r"(BEFORE|AFTER|INSTEAD\s+OF)\s+"
     r"(INSERT|UPDATE|DELETE)(?:\s+OF\s+[^Ww\s]+)?\s+"
     r"ON\s+(\w+)"
@@ -80,7 +83,9 @@ def _parse_trigger_sql(
     """Extract timing, events, and when_clause from trigger SQL definition."""
     match = _TRIGGER_PARSE_RE.search(sql or "")
     if not match:
-        return "after", ["insert"], None
+        # An unrecognized trigger may fire on any write. Never infer INSERT
+        # only from a parse failure: that could hide UPDATE/DELETE effects.
+        return "after", ["insert", "update", "delete"], None
 
     _, timing_str, event_str, _, when_clause = match.groups()
     timing_norm = timing_str.lower().replace(" ", "_")
@@ -177,18 +182,33 @@ def _introspect_table_fks(
 
 
 def _introspect_table_indexes(
-    cursor: sqlite3.Cursor, t_name: str, schema: Literal["main", "temp"] = "main"
-) -> list[TableIndex]:
+    cursor: sqlite3.Cursor, t_name: str, schema: Literal["main", "temp"] = "main",
+    *, default_collation_proven: bool,
+) -> tuple[list[TableIndex], bool | None, bool]:
     cursor.execute(f"PRAGMA {schema}.index_list({quote_sqlite_identifier(t_name)});")
     idx_rows = cursor.fetchall()
     indexes: list[TableIndex] = []
+    pk_compatible: bool | None = None
+    has_pk_index = False
     for idx in idx_rows:
         idx_name = str(idx[1])
         is_unique = bool(idx[2])
         is_partial = bool(idx[4]) if len(idx) > _MIN_PARTIAL_INDEX_FIELDS else False
 
-        cursor.execute(f"PRAGMA {schema}.index_info({quote_sqlite_identifier(idx_name)});")
-        idx_cols = [str(r[2]) for r in cursor.fetchall()]
+        cursor.execute(f"PRAGMA {schema}.index_xinfo({quote_sqlite_identifier(idx_name)});")
+        key_rows = [row for row in cursor.fetchall() if len(row) >= 6 and bool(row[5])]  # noqa: PLR2004
+        valid_columns = bool(key_rows) and all(
+            int(row[1]) >= 0 and row[2] is not None for row in key_rows
+        )
+        idx_cols = [str(row[2]) for row in key_rows if row[2] is not None]
+        compatible = bool(
+            default_collation_proven
+            and valid_columns
+            and all(str(row[4]).casefold() == "binary" for row in key_rows)
+        )
+        if len(idx) > 3 and str(idx[3]) == "pk":  # noqa: PLR2004
+            has_pk_index = True
+            pk_compatible = compatible
 
         indexes.append(
             TableIndex(
@@ -196,10 +216,30 @@ def _introspect_table_indexes(
                 columns=idx_cols,
                 unique=is_unique,
                 partial=is_partial,
+                comparison_compatible=compatible,
             )
         )
     indexes.sort(key=lambda x: x.name)
-    return indexes
+    return indexes, pk_compatible, has_pk_index
+
+
+def _sqlite_table_collation_facts(sql: str | None) -> tuple[bool, bool]:
+    """Prove a regular table and its BINARY default; unknown cases fail closed."""
+    if not sql:
+        return False, False
+    try:
+        tokens = sqlglot.tokenize(sql, read="sqlite")
+    except sqlglot.errors.SqlglotError:
+        return False, False
+    index = 1
+    if len(tokens) > index and tokens[index].token_type == TokenType.TEMPORARY:
+        index += 1
+    regular = bool(
+        len(tokens) > index
+        and tokens[0].token_type == TokenType.CREATE
+        and tokens[index].token_type == TokenType.TABLE
+    )
+    return regular, regular and all(token.token_type != TokenType.COLLATE for token in tokens)
 
 
 def _introspect_tables(
@@ -211,7 +251,12 @@ def _introspect_tables(
 
     for t_row in table_rows:
         t_name = str(t_row[0])
+        ddl = str(t_row[1]) if t_row[1] is not None else None
         columns, pk_cols = _introspect_table_columns(cursor, t_name, schema)
+        regular_table, binary_default = _sqlite_table_collation_facts(ddl)
+        indexes, pk_compatible, has_pk_index = _introspect_table_indexes(
+            cursor, t_name, schema, default_collation_proven=binary_default
+        )
 
         constraints: list[TableConstraint] = []
         if pk_cols:
@@ -220,10 +265,18 @@ def _introspect_tables(
                     name=f"pk_{t_name}",
                     type="primary_key",
                     columns=sorted(pk_cols),
+                    comparison_compatible=(
+                        pk_compatible if has_pk_index else (
+                            len(pk_cols) == 1
+                            and any(
+                                c.name == pk_cols[0] and c.data_type == "INTEGER" for c in columns
+                            )
+                            and regular_table
+                        )
+                    ),
                 )
             )
         constraints.extend(_introspect_table_fks(cursor, t_name, schema))
-        indexes = _introspect_table_indexes(cursor, t_name, schema)
 
         tbl_dict = {
             "name": t_name,
@@ -376,6 +429,10 @@ def introspect_sqlite(adapter: SqliteEngineAdapter) -> SchemaSnapshot:
             key=lambda item: (item.name.casefold(), item.object_fingerprint),
         )
         sequences = _introspect_sqlite_sequences(cursor)
+        cursor.execute("PRAGMA database_list")
+        attached_schemas = sorted(
+            str(row[1]) for row in cursor.fetchall() if str(row[1]) not in {"main", "temp"}
+        )
     finally:
         cursor.close()
 
@@ -391,6 +448,7 @@ def introspect_sqlite(adapter: SqliteEngineAdapter) -> SchemaSnapshot:
         "sequences": [s.object_fingerprint for s in sequences],
         "types": [tp.object_fingerprint for tp in types],
         "materialized_views": [mv.object_fingerprint for mv in materialized_views],
+        "attached_schemas": attached_schemas,
     }
     schema_fp = compute_sha256(schema_dict)
     capture_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -406,4 +464,5 @@ def introspect_sqlite(adapter: SqliteEngineAdapter) -> SchemaSnapshot:
         sequences=sequences,
         types=types,
         materialized_views=materialized_views,
+        dependency_coverage_complete=not attached_schemas,
     )

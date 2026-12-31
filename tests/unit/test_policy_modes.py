@@ -35,8 +35,20 @@ def _mock_snapshot() -> SchemaSnapshot:
         name="users",
         row_level_security=False,
         columns=cols,
-        constraints=[TableConstraint(name="pk_users", type="primary_key", columns=["id"])],
-        indexes=[TableIndex(name="pk_idx", columns=["id"], unique=True, partial=False)],
+        constraints=[
+            TableConstraint(
+                name="pk_users", type="primary_key", columns=["id"], comparison_compatible=True
+            )
+        ],
+        indexes=[
+            TableIndex(
+                name="pk_idx",
+                columns=["id"],
+                unique=True,
+                partial=False,
+                comparison_compatible=True,
+            )
+        ],
         object_fingerprint="1" * 64,
     )
     return SchemaSnapshot(
@@ -47,6 +59,7 @@ def _mock_snapshot() -> SchemaSnapshot:
         views=[],
         triggers=[],
         routines=[],
+        dependency_coverage_complete=True,
     )
 
 
@@ -95,6 +108,22 @@ class TestExecutionModes:
         dec_broad = evaluate_mode_policy(analyzed_broad, mode="ask-on-elevated-risk")
         assert dec_broad.effect == "ask"
         assert dec_broad.required_approval_type == "simple"
+
+    def test_incomplete_dependency_coverage_requires_fresh_approval(self) -> None:
+        snap = _mock_snapshot().model_copy(update={"dependency_coverage_complete": False})
+        statement = parse_statement("UPDATE users SET name = :name WHERE id = :id")
+        analyzed = analyze_statement(
+            statement, parameters={"name": "Bob", "id": 1}, schema_snapshot=snap
+        )
+        assert analyzed.risk_class == "bounded_write"
+        manager = TrustedSessionManager()
+        manager.grant(analyzed.statement_fingerprint, risk_class="bounded_write", now=1000)
+        decision = evaluate_mode_policy(
+            analyzed, mode="ask-on-elevated-risk", trusted_session=manager, now=1001
+        )
+        assert decision.effect == "ask"
+        assert "dependency coverage is incomplete" in decision.reason
+        assert manager.check_and_consume(analyzed.statement_fingerprint, "bounded_write", now=1002)
 
 
 class TestTrustedSessionLimitsAndMandatoryFreshApproval:

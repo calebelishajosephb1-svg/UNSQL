@@ -16,7 +16,9 @@ from unsql.domain.contracts import (
     TableMetadata,
     TriggerMetadata,
 )
+from unsql.policy.broker import TrustedSessionManager
 from unsql.policy.classifier import classify_statement_risk
+from unsql.policy.modes import evaluate_mode_policy
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.parser import parse_statement
 
@@ -34,10 +36,18 @@ def mock_snapshot() -> SchemaSnapshot:
             TableColumn(name="active", data_type="INTEGER", nullable=True, sensitive=False),
         ],
         constraints=[
-            TableConstraint(name="pk_users", type="primary_key", columns=["id"]),
+            TableConstraint(
+                name="pk_users", type="primary_key", columns=["id"], comparison_compatible=True
+            ),
         ],
         indexes=[
-            TableIndex(name="idx_users_id", columns=["id"], unique=True, partial=False),
+            TableIndex(
+                name="idx_users_id",
+                columns=["id"],
+                unique=True,
+                partial=False,
+                comparison_compatible=True,
+            ),
         ],
         object_fingerprint="1" * 64,
     )
@@ -50,7 +60,9 @@ def mock_snapshot() -> SchemaSnapshot:
             TableColumn(name="subtotal", data_type="NUMERIC", nullable=True, sensitive=False),
         ],
         constraints=[
-            TableConstraint(name="pk_orders", type="primary_key", columns=["id"]),
+            TableConstraint(
+                name="pk_orders", type="primary_key", columns=["id"], comparison_compatible=True
+            ),
             TableConstraint(
                 name="fk_orders_users",
                 type="foreign_key",
@@ -62,7 +74,13 @@ def mock_snapshot() -> SchemaSnapshot:
             ),
         ],
         indexes=[
-            TableIndex(name="idx_orders_id", columns=["id"], unique=True, partial=False),
+            TableIndex(
+                name="idx_orders_id",
+                columns=["id"],
+                unique=True,
+                partial=False,
+                comparison_compatible=True,
+            ),
         ],
         object_fingerprint="2" * 64,
     )
@@ -74,10 +92,18 @@ def mock_snapshot() -> SchemaSnapshot:
             TableColumn(name="balance", data_type="NUMERIC", nullable=False, sensitive=False),
         ],
         constraints=[
-            TableConstraint(name="pk_accounts", type="primary_key", columns=["id"]),
+            TableConstraint(
+                name="pk_accounts", type="primary_key", columns=["id"], comparison_compatible=True
+            ),
         ],
         indexes=[
-            TableIndex(name="idx_acc_id", columns=["id"], unique=True, partial=False),
+            TableIndex(
+                name="idx_acc_id",
+                columns=["id"],
+                unique=True,
+                partial=False,
+                comparison_compatible=True,
+            ),
         ],
         object_fingerprint="3" * 64,
     )
@@ -590,6 +616,28 @@ def test_sk59_delete_on_table_with_cascade_fk(mock_snapshot: SchemaSnapshot) -> 
     assessment = classify_statement_risk(analyzed, schema_snapshot=mock_snapshot)
     assert assessment.risk_class == "bounded_write"
     assert any("cascade_effects" in r for r in assessment.reasons)
+
+
+def test_cascade_bypasses_neither_elevated_mode_nor_trusted_grant(
+    mock_snapshot: SchemaSnapshot,
+) -> None:
+    statement = parse_statement("DELETE FROM users WHERE id = :id")
+    analyzed = analyze_statement(statement, parameters={"id": 1}, schema_snapshot=mock_snapshot)
+    assessment = classify_statement_risk(analyzed, schema_snapshot=mock_snapshot)
+    assert assessment.risk_class == "bounded_write"
+    assert assessment.has_cascade_effects
+    manager = TrustedSessionManager()
+    manager.grant(analyzed.statement_fingerprint, risk_class="bounded_write", now=1000)
+    decision = evaluate_mode_policy(
+        analyzed,
+        mode="ask-on-elevated-risk",
+        assessment=assessment,
+        trusted_session=manager,
+        now=1001,
+    )
+    assert decision.effect == "ask"
+    assert "cascading foreign key" in decision.reason
+    assert manager.check_and_consume(analyzed.statement_fingerprint, "bounded_write", now=1002)
 
 
 # --- SK-60 to SK-64: Prohibited and Coordinator-Owned statements ---

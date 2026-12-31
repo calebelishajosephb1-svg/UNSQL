@@ -449,6 +449,7 @@ def _check_d80_bounded_proof(
     ast: Expr,
     target_table_name: str,
     schema_snapshot: SchemaSnapshot | None,
+    dialect: str,
 ) -> tuple[bool, dict[str, Any] | None, list[str]]:
     """Evaluate D-80 bounded-write proof against target table keys and snapshot."""
     cond, err = _validate_where_ast(ast)
@@ -460,7 +461,7 @@ def _check_d80_bounded_proof(
         return False, None, ["Predicate has no direct column equality comparisons"]
 
     if schema_snapshot is None:
-        return True, {"target_table": target_table_name, "unverified": True}, []
+        return False, None, ["No schema snapshot is available to verify a unique key"]
 
     tbl_meta = next(
         (t for t in schema_snapshot.tables if t.name.lower() == target_table_name.lower()),
@@ -476,9 +477,31 @@ def _check_d80_bounded_proof(
         )
         for c in tbl_meta.constraints
         if c.type in ("primary_key", "unique")
+        and c.enforced is not False
+        and c.validated is not False
+        and c.deferrable is not True
+        and (dialect != "sqlite" or c.comparison_compatible is True)
+        and (
+            dialect not in {"oracle", "snowflake"}
+            or (
+                c.enforced is True
+                and c.validated is True
+                and (dialect != "oracle" or c.deferrable is False)
+            )
+        )
     ]
     for idx in tbl_meta.indexes:
-        if idx.unique and not idx.partial:
+        if (
+            idx.unique
+            and not idx.partial
+            and idx.enforced is not False
+            and idx.validated is not False
+            and (dialect != "sqlite" or idx.comparison_compatible is True)
+            and (
+                dialect not in {"oracle", "snowflake"}
+                or (idx.enforced is True and idx.validated is True)
+            )
+        ):
             candidate_keys.append(("unique_index", [col.lower() for col in idx.columns]))
 
     eq_set = set(eq_cols.keys())
@@ -489,6 +512,7 @@ def _check_d80_bounded_proof(
                 "bounded_by": key_type,
                 "key_columns": key_cols,
                 "matched_equalities": [eq_cols[col].sql() for col in key_cols],
+                "dependency_coverage_complete": schema_snapshot.dependency_coverage_complete,
             }
             return True, evidence, []
 
@@ -721,6 +745,7 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
     target_table: str | None,
     schema_snapshot: SchemaSnapshot | None,
     findings: list[str],
+    dialect: str,
 ) -> tuple[RiskClass, dict[str, Any] | None]:
     upper_sql = raw_sql.upper()
     if any(node is not ast for node in ast.find_all(exp.Insert, exp.Update, exp.Delete, exp.Merge)):
@@ -784,7 +809,13 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
                 f"trigger_side_effects:[{tr_names}]: Target '{target_table}' has triggers (D-121)"
             )
             return "broad_write", None
-        return "bounded_write", {"type": "insert_values", "target": target_table}
+        return "bounded_write", {
+            "type": "insert_values",
+            "target": target_table,
+            "dependency_coverage_complete": bool(
+                schema_snapshot and schema_snapshot.dependency_coverage_complete
+            ),
+        }
 
     # update or delete
     if isinstance(ast.this, exp.Table) and ast.this.args.get("joins"):
@@ -812,7 +843,9 @@ def _classify_mutation_risk(  # noqa: PLR0911, PLR0912, PLR0913, PLR0917
             )
         return "broad_write", None
 
-    bounded, evidence, proof_findings = _check_d80_bounded_proof(ast, target_table, schema_snapshot)
+    bounded, evidence, proof_findings = _check_d80_bounded_proof(
+        ast, target_table, schema_snapshot, dialect
+    )
     findings.extend(proof_findings)
     return ("bounded_write" if bounded else "broad_write"), evidence
 
@@ -868,6 +901,7 @@ class _AnalysisContext:
     kind: StatementKind
     ast: Expr
     raw_sql: str
+    dialect: str
     target_table: str | None
     schema_snapshot: SchemaSnapshot | None
     has_denied_func: bool
@@ -904,7 +938,8 @@ def _determine_risk_class(
         return ("read" if is_ro else "privileged"), None
     if ctx.kind in ("insert", "update", "delete"):
         return _classify_mutation_risk(
-            ctx.kind, ctx.ast, ctx.raw_sql, ctx.target_table, ctx.schema_snapshot, findings
+            ctx.kind, ctx.ast, ctx.raw_sql, ctx.target_table, ctx.schema_snapshot, findings,
+            ctx.dialect,
         )
     risk: RiskClass = (
         _classify_select_risk(ctx.ast, ctx.raw_sql, findings)
@@ -1106,6 +1141,7 @@ def analyze_statement(  # noqa: PLR0912, PLR0913, PLR0915
         kind=kind,
         ast=ast,
         raw_sql=raw_sql,
+        dialect=eff_dialect,
         target_table=target_table,
         schema_snapshot=schema_snapshot,
         has_denied_func=has_denied_func,

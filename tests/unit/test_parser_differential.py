@@ -575,7 +575,11 @@ def _mock_differential_snapshot() -> SchemaSnapshot:
             name="t_demo",
             row_level_security=False,
             columns=t_demo_cols,
-            constraints=[TableConstraint(name="pk_t_demo", type="primary_key", columns=["id"])],
+            constraints=[
+                TableConstraint(
+                    name="pk_t_demo", type="primary_key", columns=["id"], comparison_compatible=True
+                )
+            ],
             indexes=[
                 TableIndex(name="idx_demo_val", columns=["val"], unique=False, partial=False),
                 TableIndex(name="idx_demo_num", columns=["num"], unique=False, partial=False),
@@ -586,7 +590,14 @@ def _mock_differential_snapshot() -> SchemaSnapshot:
             name="t_items",
             row_level_security=False,
             columns=t_items_cols,
-            constraints=[TableConstraint(name="pk_t_items", type="primary_key", columns=["id"])],
+            constraints=[
+                TableConstraint(
+                    name="pk_t_items",
+                    type="primary_key",
+                    columns=["id"],
+                    comparison_compatible=True,
+                )
+            ],
             indexes=[],
             object_fingerprint="2" * 64,
         ),
@@ -594,7 +605,11 @@ def _mock_differential_snapshot() -> SchemaSnapshot:
             name="t_new",
             row_level_security=False,
             columns=t_new_cols,
-            constraints=[TableConstraint(name="pk_t_new", type="primary_key", columns=["id"])],
+            constraints=[
+                TableConstraint(
+                    name="pk_t_new", type="primary_key", columns=["id"], comparison_compatible=True
+                )
+            ],
             indexes=[],
             object_fingerprint="3" * 64,
         ),

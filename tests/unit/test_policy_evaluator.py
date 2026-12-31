@@ -34,8 +34,20 @@ def _mock_snapshot() -> SchemaSnapshot:
         name="users",
         row_level_security=False,
         columns=cols,
-        constraints=[TableConstraint(name="pk_users", type="primary_key", columns=["id"])],
-        indexes=[TableIndex(name="pk_idx", columns=["id"], unique=True, partial=False)],
+        constraints=[
+            TableConstraint(
+                name="pk_users", type="primary_key", columns=["id"], comparison_compatible=True
+            )
+        ],
+        indexes=[
+            TableIndex(
+                name="pk_idx",
+                columns=["id"],
+                unique=True,
+                partial=False,
+                comparison_compatible=True,
+            )
+        ],
         object_fingerprint="1" * 64,
     )
     return SchemaSnapshot(

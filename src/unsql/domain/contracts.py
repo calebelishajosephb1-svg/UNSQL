@@ -108,6 +108,10 @@ class TableConstraint(BaseModel):
     referenced_columns: list[str] | None = None
     on_delete: str | None = None
     on_update: str | None = None
+    enforced: bool | None = None
+    validated: bool | None = None
+    deferrable: bool | None = None
+    comparison_compatible: bool | None = None
 
 
 class TableIndex(BaseModel):
@@ -116,6 +120,9 @@ class TableIndex(BaseModel):
     columns: list[str]
     unique: bool
     partial: bool
+    enforced: bool | None = None
+    validated: bool | None = None
+    comparison_compatible: bool | None = None
 
 
 class TableMetadata(BaseModel):
@@ -203,6 +210,7 @@ class SchemaSnapshot(ContractModel):
     sequences: list[SequenceMetadata] = Field(default_factory=list)
     types: list[TypeMetadata] = Field(default_factory=list)
     materialized_views: list[MaterializedViewMetadata] = Field(default_factory=list)
+    dependency_coverage_complete: bool = False
 
 
 # --- StatementProposal ---

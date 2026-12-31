@@ -16,6 +16,7 @@ from tests.unit.test_parser_differential import CORPUS as SQLITE_CORPUS
 from tests.unit.test_parser_differential_programmable import (
     PROGRAMMABLE_CORPUS,
 )
+from tests.unit.schema_test_helpers import unique_key_snapshot
 from unsql.domain.contracts import RiskClass
 from unsql.domain.errors import AnalysisError, PolicyError, ValidationError
 from unsql.policy.classifier import classify_statement_risk
@@ -659,6 +660,20 @@ def test_parser_differential_hardening_classification() -> None:
     """Verify dialect parsing, safety classification, and zero write-as-read issues."""
     severity_1_failures: list[str] = []
     misclassifications: list[tuple[str, str, str, str]] = []
+    # These synthetic schemas make the corpus's bounded-write expectations
+    # explicit. The same SQL without schema evidence must remain broad.
+    keys = {
+        ("mysql", "mysql_update"): ("accounts", "id"),
+        ("oracle", "oracle_update"): ("products", "category_id"),
+        ("oracle", "oracle_delete"): ("cart_items", "cart_id"),
+        ("db2", "db2_update"): ("staff", "id"),
+        ("db2", "db2_delete"): ("old_sessions", "active"),
+        ("duckdb", "duckdb_update"): ("local_tbl", "id"),
+        ("duckdb", "duckdb_delete"): ("local_tbl", "id"),
+        ("postgres", "pg_update"): ("users", "id"),
+        ("sqlite", "sqlite_update"): ("kv", "key"),
+        ("sqlite", "sqlite_delete"): ("kv", "key"),
+    }
 
     for case in HARDENING_CORPUS:
         sql = case.sql
@@ -668,6 +683,11 @@ def test_parser_differential_hardening_classification() -> None:
         try:
             parsed = parse_statement(sql, dialect=dialect)
             analyzed = analyze_statement(parsed, dialect=dialect)
+            if expected == "bounded_write" and (key := keys.get((dialect, case.category))):
+                assert analyzed.risk_class == "broad_write"
+                analyzed = analyze_statement(
+                    parsed, dialect=dialect, schema_snapshot=unique_key_snapshot(*key)
+                )
             assessment = classify_statement_risk(analyzed)
             actual_risk = assessment.risk_class
         except (AnalysisError, ValidationError, PolicyError):

@@ -13,6 +13,8 @@ Covers Packet 7.2:
 
 from __future__ import annotations
 
+from tests.unit.schema_test_helpers import unique_key_snapshot
+
 import threading
 import time
 
@@ -75,7 +77,9 @@ def test_postgres_returning_clause_mutation_classification() -> None:
     # 2. Bounded UPDATE with RETURNING
     update_sql = 'UPDATE "users" SET "name" = :name WHERE "id" = :id RETURNING "id", "name";'
     p_upd = parse_statement(update_sql, dialect="postgres")
-    a_upd = analyze_statement(p_upd, dialect="postgres")
+    a_upd = analyze_statement(
+        p_upd, dialect="postgres", schema_snapshot=unique_key_snapshot("users", "id")
+    )
     assert a_upd.parsed_kind == "update"
     assert a_upd.risk_class == "bounded_write"
     assert a_upd.write_resources == ["users"]
@@ -90,7 +94,9 @@ def test_postgres_returning_clause_mutation_classification() -> None:
     # 4. Bounded DELETE with RETURNING
     del_sql = 'DELETE FROM "users" WHERE "id" = :id RETURNING "id";'
     p_del = parse_statement(del_sql, dialect="postgres")
-    a_del = analyze_statement(p_del, dialect="postgres")
+    a_del = analyze_statement(
+        p_del, dialect="postgres", schema_snapshot=unique_key_snapshot("users", "id")
+    )
     assert a_del.parsed_kind == "delete"
     assert a_del.risk_class == "bounded_write"
     assert a_del.write_resources == ["users"]

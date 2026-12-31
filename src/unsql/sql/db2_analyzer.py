@@ -215,6 +215,7 @@ def analyze_db2_statement(
             write_res[0] if write_res else None,
             schema_snapshot,
             findings,
+            "db2",
         )
     elif stmt_kind in ("create_table", "alter_table", "create_index", "create_view"):
         risk_class = "structural"

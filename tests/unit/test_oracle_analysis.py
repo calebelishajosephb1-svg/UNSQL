@@ -11,6 +11,7 @@ from pathlib import Path
 from unsql.sql.analyzer import analyze_statement
 from unsql.sql.outline_analyzer import OutlineAnalyzer
 from unsql.sql.parser import parse_statement
+from tests.unit.schema_test_helpers import unique_key_snapshot
 
 
 def test_oracle_plain_sql_analysis() -> None:
@@ -40,7 +41,9 @@ def test_oracle_plain_sql_analysis() -> None:
         "UPDATE employees SET name = 'Bob' WHERE emp_id = 1",
         dialect="oracle",
     )
-    a_upd = analyze_statement(p_upd, dialect="oracle")
+    a_upd = analyze_statement(
+        p_upd, dialect="oracle", schema_snapshot=unique_key_snapshot("EMPLOYEES", "EMP_ID")
+    )
     assert a_upd.parsed_kind == "update"
     assert a_upd.risk_class == "bounded_write"
     assert "EMPLOYEES" in a_upd.write_resources

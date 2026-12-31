@@ -21,6 +21,8 @@ class RiskAssessment:
     requires_typed_confirmation: bool
     reasons: list[str] = field(default_factory=list)
     scope_evidence: dict[str, Any] | None = None
+    has_cascade_effects: bool = False
+    dependencies_unverified: bool = False
 
 
 def classify_statement_risk(
@@ -37,6 +39,7 @@ def classify_statement_risk(
     reasons: list[str] = list(analyzed.validation_findings)
     risk_class = analyzed.risk_class
     scope_evidence = analyzed.scope_evidence
+    has_cascade_effects = any(reason.startswith("cascade_effects") for reason in reasons)
 
     # D-121: Verify write targets against snapshot triggers and foreign key cascades
     if schema_snapshot is not None:
@@ -66,13 +69,16 @@ def classify_statement_risk(
                     ):
                         on_del = (c.on_delete or "").upper()
                         on_upd = (c.on_update or "").upper()
-                        if on_del in ("CASCADE", "SET NULL", "SET DEFAULT") or on_upd in (
-                            "CASCADE",
-                            "SET NULL",
-                            "SET DEFAULT",
+                        if (
+                            analyzed.parsed_kind == "delete"
+                            and on_del in ("CASCADE", "SET NULL", "SET DEFAULT")
+                        ) or (
+                            analyzed.parsed_kind == "update"
+                            and on_upd in ("CASCADE", "SET NULL", "SET DEFAULT")
                         ):
                             dependent_tables.add(tbl.name)
             if dependent_tables:
+                has_cascade_effects = True
                 deps_str = ", ".join(sorted(dependent_tables))
                 reasons.append(
                     f"cascade_effects: Foreign keys from dependent tables ({deps_str}) "
@@ -80,6 +86,11 @@ def classify_statement_risk(
                 )
 
     is_bounded = risk_class == "bounded_write"
+    dependencies_unverified = is_bounded and not (
+        schema_snapshot.dependency_coverage_complete
+        if schema_snapshot is not None
+        else bool(scope_evidence and scope_evidence.get("dependency_coverage_complete") is True)
+    )
 
     # D-82 / D-120 / D-123: Typed confirmation requirements
     requires_typed = risk_class in ("destructive_structural", "privileged") or (
@@ -96,4 +107,6 @@ def classify_statement_risk(
         requires_typed_confirmation=requires_typed,
         reasons=reasons,
         scope_evidence=scope_evidence,
+        has_cascade_effects=has_cascade_effects,
+        dependencies_unverified=dependencies_unverified,
     )

@@ -165,6 +165,7 @@ See the [provider walkthrough](TUTORIAL.md#models) for troubleshooting.
 - Local SQL and SQLite work without a provider. Natural language can send your prompt and schema context to the selected provider. Use synthetic data for demos. Never put passwords or provider keys in the composer.
 - Reopen the model chooser after changing credentials. A saved model name is a preference, and the operating system controls access to saved server credentials.
 - Treat reports, CSVs and session transcripts as private data. Review files before sharing. Review SQL and keep a backup before approving a write. Transactional rollback varies by statement and engine.
+- A targeted write still needs approval when UNSQL cannot verify the full set of database dependencies, or when cascading foreign keys can change related rows. This applies even in elevated-risk mode.
 - The first launch verifies the native archive before extraction. Keep your home directory private. [Release security and review](TUTORIAL.md#security-and-release-checks) explains the checks and their limits.
 
 ## Upgrade and troubleshoot

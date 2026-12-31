@@ -42,6 +42,114 @@ def make_context(
     )
 
 
+def test_unknown_trigger_header_fails_closed_for_all_write_events(tmp_path: pathlib.Path) -> None:
+    adapter = SqliteEngineAdapter(make_context(str(tmp_path / "quoted-trigger.db")))
+    with adapter:
+        assert adapter.raw_connection is not None
+        raw = adapter.raw_connection
+        raw.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, value INTEGER)")
+        raw.execute('CREATE TRIGGER "update audit" AFTER UPDATE ON items BEGIN SELECT 1; END')
+        snapshot = introspect_sqlite(adapter)
+        trigger = next(trigger for trigger in snapshot.triggers if trigger.name == "update audit")
+        assert set(trigger.events) == {"insert", "update", "delete"}
+        statement = parse_statement("UPDATE items SET value = 1 WHERE id = 1", "sqlite")
+        analyzed = analyze_statement(statement, schema_snapshot=snapshot, dialect="sqlite")
+        assert analyzed.risk_class == "broad_write"
+
+
+def test_trigger_text_in_comment_cannot_spoof_its_event(tmp_path: pathlib.Path) -> None:
+    adapter = SqliteEngineAdapter(make_context(str(tmp_path / "comment-trigger.db")))
+    with adapter:
+        assert adapter.raw_connection is not None
+        raw = adapter.raw_connection
+        raw.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, value INTEGER)")
+        raw.execute(
+            "CREATE /* CREATE TRIGGER decoy AFTER INSERT ON items */ "
+            "TRIGGER actual AFTER UPDATE ON items BEGIN SELECT 1; END"
+        )
+        snapshot = introspect_sqlite(adapter)
+        trigger = next(trigger for trigger in snapshot.triggers if trigger.name == "actual")
+        assert "update" in trigger.events
+        statement = parse_statement("UPDATE items SET value = 1 WHERE id = 1", "sqlite")
+        assert analyze_statement(statement, schema_snapshot=snapshot).risk_class == "broad_write"
+
+
+def test_attached_schema_disables_complete_dependency_claim(tmp_path: pathlib.Path) -> None:
+    adapter = SqliteEngineAdapter(make_context(str(tmp_path / "attached.db")))
+    with adapter:
+        assert adapter.raw_connection is not None
+        raw = adapter.raw_connection
+        raw.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, value INTEGER)")
+        initial = introspect_sqlite(adapter)
+        assert initial.dependency_coverage_complete
+        raw.execute("ATTACH DATABASE ':memory:' AS external_scope")
+        attached = introspect_sqlite(adapter)
+        assert not attached.dependency_coverage_complete
+        assert attached.schema_fingerprint != initial.schema_fingerprint
+
+
+@pytest.mark.parametrize(
+    ("ddl", "inserts", "predicate"),
+    [
+        (
+            "CREATE TABLE items(name TEXT COLLATE NOCASE, value INTEGER);"
+            "CREATE UNIQUE INDEX unique_name ON items(name COLLATE BINARY);",
+            "INSERT INTO items VALUES ('a', 0), ('A', 0);",
+            "name = 'a'",
+        ),
+        (
+            "CREATE TABLE items(name TEXT COLLATE NOCASE, value INTEGER, "
+            "PRIMARY KEY(name COLLATE BINARY));",
+            "INSERT INTO items VALUES ('a', 0), ('A', 0);",
+            "name = 'a'",
+        ),
+        (
+            'CREATE TABLE items(name TEXT, "None" TEXT, value INTEGER);'
+            "CREATE UNIQUE INDEX unique_expression ON items(lower(name));",
+            "INSERT INTO items VALUES ('first', 'same', 0), ('second', 'same', 0);",
+            '"None" = \'same\'',
+        ),
+    ],
+)
+def test_sqlite_unproven_index_does_not_bound_multirow_update(
+    tmp_path: pathlib.Path, ddl: str, inserts: str, predicate: str
+) -> None:
+    with SqliteEngineAdapter(make_context(str(tmp_path / "collation.db"))) as adapter:
+        assert adapter.raw_connection is not None
+        raw = adapter.raw_connection
+        raw.executescript(ddl + inserts)
+        assert raw.execute(f"SELECT COUNT(*) FROM items WHERE {predicate}").fetchone()[0] == 2  # noqa: S608
+        snapshot = introspect_sqlite(adapter)
+        statement = parse_statement(f"UPDATE items SET value = 1 WHERE {predicate}", "sqlite")  # noqa: S608
+        assert (
+            analyze_statement(statement, schema_snapshot=snapshot, dialect="sqlite").risk_class
+            == "broad_write"
+        )
+
+
+@pytest.mark.parametrize(
+    ("ddl", "predicate"),
+    [
+        ("CREATE TABLE items(id INTEGER PRIMARY KEY, value INTEGER)", "id = 1"),
+        (
+            "CREATE TABLE items(name TEXT, value INTEGER);"
+            "CREATE UNIQUE INDEX unique_name ON items(name);",
+            "name = 'a'",
+        ),
+    ],
+)
+def test_sqlite_default_comparison_proves_safe_keys(
+    tmp_path: pathlib.Path, ddl: str, predicate: str
+) -> None:
+    with SqliteEngineAdapter(make_context(str(tmp_path / "binary.db"))) as adapter:
+        assert adapter.raw_connection is not None
+        adapter.raw_connection.executescript(ddl)
+        statement = parse_statement(f"UPDATE items SET value = 1 WHERE {predicate}", "sqlite")  # noqa: S608
+        assert analyze_statement(
+            statement, schema_snapshot=introspect_sqlite(adapter), dialect="sqlite"
+        ).risk_class == "bounded_write"
+
+
 @pytest.mark.invariant("INV-05", "positive")
 def test_introspect_tables_columns_and_fk_actions(tmp_path: pathlib.Path) -> None:
     """Introspect tables, columns, constraints, and foreign key actions (D-121)."""

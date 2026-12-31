@@ -106,6 +106,8 @@ def evaluate_mode_policy(  # noqa: PLR0913
     # 4. Check active TrustedSession grant (D-82, INV-07)
     if (
         trusted_session is not None
+        and not ass.has_cascade_effects
+        and not ass.dependencies_unverified
         and ass.risk_class not in (
             "destructive_structural", "privileged",
             "programmable_definition", "programmable_execution",
@@ -127,7 +129,12 @@ def evaluate_mode_policy(  # noqa: PLR0913
         )
 
     # 5. Mode: ask-on-elevated-risk
-    if mode == "ask-on-elevated-risk" and ass.risk_class == "bounded_write":
+    if (
+        mode == "ask-on-elevated-risk"
+        and ass.risk_class == "bounded_write"
+        and not ass.has_cascade_effects
+        and not ass.dependencies_unverified
+    ):
         return PolicyDecision(
             step_id=analyzed.step_id,
             effect="allow",
@@ -144,12 +151,17 @@ def evaluate_mode_policy(  # noqa: PLR0913
     approval_type: Literal["none", "simple", "typed_confirmation"] = (
         "typed_confirmation" if ass.requires_typed_confirmation else "simple"
     )
+    reason = f"Approval required for {ass.risk_class} under {mode} mode"
+    if ass.has_cascade_effects:
+        reason = "Related rows may change through a cascading foreign key; approval is required."
+    elif ass.dependencies_unverified:
+        reason = "Database dependency coverage is incomplete; approval is required."
     return PolicyDecision(
         step_id=analyzed.step_id,
         effect="ask",
         winning_rule_id=f"mode.{mode}.ask",
         competing_deny_rule_id=None,
-        reason=f"Approval required for {ass.risk_class} under {mode} mode",
+        reason=reason,
         required_approval_type=approval_type,
         action_fingerprint=analyzed.action_fingerprint,
         target_resources=targets,

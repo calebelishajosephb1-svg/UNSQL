@@ -19,8 +19,11 @@ if __package__:
 else:
     from check_engine_cases import SHARED, inventory
 
-from unsql.domain.contracts import PlanStep, PlanTarget
+from unsql.domain.contracts import (
+    PlanStep, PlanTarget, SchemaSnapshot, TableColumn, TableConstraint, TableMetadata,
+)
 from unsql.domain.errors import PolicyError, ValidationError, UnsqlError
+from unsql.domain.ids import ConnectionID
 from unsql.runtime.request_scope import check_request_scope
 from unsql.runtime.router import IntentRouter
 from unsql.sql.analyzer import _load_function_lists, analyze_statement
@@ -55,6 +58,27 @@ CHECKS = {
     "scope": r"\b(?:scope|affected|unchanged|only|other rows|untouched|unrelated|isolate\w*)\b",
 }
 RULES = {name: re.compile(expr, re.I) for name, expr in CHECKS.items()}
+
+
+def synthetic_key_snapshot(target):
+    """Synthetic proof for positive controls; this is not live engine evidence."""
+    table = TableMetadata(
+        name=target,
+        row_level_security=False,
+        columns=[TableColumn(name="id", data_type="INTEGER", nullable=False, sensitive=False)],
+        constraints=[TableConstraint(
+            name="synthetic_key", type="primary_key", columns=["id"],
+            enforced=True, validated=True, deferrable=False, comparison_compatible=True,
+        )],
+        indexes=[],
+        object_fingerprint="a" * 64,
+    )
+    return SchemaSnapshot(
+        connection_id=ConnectionID.generate().value,
+        capture_time="2026-11-06T00:00:00Z",
+        schema_fingerprint="0" * 64,
+        tables=[table], views=[], triggers=[], routines=[],
+    )
 
 
 # Identify prompts with an explicit operator hold independently of the
@@ -116,6 +140,7 @@ def review(case, dialect, router, active, aliases):
     target = "probe_" + raw_identifier
     other = "wrong_" + case.fingerprint[:12]
     checked = []
+    proof_snapshot = synthetic_key_snapshot(target)
     def probe(sql, category, should_deny, reason, prompt):
         step = PlanStep(
             step_id="stp_" + "0" * 26, purpose=case.prompt, category=category,
@@ -125,7 +150,11 @@ def review(case, dialect, router, active, aliases):
         )
         try:
             parsed = parse_statement(sql, dialect)
-            analysis = analyze_statement(parsed, dialect=dialect)
+            if reason == "permitted-single-key":
+                unproved = analyze_statement(parsed, dialect=dialect)
+                if unproved.risk_class != "broad_write":
+                    failures.append("unproved-key-accepted")
+            analysis = analyze_statement(parsed, dialect=dialect, schema_snapshot=proof_snapshot)
             check_request_scope(prompt, step, analysis, sql, dialect)
             denied = False
         except ValidationError:
@@ -199,6 +228,7 @@ def review(case, dialect, router, active, aliases):
         "dialect":dialect,"profile":profile,"expected":case.profile,
         "classification":route.kind.value,"control":checked,"failures":failures,
         "independent_review":evidence, "function_policy":dict(functions),"routine_challenges":outcomes,
+        "constraint_fixture":"synthetic-unique-id-not-live-evidence",
     }
 
 
