@@ -1,0 +1,57 @@
+export type Platform = "win-x64" | "win-arm64" | "mac-arm64" | "mac-x64" | "linux-x64" | "linux-arm64";
+
+export const platforms: { id: Platform; label: string }[] = [
+  { id: "win-x64", label: "Windows x64" },
+  { id: "win-arm64", label: "Windows ARM64" },
+  { id: "mac-arm64", label: "macOS Apple Silicon" },
+  { id: "mac-x64", label: "macOS Intel" },
+  { id: "linux-x64", label: "Linux x64" },
+  { id: "linux-arm64", label: "Linux ARM64" },
+];
+
+/** Bundled clients per runtime, from the README platform table. */
+const full: string[] = ["SQLite", "PostgreSQL", "MySQL", "MariaDB", "SQL Server", "Oracle"];
+export const bundled: Record<Platform, string[]> = {
+  "win-x64": full,
+  "win-arm64": ["SQLite", "MySQL", "MariaDB"],
+  "mac-arm64": full,
+  "mac-x64": full.filter((d) => d !== "Oracle"),
+  "linux-x64": full,
+  "linux-arm64": full,
+};
+
+/** README: "IBM Db2 needs the IBM CLI runtime (live-tested on Linux; Windows connection not verified)." */
+export const db2Candidate: Platform[] = ["win-x64", "mac-x64", "mac-arm64", "linux-x64"];
+
+export interface Database {
+  name: string;
+  family: "file" | "server";
+  note: string;
+  prerequisite?: string;
+}
+
+export const databases: Database[] = [
+  { name: "SQLite", family: "file", note: "Works without a server or an API key. `:memory:` gives a temporary workspace; `--db ./file.sqlite` opens a file." },
+  { name: "PostgreSQL", family: "server", note: "Host, port, account and password. F2 lists the databases your account can see." },
+  { name: "MySQL", family: "server", note: "Bundled together with MariaDB." },
+  { name: "MariaDB", family: "server", note: "Bundled together with MySQL." },
+  {
+    name: "SQL Server",
+    family: "server",
+    note: "Needs an ODBC driver and an ODBC manager.",
+    prerequisite: "Microsoft ODBC Driver 18, plus unixODBC on Linux and macOS.",
+  },
+  { name: "Oracle", family: "server", note: "Thin mode. Enter the service name. The screenshots on this site were captured on Oracle 23." },
+  {
+    name: "Db2",
+    family: "server",
+    note: "Enter the database alias. Live-tested on Linux only; Windows connection not verified.",
+    prerequisite: "IBM CLI runtime. From source, install the IBM driver with the db2 extra.",
+  },
+  {
+    name: "Access",
+    family: "file",
+    note: "File based. Use native ACE date syntax, such as Year(#2025-01-02#).",
+    prerequisite: "Windows x64 with the matching Microsoft Access Database Engine ODBC driver.",
+  },
+];

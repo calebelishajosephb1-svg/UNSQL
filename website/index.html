@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script src="/theme.js"></script>
+    <title>UNSQL: talk to your database, keep the last word</title>
+    <meta name="description" content="A terminal-first natural-language workspace for relational databases. A model proposes SQL. Deterministic code checks, executes, verifies and records it." />
+    <meta name="theme-color" content="#000000" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="UNSQL: talk to your database, keep the last word" />
+    <meta property="og:description" content="A model proposes the SQL. Deterministic code decides what runs." />
+    <meta name="twitter:card" content="summary" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%206%207%22%3E%3Crect%20width%3D%226%22%20height%3D%227%22%20fill%3D%22%23000%22%2F%3E%3Cg%20fill%3D%22%2379afff%22%3E%3Crect%20x%3D%221%22%20y%3D%221%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%224%22%20y%3D%221%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%222%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%224%22%20y%3D%222%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%223%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%224%22%20y%3D%223%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%224%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%221%22%20y%3D%225%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%222%22%20y%3D%225%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%223%22%20y%3D%225%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3Crect%20x%3D%224%22%20y%3D%225%22%20width%3D%221%22%20height%3D%221%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "UNSQL",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Windows, macOS, Linux",
+        "softwareVersion": "1.0.0",
+        "license": "https://opensource.org/licenses/MIT",
+        "codeRepository": "https://github.com/calebelishajosephb1-svg/UNSQL",
+        "description": "A terminal-first natural-language workspace for relational databases. A model proposes SQL. Deterministic code checks, executes, verifies and records it."
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <main style="max-width: 66ch; margin: 0 auto; padding: 48px 20px; line-height: 1.65; font-family: monospace; color: #f0f4fc">
+        <h1>UNSQL. Talk to your database. Keep the last word.</h1>
+        <p>A model proposes the SQL. Deterministic code decides what runs.</p>
+        <p>UNSQL is a terminal-first natural-language workspace for relational databases, version 1.0.0, MIT licence. It has a Go terminal UI, a Python execution core, a headless CLI and an MCP server.</p>
+        <h2>What it does</h2>
+        <ol>
+          <li>A language model proposes SQL.</li>
+          <li>Deterministic code checks it against dialect, schema, policy and approval requirements.</li>
+          <li>It executes, verifies and records the result.</li>
+        </ol>
+        <p>UNSQL asks before actions that your policy marks as needing approval. Plan applies a read-only policy. Build can request changes. Rollback is offered where a verified reversal exists. The database account is the real security boundary.</p>
+        <h2>Install</h2>
+        <pre>npm install -g unsql-tui
+unsql</pre>
+        <p>Or build from source. You need Python 3.11+, uv and Go 1.27.5+.</p>
+        <pre>git clone https://github.com/calebelishajosephb1-svg/UNSQL
+cd UNSQL
+uv sync --locked --extra keyring
+go -C clients/tui build -o ../../.venv/bin/unsql-tui .
+uv run --no-sync unsql</pre>
+        <p><a href="https://github.com/calebelishajosephb1-svg/UNSQL/releases/tag/v1.0.0" style="color: #79afff">Release v1.0.0 on GitHub</a> · <a href="https://github.com/calebelishajosephb1-svg/UNSQL" style="color: #79afff">View on GitHub</a>. The interactive demos on this page need JavaScript.</p>
+      </main>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
