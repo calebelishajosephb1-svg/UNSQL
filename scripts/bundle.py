@@ -54,7 +54,7 @@ def expected_drivers(target: str) -> list[str]:
         modules += ["psycopg", "psycopg_binary"]
     if target != "darwin-x64":
         modules += ["oracledb", "cryptography"]
-    if target in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
+    if target in {"win32-x64", "linux-x64", "darwin-arm64"}:
         modules += ["unsql.engines.db2"]
     return modules
 
@@ -118,7 +118,7 @@ def build(app: Path) -> None:
         extras.append("postgres")
     if TARGET != "darwin-x64":
         extras.append("oracle")
-    if TARGET in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
+    if TARGET in {"win32-x64", "linux-x64", "darwin-arm64"}:
         extras.append("db2")
     requirements = staging / "requirements.txt"
     run("uv", "export", "--locked", "--no-dev", "--no-emit-project", "--quiet",

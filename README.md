@@ -114,9 +114,9 @@ Use native Node.js. Alpine/musl and 32-bit terminals are outside the matrix.
 | --- | --- | --- |
 | Windows x64 | SQLite, PostgreSQL, MySQL/MariaDB (+ `cryptography`), SQL Server (`pyodbc`), Oracle, IBM Db2 (`clidriver`) | Access/SQL Server still need system ODBC drivers; Db2 live-tested on Linux only (`SQL1042C` on Windows) |
 | Linux x64 | SQLite, PostgreSQL, MySQL/MariaDB (+ `cryptography`), SQL Server (`pyodbc`), Oracle, IBM Db2 (`clidriver`) | SQL Server needs ODBC Driver 18 + unixODBC; Access is Windows-only |
-| macOS Apple Silicon | SQLite, PostgreSQL, MySQL/MariaDB (+ `cryptography`), SQL Server (`pyodbc`), Oracle, IBM Db2 (`clidriver`) | SQL Server needs ODBC Driver 18 + unixODBC; Access is Windows-only |
+| macOS Apple Silicon | SQLite, PostgreSQL, MySQL/MariaDB (+ `cryptography`), SQL Server (`pyodbc`), Oracle, IBM Db2 (`clidriver`) | SQL Server needs `brew install unixodbc` + ODBC Driver 18; Access is Windows-only |
 | Linux ARM64 | SQLite, PostgreSQL, MySQL/MariaDB (+ `cryptography`), SQL Server (`pyodbc`), Oracle | IBM Db2 (`ibm_db` has no `linux_aarch64` wheel); Access is Windows-only |
-| macOS Intel | SQLite, PostgreSQL, MySQL/MariaDB (no `cryptography`), SQL Server (`pyodbc`), IBM Db2 (`clidriver`) | Oracle & `cryptography` (`cryptography` dropped `macosx_x86_64` wheels after `48.0.1`; MySQL 8 `caching_sha2_password` / `sha256_password` require TLS or `mysql_native_password`); Access is Windows-only |
+| macOS Intel | SQLite, PostgreSQL, MySQL/MariaDB (no `cryptography`), SQL Server (`pyodbc`) | Oracle & `cryptography` (`cryptography` dropped `macosx_x86_64` wheels after `48.0.1`; MySQL 8 `caching_sha2_password` / `sha256_password` require TLS or `mysql_native_password`); IBM Db2 (upstream `libdb2.dylib` requires GCC `libstdc++.6.dylib` symbol missing from macOS); SQL Server needs `brew install unixodbc` + ODBC Driver 18; Access is Windows-only |
 | Windows ARM64 | SQLite, MySQL/MariaDB (+ `cryptography`), SQL Server (`pyodbc`), Oracle | PostgreSQL (`psycopg-binary` has no `win_arm64` wheel); IBM Db2 (`ibm_db` has no `win_arm64` wheel) |
 
 **SQL Server** requires Microsoft ODBC Driver 18 and an ODBC manager (unixODBC

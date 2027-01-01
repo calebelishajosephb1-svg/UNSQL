@@ -152,7 +152,7 @@ def smoke():
             expected_engines.add("mssql")
         if sys.argv[1] != "darwin-x64":
             expected_engines.add("oracle")
-        if sys.argv[1] in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
+        if sys.argv[1] in {"win32-x64", "linux-x64", "darwin-arm64"}:
             expected_engines.add("db2")
         missing = sorted(e for e in expected_engines if not installed.get(e))
         assert not missing, f"Missing expected bundled drivers on {sys.argv[1]}: {missing} (doctor={installed})"

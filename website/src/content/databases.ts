@@ -21,7 +21,7 @@ export const bundled: Record<Platform, string[]> = {
 };
 
 /** README: "IBM Db2 needs the IBM CLI runtime (live-tested on Linux; Windows connection not verified)." */
-export const db2Candidate: Platform[] = ["win-x64", "mac-x64", "mac-arm64", "linux-x64"];
+export const db2Candidate: Platform[] = ["win-x64", "mac-arm64", "linux-x64"];
 
 export interface Database {
   name: string;
@@ -45,7 +45,7 @@ export const databases: Database[] = [
   {
     name: "Db2",
     family: "server",
-    note: "Enter the database alias. Not bundled on Windows ARM64 or Linux ARM64 (no ibm_db wheel). Live-tested on Linux only; Windows connection not verified.",
+    note: "Enter the database alias. Not bundled on Windows ARM64, Linux ARM64, or macOS Intel (upstream libdb2.dylib requires GCC libstdc++). Live-tested on Linux only; Windows connection not verified.",
     prerequisite: "IBM CLI runtime. From source, install the IBM driver with the db2 extra.",
   },
   {
