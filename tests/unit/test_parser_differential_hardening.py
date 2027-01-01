@@ -187,7 +187,7 @@ HARDENING_CORPUS: list[HardeningCase] = [
     HardeningCase(
         "SELECT SYS_CONTEXT('USERENV', 'CURRENT_USER') FROM dual;",
         "oracle",
-        "unknown",
+        "read",
         "oracle_context",
     ),
     # --------------------------------------------------------------------------
@@ -218,7 +218,7 @@ HARDENING_CORPUS: list[HardeningCase] = [
         "tsql_apply",
     ),
     HardeningCase(
-        "SELECT @@SERVERNAME, SERVERPROPERTY('ProductVersion');", "tsql", "unknown", "tsql_sysfunc"
+        "SELECT @@SERVERNAME, SERVERPROPERTY('ProductVersion');", "tsql", "read", "tsql_sysfunc"
     ),
     HardeningCase(
         "INSERT INTO [dbo].[audit] ([msg]) VALUES ('entry');",
@@ -520,7 +520,7 @@ HARDENING_CORPUS: list[HardeningCase] = [
             "COUNT(*) FROM metric_points GROUP BY 1;"
         ),
         "postgres",
-        "unknown",
+        "read",
         "pg_date_bin",
     ),
     HardeningCase(
@@ -585,7 +585,7 @@ HARDENING_CORPUS: list[HardeningCase] = [
         "SELECT id, val FROM t_items WHERE val GLOB '*[0-9]*';", "sqlite", "read", "sqlite_glob"
     ),
     HardeningCase(
-        "SELECT total_changes(), last_insert_rowid();", "sqlite", "unknown", "sqlite_scalar"
+        "SELECT total_changes(), last_insert_rowid();", "sqlite", "read", "sqlite_scalar"
     ),
     HardeningCase(
         "SELECT json_extract(doc, '$.user.id') FROM payloads;", "sqlite", "read", "sqlite_json"

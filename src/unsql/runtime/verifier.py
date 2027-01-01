@@ -49,11 +49,12 @@ def _validate_identifier(name: str, *, allow_qualified: bool = False) -> str:
 def _quote_identifier(name: str, engine: str) -> str:
     """Safely quote a SQL identifier, preserving schema qualification."""
     _validate_identifier(name, allow_qualified=True)
-    if engine in {"mysql", "mariadb"}:
+    eng = (engine or "").lower()
+    if eng in {"mysql", "mariadb", "aurora_mysql"}:
         return ".".join(f"`{part}`" for part in name.split("."))
-    if engine in {"mssql", "access"}:
+    if eng in {"mssql", "sqlserver", "tsql", "access"}:
         return ".".join(f"[{part}]" for part in name.split("."))
-    if engine in {"oracle", "db2"}:
+    if eng in {"oracle", "db2", "snowflake"}:
         return ".".join(f'"{part.upper()}"' for part in name.split("."))
     return ".".join(f'"{part}"' for part in name.split("."))
 
@@ -301,18 +302,21 @@ def _check_database_or_schema_exists(
 ) -> bool:
     """Check if an identifier exists as a database, schema, or attached db when not in tables/views."""
     try:
+        _validate_identifier(table_name)
         eng = (engine or "").lower()
         chk_sql = None
-        if eng in ("mysql", "mariadb"):
+        if eng in ("mysql", "mariadb", "aurora_mysql"):
             chk_sql = f"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{table_name}';"
-        elif eng in ("postgres", "postgresql", "aurora"):
+        elif eng in ("postgres", "postgresql", "aurora", "aurora_postgres"):
             chk_sql = f"SELECT schema_name FROM information_schema.schemata WHERE schema_name = '{table_name}' UNION SELECT datname FROM pg_database WHERE datname = '{table_name}';"
-        elif eng == "mssql":
+        elif eng in ("mssql", "sqlserver", "tsql"):
             chk_sql = f"SELECT name FROM sys.databases WHERE name = '{table_name}' UNION SELECT schema_name FROM sys.schemas WHERE schema_name = '{table_name}';"
         elif eng == "oracle":
             chk_sql = f"SELECT username FROM all_users WHERE username = UPPER('{table_name}');"
         elif eng == "db2":
             chk_sql = f"SELECT schemaname FROM syscat.schemata WHERE schemaname = UPPER('{table_name}');"
+        elif eng == "snowflake":
+            chk_sql = f"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = UPPER('{table_name}');"
         elif eng == "sqlite":
             chk_sql = "PRAGMA database_list;"
 

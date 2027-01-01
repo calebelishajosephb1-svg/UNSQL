@@ -350,3 +350,47 @@ def load_config(
         merged = _deep_merge(merged, overrides)
 
     return Config(data=merged)
+
+
+def load_active_model(*, user_config_dir: Path | None = None) -> str | None:
+    """Load persisted active_model from user config.toml if present."""
+    u_dir = user_config_dir or get_default_user_config_dir()
+    user_file = u_dir / "config.toml"
+    if not user_file.exists():
+        return None
+    try:
+        with open(user_file, "rb") as f:
+            user_data = tomllib.load(f)
+        validate_no_plaintext_secrets(user_data, path="user_config")
+        providers = user_data.get("providers", {})
+        if isinstance(providers, dict):
+            val = providers.get("active_model")
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception:
+        return None
+    return None
+
+
+def save_active_model(model_name: str, *, user_config_dir: Path | None = None) -> Path:
+    """Persist active_model to user config.toml without writing plaintext secrets."""
+    import tomli_w  # noqa: PLC0415
+
+    u_dir = user_config_dir or get_default_user_config_dir()
+    u_dir.mkdir(parents=True, exist_ok=True)
+    user_file = u_dir / "config.toml"
+    user_data: dict[str, Any] = {}
+    if user_file.exists():
+        with open(user_file, "rb") as f:
+            user_data = tomllib.load(f)
+    validate_no_plaintext_secrets(user_data, path="user_config")
+    providers = user_data.setdefault("providers", {})
+    if not isinstance(providers, dict):
+        providers = {}
+        user_data["providers"] = providers
+    providers["active_model"] = model_name.strip()
+    validate_no_plaintext_secrets(user_data, path="user_config")
+    tmp_file = user_file.with_suffix(".toml.tmp")
+    tmp_file.write_text(tomli_w.dumps(user_data), encoding="utf-8")
+    tmp_file.replace(user_file)
+    return user_file

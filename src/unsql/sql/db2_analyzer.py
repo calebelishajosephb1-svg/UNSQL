@@ -109,6 +109,8 @@ def classify_db2_ast(ast: exp.Expression, raw_sql: str) -> str:  # noqa: PLR0911
     if isinstance(ast, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
         if ast.find(exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into, exp.Lock):
             return "unknown"
+        if re.search(r"\b(?:FINAL|NEW|OLD)\s+TABLE\s*\(", clean, re.IGNORECASE):
+            return "unknown"
         return "select"
     if isinstance(ast, exp.Insert):
         return "insert"

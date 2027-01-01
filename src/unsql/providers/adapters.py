@@ -679,15 +679,16 @@ class AnthropicAdapter(ProviderAdapter):
             ) from exc
 
 
-def resolve_provider_for_model(model_name: str) -> OpenAICompatibleAdapter | None:
-    """Resolve an OpenAICompatibleAdapter for a given model identifier using environment keys."""
+def resolve_provider_for_model(model_name: str) -> ProviderAdapter | None:
+    """Resolve a provider adapter for a given model identifier using environment keys."""
     # The launch directory can be an untrusted checkout. Never source its environment.
     if not model_name or len(model_name) > 256 or not model_name.isprintable():
         return None
     if is_credential_shaped(model_name) or any(c in model_name for c in "@=?\\"):
         return None
-    model_lower = model_name.lower().strip()
-    if model_lower.startswith(("sk-", "nvapi-", "ghp_", "npm_")):
+    raw_model = model_name.strip()
+    model_lower = raw_model.lower()
+    if not raw_model or model_lower.startswith(("sk-", "nvapi-", "ghp_", "npm_")):
         return None
 
     # Collect configured NVIDIA keys:
@@ -713,26 +714,78 @@ def resolve_provider_for_model(model_name: str) -> OpenAICompatibleAdapter | Non
         os.getenv("OPENROUTER_API_KEY") or os.getenv("UNSQL_TEST_OPENROUTER_API_KEY") or ""
     )
     openai_key = os.getenv("OPENAI_API_KEY") or ""
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY") or ""
+    gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+    custom_url = (os.getenv("UNSQL_CUSTOM_BASE_URL") or "").strip()
+    custom_key = (os.getenv("UNSQL_CUSTOM_API_KEY") or "").strip()
+
+    if model_lower.startswith("anthropic/") or (model_lower.startswith("claude-") and anthropic_key):
+        if not anthropic_key:
+            return None
+        clean_model = raw_model.split("/", 1)[1] if model_lower.startswith("anthropic/") else raw_model
+        return AnthropicAdapter(
+            model_name=clean_model,
+            api_key=anthropic_key,
+        )
+
+    if model_lower.startswith("gemini/") or model_lower.startswith("gemini-"):
+        if not gemini_key:
+            return None
+        clean_model = raw_model.split("/", 1)[1] if model_lower.startswith("gemini/") else raw_model
+        return OpenAICompatibleAdapter(
+            provider_name="gemini",
+            model_name=clean_model,
+            api_key=gemini_key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        )
+
+    if model_lower.startswith("custom/"):
+        if not custom_url:
+            return None
+        clean_model = raw_model.split("/", 1)[1]
+        return OpenAICompatibleAdapter(
+            provider_name="custom",
+            model_name=clean_model,
+            api_key=custom_key,
+            base_url=custom_url,
+        )
 
     if ":free" in model_lower or model_lower.startswith(("dots-studio/", "recursive/", "cohere/")):
         prov, key, url, pool = "openrouter", openrouter_key, "https://openrouter.ai/api/v1", None
     elif model_lower.startswith(("nvidia/", "stepfun-ai/", "poolside/")):
         prov, key, url, pool = "nvidia", primary_nvidia_key, "https://integrate.api.nvidia.com/v1", key_pool
+    elif model_lower.startswith(("openai/", "gpt-", "o1", "o3", "o4")) and openai_key:
+        clean_model = raw_model.split("/", 1)[1] if model_lower.startswith("openai/") else raw_model
+        return OpenAICompatibleAdapter(
+            provider_name="openai",
+            model_name=clean_model,
+            api_key=openai_key,
+            base_url="https://api.openai.com/v1",
+        )
+    elif custom_url:
+        prov, key, url, pool = "custom", custom_key or "custom-local", custom_url, None
     elif nvidia_keys:
         prov, key, url, pool = "nvidia", primary_nvidia_key, "https://integrate.api.nvidia.com/v1", key_pool
     elif openrouter_key:
         prov, key, url, pool = "openrouter", openrouter_key, "https://openrouter.ai/api/v1", None
     elif openai_key:
         prov, key, url, pool = "openai", openai_key, "https://api.openai.com/v1", None
+    elif anthropic_key:
+        return AnthropicAdapter(
+            model_name=raw_model,
+            api_key=anthropic_key,
+        )
+    elif gemini_key:
+        prov, key, url, pool = "gemini", gemini_key, "https://generativelanguage.googleapis.com/v1beta/openai", None
     else:
         return None
 
-    if not key and not pool:
+    if not key and not pool and prov != "custom":
         return None
 
     return OpenAICompatibleAdapter(
         provider_name=prov,
-        model_name=model_name,
+        model_name=raw_model,
         api_key=key,
         base_url=url,
         key_pool=pool,

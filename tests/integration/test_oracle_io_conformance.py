@@ -53,10 +53,13 @@ from unsql.io.verifier import verify_imported_table
 ORACLE_DSN = get_test_oracle_dsn()
 ORACLE_AVAILABLE = bool(ORACLE_DSN and is_oracle_reachable())
 
-pytestmark = pytest.mark.skipif(
-    not ORACLE_AVAILABLE,
-    reason="Oracle instance not reachable or oracledb extra not installed",
-)
+pytestmark = [
+    pytest.mark.real_engine,
+    pytest.mark.skipif(
+        not ORACLE_AVAILABLE,
+        reason="Oracle instance not reachable or oracledb extra not installed",
+    ),
+]
 
 
 def _create_oracle_context(dsn: str, read_only: bool = False) -> ConnectionContext:

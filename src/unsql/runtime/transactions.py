@@ -89,8 +89,16 @@ def project_schema_after_statement(  # noqa: PLR0911, PLR0912, PLR0915
     - Unsupported / unprojectable constructs raise UnsupportedProjectionError.
     """
     try:
-        sg_d = {
-            "postgresql": "postgres", "mariadb": "mysql", "mssql": "tsql", "sqlserver": "tsql"
+        sg_d: str | None = {
+            "postgresql": "postgres",
+            "aurora": "postgres",
+            "aurora_postgres": "postgres",
+            "mariadb": "mysql",
+            "aurora_mysql": "mysql",
+            "mssql": "tsql",
+            "sqlserver": "tsql",
+            "access": "tsql",
+            "db2": None,
         }.get(dialect.lower(), dialect.lower())
         parsed = sqlglot.parse_one(sql, read=sg_d, error_message_context=0)
     except Exception:

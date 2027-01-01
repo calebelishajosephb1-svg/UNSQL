@@ -109,6 +109,7 @@ def test_all_42_cases_and_prompt_variants_pass_on_fresh_postgres() -> None:
         adapter.disconnect()
 
 
+@pytest.mark.real_engine
 @pytest.mark.skipif(not ORACLE_AVAILABLE, reason="Oracle instance not reachable")
 def test_all_10_oracle_benchmark_cases_and_prompt_variants_pass_on_fresh_oracle() -> None:
     """Run all 10 Oracle cases x prompt variants on Oracle and verify state equivalence."""

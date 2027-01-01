@@ -466,8 +466,6 @@ class OracleEngineAdapter(EngineAdapter):
                 logger.debug("Failed to enable dbms_output: %s", exc)
 
         try:
-            if own_read_transaction:
-                self.begin(read_only=True)
             exec_params: Any = params
             if isinstance(params, dict):
                 exec_params = {}
@@ -477,10 +475,28 @@ class OracleEngineAdapter(EngineAdapter):
                         exec_params[k.upper()] = v
                         exec_params[k.lower()] = v
 
-            if exec_params:
-                cur.execute(clean_sql, exec_params)
-            else:
-                cur.execute(clean_sql)
+            # Oracle SET TRANSACTION READ ONLY raises ORA-01466 if DDL ran within
+            # the same ~1s SCN window; roll back and retry briefly to advance SCN.
+            for attempt in range(3):
+                if own_read_transaction:
+                    self.begin(read_only=True)
+                try:
+                    if exec_params:
+                        cur.execute(clean_sql, exec_params)
+                    else:
+                        cur.execute(clean_sql)
+                    break
+                except Exception as exec_exc:
+                    if (
+                        own_read_transaction
+                        and attempt < 2
+                        and "ORA-01466" in str(exec_exc)
+                    ):
+                        if self._in_transaction:
+                            self.rollback()
+                        time.sleep(1.05)
+                        continue
+                    raise
 
             # Check for PL/SQL compilation errors on created procedural units
             create_prog_match = re.search(

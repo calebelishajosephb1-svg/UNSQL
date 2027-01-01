@@ -40,6 +40,9 @@ SUPPORTED_DIALECTS = frozenset(
         "clickhouse",
         "access",
         "snowflake",
+        "aurora",
+        "aurora_postgres",
+        "aurora_mysql",
     }
 )
 
@@ -182,6 +185,10 @@ def _normalize_dialect(dialect: str) -> str:
     if d == "postgresql":
         d = "postgres"
     elif d == "mariadb":
+        d = "mysql"
+    elif d in ("aurora", "aurora_postgres", "aurora-postgresql"):
+        d = "postgres"
+    elif d in ("aurora_mysql", "aurora-mysql"):
         d = "mysql"
     elif d in ("mssql", "sqlserver"):
         d = "tsql"
@@ -472,7 +479,39 @@ def parse_statement(sql: str, dialect: str = "sqlite") -> ParsedStatement:
             count=1,
             flags=re.IGNORECASE,
         )
+    if norm_dialect == "oracle" and re.match(r"^\s*MERGE\s+INTO\b", clean_sql, re.IGNORECASE):
+        parse_sql = re.sub(
+            r"\bDELETE\s+WHERE\b.*?(?=\bWHEN\s+NOT\s+MATCHED\b|\s*;?\s*$)",
+            "",
+            parse_sql,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
     read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
+    if norm_dialect == "db2":
+        if re.search(r"\bXMLTABLE\s*\(", parse_sql, re.IGNORECASE):
+            read_dialect = "oracle"
+            parse_sql = re.sub(
+                r'\bPASSING\s+(.*?)\s+AS\s+"[^"]+"',
+                r"PASSING \1",
+                parse_sql,
+                flags=re.IGNORECASE,
+            )
+            parse_sql = re.sub(r"\bFOR\s+ORDINALITY\b", "INT", parse_sql, flags=re.IGNORECASE)
+        ft_match = re.search(r"\b(?:FINAL|NEW|OLD)\s+TABLE\s*\(", parse_sql, re.IGNORECASE)
+        if ft_match:
+            start = ft_match.end()
+            depth = 1
+            idx = start
+            while idx < len(parse_sql) and depth > 0:
+                if parse_sql[idx] == "(":
+                    depth += 1
+                elif parse_sql[idx] == ")":
+                    depth -= 1
+                idx += 1
+            if depth == 0:
+                inner_dml = parse_sql[start : idx - 1].strip()
+                if inner_dml:
+                    parse_sql = inner_dml
     if (
         (norm_dialect == "access" and re.match(r"^\s*(?:TRANSFORM|PARAMETERS)\b", clean_sql, re.IGNORECASE))
         or re.match(r"^\s*(?:CREATE|DROP|ALTER)\s+(?:USER|ROLE)\b", clean_sql, re.IGNORECASE)
@@ -684,7 +723,39 @@ def split_statements(sql: str, dialect: str = "sqlite") -> list[ParsedStatement]
             count=1,
             flags=re.IGNORECASE,
         )
+    if norm_dialect == "oracle" and re.match(r"^\s*MERGE\s+INTO\b", clean_sql, re.IGNORECASE):
+        parse_sql = re.sub(
+            r"\bDELETE\s+WHERE\b.*?(?=\bWHEN\s+NOT\s+MATCHED\b|\s*;?\s*$)",
+            "",
+            parse_sql,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
     read_dialect: str | None = None if norm_dialect == "db2" else norm_dialect
+    if norm_dialect == "db2":
+        if re.search(r"\bXMLTABLE\s*\(", parse_sql, re.IGNORECASE):
+            read_dialect = "oracle"
+            parse_sql = re.sub(
+                r'\bPASSING\s+(.*?)\s+AS\s+"[^"]+"',
+                r"PASSING \1",
+                parse_sql,
+                flags=re.IGNORECASE,
+            )
+            parse_sql = re.sub(r"\bFOR\s+ORDINALITY\b", "INT", parse_sql, flags=re.IGNORECASE)
+        ft_match = re.search(r"\b(?:FINAL|NEW|OLD)\s+TABLE\s*\(", parse_sql, re.IGNORECASE)
+        if ft_match:
+            start = ft_match.end()
+            depth = 1
+            idx = start
+            while idx < len(parse_sql) and depth > 0:
+                if parse_sql[idx] == "(":
+                    depth += 1
+                elif parse_sql[idx] == ")":
+                    depth -= 1
+                idx += 1
+            if depth == 0:
+                inner_dml = parse_sql[start : idx - 1].strip()
+                if inner_dml:
+                    parse_sql = inner_dml
     try:
         expressions = sqlglot.parse(parse_sql, read=read_dialect, error_message_context=0)
     except (AttributeError, IndexError, RecursionError):

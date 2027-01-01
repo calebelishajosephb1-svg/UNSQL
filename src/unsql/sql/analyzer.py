@@ -112,6 +112,10 @@ def _load_function_lists(dialect: str = "sqlite") -> tuple[set[str], set[str]]:
         norm = "tsql"
     elif norm in ("clickhouse", "ch"):
         norm = "clickhouse"
+    elif norm in ("aurora", "aurora_postgres", "aurora-postgresql"):
+        norm = "postgres"
+    elif norm in ("aurora_mysql", "aurora-mysql"):
+        norm = "mysql"
     if norm in _FUNC_ALLOWLISTS:
         return _FUNC_ALLOWLISTS[norm]
 
@@ -587,6 +591,10 @@ def _extract_function_name(func: Expr, dialect: str = "sqlite") -> str:  # noqa:
         return "var_pop"
     if dialect in ("postgres", "postgresql") and isinstance(func, exp.Hex):
         return "to_hex"
+    if isinstance(func, getattr(exp, "OpenJSON", ())):
+        return "openjson"
+    if isinstance(func, getattr(exp, "XMLTable", ())):
+        return "xmltable"
 
     sn = (
         func.sql_name().lower()
@@ -716,7 +724,7 @@ def _validate_functions(
             continue
         low_name = func_name.lower()
         qualifier, _, base_name = low_name.rpartition(".")
-        if base_name in denied or any(low_name.startswith(f"{d}.") for d in denied):
+        if low_name in denied or base_name in denied or any(low_name.startswith(f"{d}.") for d in denied):
             findings.append(f"Explicitly denied function called: {func_name}")
             has_denied = True
             continue

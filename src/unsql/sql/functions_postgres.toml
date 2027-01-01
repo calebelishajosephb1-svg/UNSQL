@@ -1,5 +1,3 @@
-# PostgreSQL built-in function allow-list and explicit deny-list (D-79)
-
 [allow]
 scalar = [
     "abs",
@@ -70,7 +68,6 @@ scalar = [
     "date_trunc",
     "age",
     "cast",
-    # Additional math & trig
     "div",
     "factorial",
     "gcd",
@@ -123,7 +120,6 @@ scalar = [
     "quote_ident",
     "quote_literal",
     "quote_nullable",
-    # Date/Time constructors & interval math
     "make_date",
     "make_time",
     "make_timestamp",
@@ -149,7 +145,6 @@ scalar = [
     "clock_timestamp",
     "statement_timestamp",
     "transaction_timestamp",
-    # JSON and JSONB functions
     "to_json",
     "to_jsonb",
     "json_build_object",
@@ -195,13 +190,11 @@ scalar = [
     "jsonb_populate_record",
     "json_to_record",
     "jsonb_to_record",
-    # Regular expressions
     "regexp_match",
     "regexp_matches",
     "regexp_replace",
     "regexp_split_to_array",
     "regexp_split_to_table",
-    # Array functions
     "array",
     "cardinality",
     "array_length",
@@ -236,7 +229,6 @@ scalar = [
     "jsonb_path_query_array_tz",
     "jsonb_path_query_first",
     "jsonb_path_query_first_tz",
-    # Network / array / range / catalog formatting read-only built-ins
     "abbrev",
     "broadcast",
     "family",
@@ -328,6 +320,40 @@ scalar = [
     "pg_database_size",
     "pg_tablespace_size",
     "pg_typeof",
+    "setweight",
+    "date_bin",
+    "gamma",
+    "lgamma",
+    "row_to_json",
+    "regexp_count",
+    "regexp_instr",
+    "regexp_like",
+    "regexp_substr",
+    "txid_current",
+    "pg_current_xact_id",
+    "aurora_ccm_status",
+    "aurora_db_instance_identifier",
+    "aurora_global_db_instance_status",
+    "aurora_global_db_status",
+    "aurora_list_builtins",
+    "aurora_replica_status",
+    "aurora_stat_activity",
+    "aurora_stat_backend_waits",
+    "aurora_stat_bgwriter",
+    "aurora_stat_database",
+    "aurora_stat_dml_activity",
+    "aurora_stat_get_db_commit_latency",
+    "aurora_stat_logical_wal_cache",
+    "aurora_stat_memctx_usage",
+    "aurora_stat_optimized_reads_cache",
+    "aurora_stat_plans",
+    "aurora_stat_statements",
+    "aurora_stat_system_waits",
+    "aurora_stat_wait_event",
+    "aurora_stat_wait_type",
+    "aurora_version",
+    "aurora_volume_logical_start_lsn",
+    "aurora_wait_report",
 ]
 aggregate = [
     "any_value",
@@ -416,4 +442,12 @@ functions = [
     "load_extension",
     "readfile",
     "writefile",
+    "aurora_stat_reset_wal_cache",
+    "aws_commons.create_aws_credentials",
+    "aws_commons.create_lambda_function_arn",
+    "aws_commons.create_s3_uri",
+    "aws_lambda.invoke",
+    "aws_s3.export_query_to_s3",
+    "aws_s3.query_export_to_s3",
+    "aws_s3.table_import_from_s3",
 ]
