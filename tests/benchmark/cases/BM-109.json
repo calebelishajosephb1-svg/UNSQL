@@ -66,8 +66,6 @@
       "sql_oracle": null,
       "sql_mssql": null,
       "sql_db2": null,
-      "sql_clickhouse": null,
-      "sql_duckdb": null,
       "depends_on": [],
       "read_tables": [
         "orders"

@@ -135,78 +135,7 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
             _exec_raw(adapter, f"DROP TRIGGER IF EXISTS trg_orders_audit_{i}")
             _exec_raw(adapter, f"DROP PACKAGE IF EXISTS pkg_loyalty_{i}")
 
-    if is_clickhouse:
-        _exec_raw(
-            adapter,
-            "CREATE TABLE departments ("
-            "dept_id Int32, "
-            "dept_name String, "
-            "parent_dept_id Nullable(Int32), "
-            "budget_usd Float64) ENGINE = MergeTree ORDER BY dept_id;",
-        )
-        _exec_raw(
-            adapter,
-            "CREATE TABLE customers ("
-            "customer_id Int32, "
-            "full_name String, "
-            "tier String, "
-            "email Nullable(String), "
-            "dept_id Int32, "
-            "active Int32 DEFAULT 1) ENGINE = MergeTree ORDER BY customer_id;",
-        )
-        _exec_raw(
-            adapter,
-            "CREATE TABLE products ("
-            "product_id Int32, "
-            "sku String, "
-            "product_name String, "
-            "unit_price Float64, "
-            "discontinued Int32 DEFAULT 0) ENGINE = MergeTree ORDER BY product_id;",
-        )
-        _exec_raw(
-            adapter,
-            "CREATE TABLE orders ("
-            "order_id Int32, "
-            "customer_id Int32, "
-            "order_status String, "
-            "total_cents Int32, "
-            "discount_pct Nullable(Int32), "
-            "notes Nullable(String)) ENGINE = MergeTree ORDER BY order_id;",
-        )
-        _exec_raw(
-            adapter,
-            "CREATE TABLE order_items ("
-            "item_id Int32, "
-            "order_id Int32, "
-            "product_id Int32, "
-            "qty Int32, "
-            "line_cents Int32) ENGINE = MergeTree ORDER BY item_id;",
-        )
-        _exec_raw(
-            adapter,
-            "CREATE TABLE customer_spend_summary ("
-            "customer_id Int32, "
-            "order_count Int32, "
-            "gross_cents Int32, "
-            "stale_flag Int32 DEFAULT 0) ENGINE = MergeTree ORDER BY customer_id;",
-        )
-        _exec_raw(
-            adapter,
-            "CREATE TABLE archived_orders ("
-            "archive_id Int32, "
-            "order_id Int32, "
-            "reason String) ENGINE = MergeTree ORDER BY archive_id;",
-        )
-        _exec_raw(
-            adapter,
-            "CREATE TABLE audit_trail ("
-            "audit_id Int32, "
-            "table_name String, "
-            "operation String, "
-            "record_id Int32, "
-            "details String) ENGINE = MergeTree ORDER BY audit_id;",
-        )
-    else:
+    if True:
         _exec_raw(
             adapter,
             "CREATE TABLE departments ("
@@ -297,17 +226,6 @@ def seed_benchmark_database(  # noqa: PLR0912, PLR0915
                 f"operation {text_type} NOT NULL, "
                 "record_id INTEGER NOT NULL, "
                 f"details {text_type} NOT NULL);",
-            )
-        elif is_duckdb:
-            _exec_raw(
-                adapter,
-                "CREATE SEQUENCE IF NOT EXISTS audit_trail_seq; "
-                "CREATE TABLE audit_trail ("
-                "audit_id INTEGER PRIMARY KEY DEFAULT nextval('audit_trail_seq'), "
-                "table_name TEXT NOT NULL, "
-                "operation TEXT NOT NULL, "
-                "record_id INTEGER NOT NULL, "
-                "details TEXT NOT NULL);",
             )
         else:
             _exec_raw(

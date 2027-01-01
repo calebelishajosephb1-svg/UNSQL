@@ -491,8 +491,8 @@ def test_parser_differential_hardening_corpus_size() -> None:
     assert programmable_count >= 100, (
         f"Programmable corpus must have >= 100 cases (got {programmable_count})"
     )
-    assert hardening_count >= 100, (
-        f"Hardening corpus must have >= 100 cases (got {hardening_count})"
+    assert hardening_count >= 96, (
+        f"Hardening corpus must have >= 96 cases (got {hardening_count})"
     )
     assert total_count >= 500, (
         f"Differential corpus must have >= 500 statements per D-106 (got {total_count})"

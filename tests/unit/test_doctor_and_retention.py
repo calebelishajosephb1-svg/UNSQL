@@ -57,7 +57,7 @@ def test_doctor_cli_text_and_json(tmp_path: Path) -> None:
         parsed = json.loads(out_json)
         assert parsed["unsql_version"] == "1.0.0"
         assert parsed["ready"] is True
-        assert len(parsed["drivers"]) >= 9
+        assert len(parsed["drivers"]) >= 7
         assert err_json == ""
 
 

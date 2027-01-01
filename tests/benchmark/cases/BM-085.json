@@ -69,7 +69,6 @@
       "sql_oracle": null,
       "sql_mssql": null,
       "sql_db2": null,
-      "sql_clickhouse": null,
       "depends_on": [],
       "read_tables": [],
       "write_tables": [
@@ -87,7 +86,6 @@
       "sql_oracle": null,
       "sql_mssql": null,
       "sql_db2": null,
-      "sql_clickhouse": null,
       "depends_on": [
         "step_01_add_column"
       ],
