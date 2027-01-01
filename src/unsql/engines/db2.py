@@ -311,8 +311,11 @@ def map_db2_error(exc: Exception) -> EngineError:  # noqa: PLR0911
         or "sql30081n" in msg_lower
         or "sql1042c" in msg_lower
     ):
+        msg_out = f"IBM Db2 connection failed: {exc}"
+        if sys.platform == "win32":
+            msg_out += " (live-tested on Linux; Windows connection not verified)"
         return EngineError(
-            message=f"IBM Db2 connection failed: {exc}",
+            message=msg_out,
             error_code=ErrorCode.ENGINE_CONNECT_FAILED,
             native_code=sqlstate or None,
             native_message=msg,
@@ -460,8 +463,9 @@ class Db2EngineAdapter(EngineAdapter):
                 server_version=None,
             )
 
-    def begin(self) -> None:
+    def begin(self, *, read_only: bool = False, immediate: bool = False) -> None:
         """Begin transaction."""
+        _ = (read_only, immediate)
         self._in_transaction = True
 
     def commit(self) -> None:

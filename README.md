@@ -119,7 +119,7 @@ Use native Node.js. Alpine/musl and 32-bit terminals are outside the matrix.
 **SQL Server** requires Microsoft ODBC Driver 18 and an ODBC manager (unixODBC
 on Linux/macOS). **Access** on Windows x64 requires the corresponding Microsoft
 Access Database Engine ODBC driver. **Oracle** uses thin mode. **IBM Db2** needs
-the IBM CLI runtime. The packaging candidate includes Db2 on x64 and Apple Silicon, pending native validation.
+the IBM CLI runtime (live-tested on Linux; Windows connection not verified).
 
 Set `UNSQL_DB` to a SQLite file or a database connection locator before
 launching. To use several connections, set `UNSQL_CONNECTION_PROFILES` to a
