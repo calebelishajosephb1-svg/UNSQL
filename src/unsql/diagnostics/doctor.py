@@ -53,6 +53,45 @@ class DoctorReport:
     ready: bool
 
 
+_DB2_DLL_HANDLES: list[object] = []
+
+
+def _register_db2_clidriver_paths() -> None:
+    """Register bundled IBM clidriver DLL directories on Windows without importing engines.db2."""
+    import contextlib
+    import sys
+
+    if sys.platform != "win32":
+        return
+    candidates = [Path(__file__).resolve().parents[2] / "clidriver"]
+    venv_site = Path(sys.executable).parent.parent / "Lib" / "site-packages" / "clidriver"
+    if venv_site.is_dir():
+        candidates.append(venv_site)
+    if not os.environ.get("UNSQL_BUNDLED_ENTRY"):
+        home = os.environ.get("IBM_DB_HOME")
+        if home and Path(home).is_absolute():
+            candidates.append(Path(home))
+    for clidriver_path in candidates:
+        if not clidriver_path.is_dir():
+            continue
+        dll_dirs = sorted(
+            folder for folder in (clidriver_path / "bin", clidriver_path / "lib") if folder.is_dir()
+        )
+        if not dll_dirs:
+            continue
+        for folder in dll_dirs:
+            if hasattr(os, "add_dll_directory"):
+                with contextlib.suppress(Exception):
+                    _DB2_DLL_HANDLES.append(os.add_dll_directory(str(folder)))
+        added = ";".join(str(folder) for folder in dll_dirs)
+        current = os.environ.get("PATH", "")
+        if added not in current:
+            os.environ["PATH"] = f"{added};{current}"
+        os.environ["DB2_CLI_DRIVER_INSTALL_PATH"] = str(clidriver_path)
+        os.environ["IBM_DB_HOME"] = str(clidriver_path)
+        break
+
+
 def _check_driver(engine: str, pkg_name: str) -> DriverDiagnostic:
     try:
         spec = importlib.util.find_spec(pkg_name)
@@ -64,9 +103,7 @@ def _check_driver(engine: str, pkg_name: str) -> DriverDiagnostic:
                 details=f"Package '{pkg_name}' not installed",
             )
         if pkg_name == "ibm_db":
-            from unsql.engines.db2 import _ensure_clidriver_paths
-
-            _ensure_clidriver_paths()
+            _register_db2_clidriver_paths()
         mod = importlib.import_module(pkg_name)
         if pkg_name == "sqlite3":
             ver = mod.sqlite_version

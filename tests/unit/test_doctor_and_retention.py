@@ -165,7 +165,7 @@ def test_doctor_registers_db2_clidriver_paths_before_import(monkeypatch) -> None
     events: list[str] = []
     monkeypatch.setattr("importlib.util.find_spec", lambda name: object() if name == "ibm_db" else None)
     monkeypatch.setattr(
-        "unsql.engines.db2._ensure_clidriver_paths",
+        "unsql.diagnostics.doctor._register_db2_clidriver_paths",
         lambda: events.append("clidriver"),
     )
     monkeypatch.setattr(
