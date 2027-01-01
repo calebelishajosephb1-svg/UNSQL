@@ -141,6 +141,21 @@ def smoke():
         os.environ["PATH"] = str(bindir) + os.pathsep + os.environ["PATH"]
         assert Path(shutil.which(cli.name)).resolve() == cli.resolve()
         assert VERSION in run(cli,"--version")
+        import json
+
+        doctor = json.loads(run(cli, "doctor", "--format", "json"))
+        installed = {d["engine"]: bool(d.get("installed")) for d in doctor.get("drivers", [])}
+        expected_engines = {"sqlite", "mysql"}
+        if sys.argv[1] != "win32-arm64":
+            expected_engines.add("postgres")
+        expected_engines.add("mssql")
+        if sys.argv[1] != "darwin-x64":
+            expected_engines.add("oracle")
+        if sys.argv[1] in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
+            expected_engines.add("db2")
+        missing = sorted(e for e in expected_engines if not installed.get(e))
+        assert not missing, f"Missing expected bundled drivers on {sys.argv[1]}: {missing} (doctor={installed})"
+        print("PASS bundled driver import check:", sorted(expected_engines), flush=True)
         result = run(cli,"run","--db",":memory:","SELECT 6 * 7 AS answer;")
         assert re.search(r"\b42\b",result), result
         print("PASS global install, runtime startup and SQLite result 42", flush=True)

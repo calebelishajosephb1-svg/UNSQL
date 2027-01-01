@@ -28,7 +28,7 @@ def run(*args: str | Path) -> None:
 
 
 def remove_driver_diagnostics(vendor: Path) -> None:
-    """Remove IBM build logs and the standalone login example before staging."""
+    """Remove IBM build logs, login example, and leftover build-machine temp paths."""
     for suffix in ("sh", "bat"):
         example = vendor / "clidriver" / "scripts" / ("testconnection." + suffix)
         if example.is_file() and not example.is_symlink() and example.resolve().is_relative_to(vendor):
@@ -37,6 +37,40 @@ def remove_driver_diagnostics(vendor: Path) -> None:
         log = vendor / "clidriver" / directory / "db2diag.log"
         if log.is_file() and not log.is_symlink() and log.resolve().is_relative_to(vendor):
             log.unlink()
+    for child in list(vendor.iterdir()):
+        if child.name.lower() in {"users", "tmp", "private", "home"} or child.name.lower().startswith("build-env-"):
+            if child.is_dir() and not child.is_symlink() and child.resolve().is_relative_to(vendor):
+                shutil.rmtree(child)
+            elif child.is_file() and not child.is_symlink() and child.resolve().is_relative_to(vendor):
+                child.unlink()
+
+
+def expected_drivers(target: str) -> list[str]:
+    """Return modules that must import inside the bundled runtime for `target`."""
+    modules = ["sqlite3", "pymysql", "pyodbc", "keyring"]
+    if target != "win32-arm64":
+        modules += ["psycopg", "psycopg_binary"]
+    if target != "darwin-x64":
+        modules += ["oracledb", "cryptography"]
+    if target in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
+        modules += ["unsql.engines.db2"]
+    return modules
+
+
+def verify_bundled_imports(python: Path, vendor: Path, target: str) -> None:
+    """Import every expected driver inside the isolated bundled Python runtime."""
+    modules = expected_drivers(target)
+    code = (
+        "import importlib, sys; "
+        f"sys.path.insert(0, {str(vendor)!r}); "
+        f"mods = {modules!r}; "
+        "\nfor name in mods:\n"
+        "    m = importlib.import_module(name)\n"
+        "    if name == 'unsql.engines.db2' and getattr(m, 'ibm_db', None) is None:\n"
+        "        raise ImportError('ibm_db failed to load inside unsql.engines.db2')\n"
+        "    print('IMPORT OK', name)\n"
+    )
+    run(python, "-I", "-S", "-B", "-c", code)
 
 
 def build(app: Path) -> None:
@@ -69,11 +103,11 @@ def build(app: Path) -> None:
     for path in (app / "runtime").rglob("ensurepip"):
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
-    extras = ["discovery", "xlsx", "mysql", "keyring"]
+    extras = ["discovery", "xlsx", "mysql", "keyring", "mssql"]
     if TARGET != "win32-arm64":
-        extras += ["postgres", "mssql"]
-        if TARGET != "darwin-x64":
-            extras.append("oracle")
+        extras.append("postgres")
+    if TARGET != "darwin-x64":
+        extras.append("oracle")
     if TARGET in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
         extras.append("db2")
     requirements = staging / "requirements.txt"
@@ -116,7 +150,15 @@ def build(app: Path) -> None:
             compile(new, filename, "exec")
             path.write_text(new, encoding="utf-8")
     run(python, "-I", "-S", "-B", app / "entry.py", "--version")
+    verify_bundled_imports(python, vendor, TARGET)
+    forbidden_top = {"users", "tmp", "private", "home", "appdata", "temp", "runner", "runneradmin"}
+    for child in vendor.iterdir():
+        if child.name.lower() in forbidden_top or child.name.lower().startswith("build-env-"):
+            raise ValueError(f"Leftover build-machine directory in vendor: {child.name}")
     for path in list(app.rglob("*")):
+        rel_lower = path.relative_to(app).as_posix().lower()
+        if "build-env-" in rel_lower or "runneradmin" in rel_lower or "/var/folders/" in rel_lower:
+            raise ValueError(f"Leftover build-machine path in runtime: {path.relative_to(app)}")
         if path.is_symlink():
             if not path.resolve().is_relative_to(app) or os.path.isabs(os.readlink(path)):
                 raise ValueError(f"Non-portable link: {path.relative_to(app)}")

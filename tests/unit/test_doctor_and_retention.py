@@ -19,7 +19,7 @@ from unsql.domain.contracts import Actor
 def test_doctor_diagnostics_collection(tmp_path: Path) -> None:
     """Doctor report accurately reflects directories and installed drivers without error."""
     report = collect_doctor_report(base_data_dir=tmp_path)
-    assert report.unsql_version == "1.0.0"
+    assert report.unsql_version == "1.0.1"
     assert report.ready is True
 
     # Check driver entries
@@ -55,7 +55,7 @@ def test_doctor_cli_text_and_json(tmp_path: Path) -> None:
         code_json, out_json, err_json = run_cli(["doctor", "--format", "json"])
         assert code_json == 0
         parsed = json.loads(out_json)
-        assert parsed["unsql_version"] == "1.0.0"
+        assert parsed["unsql_version"] == "1.0.1"
         assert parsed["ready"] is True
         assert len(parsed["drivers"]) >= 7
         assert err_json == ""

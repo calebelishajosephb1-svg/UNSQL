@@ -3,7 +3,7 @@
  * See README.md ("Switching npm and releases on").
  */
 export const release = {
-  version: "1.0.0",
+  version: "1.0.1",
   repoUrl: "https://github.com/calebelishajosephb1-svg/UNSQL",
   npm: { status: "live" as "coming-soon" | "live", packageName: "unsql-tui" },
   releases: { status: "auto" as "auto" | "coming-soon" | "live" },

@@ -27,7 +27,7 @@ def create_mcp_server(  # noqa: PLR0915
     rate_limiter: RateLimiter | None = None,
 ) -> MCPServer:
     """Create and configure an MCPServer instance over AppService (Rank 7)."""
-    server = MCPServer(name="unsql", version="1.0.0")
+    server = MCPServer(name="unsql", version="1.0.1")
     actor = Actor(kind="mcp", id=f"mcp:{client_name}")
     limiter = rate_limiter or RateLimiter(max_requests=60, window_seconds=60.0)
     serial_lock = asyncio.Lock()

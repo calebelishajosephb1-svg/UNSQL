@@ -9,11 +9,11 @@ export const platforms: { id: Platform; label: string }[] = [
   { id: "linux-arm64", label: "Linux ARM64" },
 ];
 
-/** Bundled clients per runtime, from the README platform table. */
+/** Bundled clients per runtime, matching scripts/bundle.py (v1.0.1). */
 const full: string[] = ["SQLite", "PostgreSQL", "MySQL", "MariaDB", "SQL Server", "Oracle"];
 export const bundled: Record<Platform, string[]> = {
   "win-x64": full,
-  "win-arm64": ["SQLite", "MySQL", "MariaDB"],
+  "win-arm64": ["SQLite", "MySQL", "MariaDB", "SQL Server", "Oracle"],
   "mac-arm64": full,
   "mac-x64": full.filter((d) => d !== "Oracle"),
   "linux-x64": full,
@@ -32,20 +32,20 @@ export interface Database {
 
 export const databases: Database[] = [
   { name: "SQLite", family: "file", note: "Works without a server or an API key. `:memory:` gives a temporary workspace; `--db ./file.sqlite` opens a file." },
-  { name: "PostgreSQL", family: "server", note: "Host, port, account and password. F2 lists the databases your account can see." },
-  { name: "MySQL", family: "server", note: "Bundled together with MariaDB." },
-  { name: "MariaDB", family: "server", note: "Bundled together with MySQL." },
+  { name: "PostgreSQL", family: "server", note: "Host, port, account and password. F2 lists the databases your account can see. Not bundled on Windows ARM64 (no psycopg-binary win_arm64 wheel)." },
+  { name: "MySQL", family: "server", note: "Bundled together with MariaDB and cryptography (except macOS Intel, where caching_sha2_password/sha256_password need TLS or mysql_native_password)." },
+  { name: "MariaDB", family: "server", note: "Bundled together with MySQL and cryptography (except macOS Intel)." },
   {
     name: "SQL Server",
     family: "server",
     note: "Needs an ODBC driver and an ODBC manager.",
     prerequisite: "Microsoft ODBC Driver 18, plus unixODBC on Linux and macOS.",
   },
-  { name: "Oracle", family: "server", note: "Thin mode. Enter the service name. The screenshots on this site were captured on Oracle 23." },
+  { name: "Oracle", family: "server", note: "Thin mode. Enter the service name. Not bundled on macOS Intel (no current cryptography macosx_x86_64 wheel). Screenshots were captured on Oracle 23." },
   {
     name: "Db2",
     family: "server",
-    note: "Enter the database alias. Live-tested on Linux only; Windows connection not verified.",
+    note: "Enter the database alias. Not bundled on Windows ARM64 or Linux ARM64 (no ibm_db wheel). Live-tested on Linux only; Windows connection not verified.",
     prerequisite: "IBM CLI runtime. From source, install the IBM driver with the db2 extra.",
   },
   {

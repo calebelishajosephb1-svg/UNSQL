@@ -1,6 +1,6 @@
 {
   "name": "unsql-tui",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A terminal workspace for SQL, natural language and approval-gated database changes.",
   "license": "MIT",
   "engines": {

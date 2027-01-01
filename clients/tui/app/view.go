@@ -4,7 +4,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-const Version = "1.0.0"
+const Version = "1.0.1"
 
 // View renders the complete terminal UI screen for the Bubble Tea v2 runtime.
 // Adheres strictly to HOMESCREEN.md (Stage 1) and EXECUTION.md (Stage 2).
