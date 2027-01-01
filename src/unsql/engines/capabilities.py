@@ -217,42 +217,6 @@ DB2_CAPABILITIES = EngineCapabilities(
     supported_languages=["sql"],
 )
 
-CLICKHOUSE_CAPABILITIES = EngineCapabilities(
-    engine_type="clickhouse",
-    transactions=False,  # No multi-statement transactions in ClickHouse
-    savepoints=False,  # No savepoints in ClickHouse
-    ddl_transactions=False,  # DDL executes immediately and cannot be rolled back
-    cancellation=True,  # KILL QUERY
-    parameter_styles=["named", "pyformat"],
-    explain_supported=True,
-    explain_formats=["text", "ast", "syntax", "pipeline"],
-    identifier_quote_char="`",
-    default_schema="default",
-    preview_rollback_safe=False,  # ClickHouse cannot roll back mutations
-    write_observation=True,  # Observed synchronously via mutations_sync=1
-    read_only_transactions=False,  # Enforced via user readonly profile
-    server_side_cursors=False,
-    supported_languages=["sql"],
-)
-
-DUCKDB_CAPABILITIES = EngineCapabilities(
-    engine_type="duckdb",
-    transactions=True,
-    savepoints=False,  # DuckDB does not support savepoints
-    ddl_transactions=True,  # DuckDB natively supports transactional DDL rollback
-    cancellation=True,  # conn.interrupt()
-    parameter_styles=["qmark", "named", "numeric"],
-    explain_supported=True,
-    explain_formats=["text"],
-    identifier_quote_char='"',
-    default_schema="main",
-    preview_rollback_safe=True,  # Transactional DDL + DML rollback is safe in transactions
-    write_observation=True,
-    read_only_transactions=True,  # Enforced natively via read_only file open
-    server_side_cursors=False,
-    supported_languages=["sql"],
-)
-
 ACCESS_CAPABILITIES = EngineCapabilities(
     engine_type="access",
     transactions=True,
@@ -269,26 +233,5 @@ ACCESS_CAPABILITIES = EngineCapabilities(
     read_only_transactions=False,
     server_side_cursors=False,
     supported_languages=["sql"],
-)
-
-SNOWFLAKE_CAPABILITIES = EngineCapabilities(
-    engine_type="snowflake",
-    transactions=True,
-    savepoints=False,  # Snowflake does not support savepoints
-    ddl_transactions=False,  # Snowflake DDL implicitly commits
-    cancellation=True,  # SYSTEM$CANCEL_QUERY
-    parameter_styles=["qmark", "numeric"],
-    explain_supported=True,
-    explain_formats=["text", "json"],
-    identifier_quote_char='"',
-    default_schema="PUBLIC",
-    preview_rollback_safe=False,
-    write_observation=True,
-    read_only_transactions=False,
-    server_side_cursors=False,
-    supported_languages=["sql", "javascript", "python"],
-    is_managed_service=True,
-    session_state_persistent=True,
-    superuser_permitted=False,
 )
 

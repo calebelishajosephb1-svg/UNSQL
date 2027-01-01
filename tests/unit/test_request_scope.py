@@ -53,7 +53,7 @@ def test_valid_control_and_explicit_empty_scope():
 
 
 @pytest.mark.parametrize("parse", [parse_statement, split_statements])
-@pytest.mark.parametrize("dialect", ["mysql", "oracle", "postgres", "mssql", "snowflake"])
+@pytest.mark.parametrize("dialect", ["mysql", "oracle", "postgres", "mssql"])
 def test_no_sql_account_management_credentials_or_silent_replacement(parse, dialect):
     with pytest.raises(ValidationError, match="Manage database accounts"):
         parse("/* local */ CREATE /*comment*/ USER demo", dialect)
@@ -82,7 +82,6 @@ def test_sqlite_json_sources_are_calls_without_shadowing_real_tables(func):
     ("engine","sql"),
     [
         ("mysql","SELECT DATE_ADD(1)"), ("mariadb","SELECT DATE_SUB(1)"),
-        ("snowflake","SELECT OBJECT_CONSTRUCT(1)"),
     ],
 )
 def test_provider_syntax_errors_fail_closed_at_both_sql_boundaries(engine,sql):
@@ -305,7 +304,7 @@ def test_foreign_key_read_and_partition_parent_have_distinct_write_scope():
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres", "mysql", "mariadb", "oracle",
-                                    "mssql", "db2", "snowflake", "access"])
+                                    "mssql", "db2", "access"])
 def test_explicit_table_scope_uses_engine_identifier_rules(dialect):
     sql = "UPDATE deliveries SET total=0 WHERE id=4"
     result = analyze_statement(parse_statement(sql, dialect), dialect=dialect)

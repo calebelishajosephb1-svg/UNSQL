@@ -110,7 +110,7 @@ def workflow_scope(context: ConnectionContext) -> str:
     """Allow file recovery on the same database. A server name alone is not an identity."""
     identity = context.connection_id
     if (
-        context.engine in {"sqlite", "duckdb"}
+        context.engine == "sqlite"
         and context.database_name not in ("", ":memory:")
         and not context.database_name.startswith("file:")
     ):

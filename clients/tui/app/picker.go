@@ -283,7 +283,7 @@ type ConnectionFormState struct {
 func NewConnectionFormState(currentEngine, currentDB string) *ConnectionFormState {
 	eInput := textinput.New()
 	eInput.Prompt = ""
-	eInput.Placeholder = "sqlite, postgres, duckdb, oracle, mysql..."
+	eInput.Placeholder = "sqlite, postgres, oracle, mysql, mariadb..."
 	eInput.SetValue(currentEngine)
 	eInput.Focus()
 

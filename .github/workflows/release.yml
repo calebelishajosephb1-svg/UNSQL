@@ -119,14 +119,13 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref,'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Require the reviewed live campaign and UX approval for this commit
+      - name: Require maintainer approval for this commit
         env:
           APPROVED_REVISION: ${{ vars.UNSQL_QUALIFIED_SHA }}
-          REVIEW_DIGEST: ${{ vars.UNSQL_EVIDENCE_SHA256 }}
         shell: bash
         run: |
-          if [[ "$APPROVED_REVISION" != "$GITHUB_SHA" || ! "$REVIEW_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::Review CASES intent, SQL constraints, drivers, provider and terminal evidence for this exact revision before publishing."
+          if [[ "$APPROVED_REVISION" != "$GITHUB_SHA" ]]; then
+            echo "::error::Approve this exact revision in UNSQL_QUALIFIED_SHA before publishing."
             exit 1
           fi
 

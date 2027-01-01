@@ -39,8 +39,6 @@ DIALECTS = {
     "sql-server": ("mssql",),
     "db2": ("db2",),
     "access": ("access",),
-    "snowflake": ("snowflake",),
-    "aurora": ("postgres", "mysql"),
 }
 # Independent operator-side evidence requirements. Never pass an oracle to
 # routing, request guarding or statement analysis.

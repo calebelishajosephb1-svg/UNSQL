@@ -127,7 +127,7 @@ _PROGRAMMABLE_PATTERNS = (
     ),
     re.compile(r"\b(?:call|execute|run)\s+(?:stored\s+)?procedure\b", re.IGNORECASE),
     re.compile(
-        r"\b(?:anonymous\s+block|do\s+block|cursor\s+loop|plpgsql|plsql|sql\s+pl|snowflake\s+scripting)\b",
+        r"\b(?:anonymous\s+block|do\s+block|cursor\s+loop|plpgsql|plsql|sql\s+pl)\b",
         re.IGNORECASE,
     ),
     re.compile(r"^call\s+\w+\b", re.IGNORECASE),

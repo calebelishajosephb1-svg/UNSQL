@@ -91,10 +91,7 @@ def project_schema_after_statement(  # noqa: PLR0911, PLR0912, PLR0915
     try:
         sg_d: str | None = {
             "postgresql": "postgres",
-            "aurora": "postgres",
-            "aurora_postgres": "postgres",
             "mariadb": "mysql",
-            "aurora_mysql": "mysql",
             "mssql": "tsql",
             "sqlserver": "tsql",
             "access": "tsql",

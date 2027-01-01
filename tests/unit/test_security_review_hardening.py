@@ -29,8 +29,6 @@ from unsql.domain.tickets import (
     clear_consumed_tickets,
     mint_execution_ticket,
 )
-from unsql.engines.clickhouse import parse_clickhouse_dsn
-from unsql.engines.duckdb import parse_duckdb_dsn
 from unsql.engines.postgres import parse_managed_pg_dsn
 from unsql.engines.sqlite import SqliteEngineAdapter
 from unsql.events.audit import AuditReader, AuditVerificationStatus, AuditWriter
@@ -194,17 +192,6 @@ def test_credential_masking_in_dsn_parsing_and_diagnostics() -> None:
     assert cfg.user == "my_user"
     assert sample("password", 14) not in str(cfg)
     assert sample("password", 14) not in repr(cfg)
-
-    # ClickHouse with plaintext secret in DSN
-    raw_ch = f'clickhouse://test_user:{sample("password", 15)}@localhost:8123/test_db'
-    cfg_ch = parse_clickhouse_dsn(raw_ch)
-    assert cfg_ch.user == "test_user"
-    assert sample("password", 15) not in str(cfg_ch)
-    assert sample("password", 15) not in repr(cfg_ch)
-
-    # DuckDB
-    cfg_duck = parse_duckdb_dsn("duckdb:///secret/path/analytics.duckdb")
-    assert "analytics.duckdb" in str(cfg_duck)
 
 
 def test_programmable_definers_rights_rejection() -> None:

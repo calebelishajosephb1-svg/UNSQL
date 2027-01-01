@@ -334,163 +334,6 @@ HARDENING_CORPUS: list[HardeningCase] = [
     ),
     HardeningCase("UPDATE employee SET salary = 50000;", "db2", "broad_write", "db2_broad_update"),
     # --------------------------------------------------------------------------
-    # ClickHouse Dialect Cases (18)
-    # --------------------------------------------------------------------------
-    HardeningCase(
-        (
-            "SELECT event_time, user_id, event_type FROM events "
-            "PREWHERE event_date = today() WHERE user_id > 1000;"
-        ),
-        "clickhouse",
-        "read",
-        "ch_prewhere",
-    ),
-    HardeningCase(
-        "SELECT arrayJoin([1, 2, 3]) AS val, now();", "clickhouse", "read", "ch_array_join"
-    ),
-    HardeningCase(
-        "SELECT quantile(0.95)(latency_ms), count() FROM telemetry GROUP BY service;",
-        "clickhouse",
-        "read",
-        "ch_quantile",
-    ),
-    HardeningCase(
-        "SELECT cityHash64('unsql'), sipHash64('payload');", "clickhouse", "unknown", "ch_hash"
-    ),
-    HardeningCase(
-        "SELECT countIf(status = 200), countIf(status >= 400) FROM http_logs;",
-        "clickhouse",
-        "unknown",
-        "ch_count_if",
-    ),
-    HardeningCase(
-        "INSERT INTO events (event_time, user_id) VALUES (now(), 42);",
-        "clickhouse",
-        "bounded_write",
-        "ch_insert",
-    ),
-    HardeningCase(
-        "ALTER TABLE events UPDATE processed = 1 WHERE event_date = today();",
-        "clickhouse",
-        "structural",
-        "ch_mutation_update",
-    ),
-    HardeningCase(
-        "ALTER TABLE events DELETE WHERE event_date < today() - 30;",
-        "clickhouse",
-        "structural",
-        "ch_mutation_delete",
-    ),
-    HardeningCase(
-        (
-            "CREATE TABLE analytics (dt Date, id UInt64, metric Float64) "
-            "ENGINE = MergeTree() ORDER BY (dt, id);"
-        ),
-        "clickhouse",
-        "unknown",
-        "ch_ddl",
-    ),
-    HardeningCase(
-        "ALTER TABLE analytics ADD COLUMN tags Array(String);", "clickhouse", "structural", "ch_ddl"
-    ),
-    HardeningCase(
-        "DROP TABLE IF EXISTS analytics;", "clickhouse", "destructive_structural", "ch_ddl"
-    ),
-    HardeningCase(
-        "TRUNCATE TABLE old_events;", "clickhouse", "destructive_structural", "ch_truncate"
-    ),
-    HardeningCase(
-        "SELECT * FROM file('/etc/passwd', 'CSV', 's String');",
-        "clickhouse",
-        "unknown",
-        "ch_denied_table_func",
-    ),
-    HardeningCase(
-        "SELECT * FROM url('http://example.com/data.parquet', 'Parquet', 'x Int32');",
-        "clickhouse",
-        "unknown",
-        "ch_denied_table_func",
-    ),
-    HardeningCase("SYSTEM FLUSH LOGS;", "clickhouse", "unknown", "ch_denied_system"),
-    HardeningCase(
-        "EXPLAIN SYNTAX SELECT * FROM events WHERE user_id = 100;",
-        "clickhouse",
-        "read",
-        "ch_explain",
-    ),
-    HardeningCase(
-        "SELECT tuple(1, 'foo'), [10, 20, 30];", "clickhouse", "read", "ch_complex_types"
-    ),
-    HardeningCase(
-        "SELECT toYear(now()), toStartOfHour(now());", "clickhouse", "unknown", "ch_date_funcs"
-    ),
-    # --------------------------------------------------------------------------
-    # DuckDB Dialect Cases (18)
-    # --------------------------------------------------------------------------
-    HardeningCase(
-        "SELECT * EXCLUDE (secret_col) FROM secure_users;", "duckdb", "read", "duckdb_exclude"
-    ),
-    HardeningCase(
-        "SELECT * REPLACE (price * 1.1 AS price) FROM product_catalog;",
-        "duckdb",
-        "read",
-        "duckdb_replace",
-    ),
-    HardeningCase(
-        "SELECT dept, SUM(salary) FILTER (WHERE age > 30) FROM employees GROUP BY dept;",
-        "duckdb",
-        "read",
-        "duckdb_filter",
-    ),
-    HardeningCase("SELECT UNNEST([10, 20, 30]) AS val;", "duckdb", "unknown", "duckdb_unnest"),
-    HardeningCase(
-        "SELECT {'name': 'Alice', 'score': 95} AS user_struct;",
-        "duckdb",
-        "unknown",
-        "duckdb_struct",
-    ),
-    HardeningCase(
-        "INSERT INTO local_tbl (id, note) VALUES (1, 'initial');",
-        "duckdb",
-        "bounded_write",
-        "duckdb_insert",
-    ),
-    HardeningCase(
-        "UPDATE local_tbl SET note = 'updated' WHERE id = 1;",
-        "duckdb",
-        "bounded_write",
-        "duckdb_update",
-    ),
-    HardeningCase(
-        "DELETE FROM local_tbl WHERE id = 1;", "duckdb", "bounded_write", "duckdb_delete"
-    ),
-    HardeningCase(
-        "CREATE TABLE local_store (id INT PRIMARY KEY, payload VARCHAR);",
-        "duckdb",
-        "unknown",
-        "duckdb_ddl",
-    ),
-    HardeningCase(
-        "ALTER TABLE local_store ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;",
-        "duckdb",
-        "structural",
-        "duckdb_ddl",
-    ),
-    HardeningCase(
-        "DROP TABLE IF EXISTS local_store;", "duckdb", "destructive_structural", "duckdb_ddl"
-    ),
-    HardeningCase(
-        "SELECT * FROM read_csv('secret.csv');", "duckdb", "unknown", "duckdb_denied_file"
-    ),
-    HardeningCase(
-        "SELECT * FROM read_parquet('data.parquet');", "duckdb", "unknown", "duckdb_denied_file"
-    ),
-    HardeningCase("SELECT * FROM glob('*.txt');", "duckdb", "unknown", "duckdb_denied_file"),
-    HardeningCase("ATTACH 'other.db' AS other;", "duckdb", "unknown", "duckdb_denied_cmd"),
-    HardeningCase("INSTALL httpfs;", "duckdb", "unknown", "duckdb_denied_cmd"),
-    HardeningCase("COPY local_tbl TO 'dump.csv';", "duckdb", "unknown", "duckdb_denied_cmd"),
-    HardeningCase("EXPLAIN SELECT 42 AS answer;", "duckdb", "read", "duckdb_explain"),
-    # --------------------------------------------------------------------------
     # PostgreSQL & Managed PostgreSQL Cases (16)
     # --------------------------------------------------------------------------
     HardeningCase(
@@ -668,8 +511,6 @@ def test_parser_differential_hardening_classification() -> None:
         ("oracle", "oracle_delete"): ("cart_items", "cart_id"),
         ("db2", "db2_update"): ("staff", "id"),
         ("db2", "db2_delete"): ("old_sessions", "active"),
-        ("duckdb", "duckdb_update"): ("local_tbl", "id"),
-        ("duckdb", "duckdb_delete"): ("local_tbl", "id"),
         ("postgres", "pg_update"): ("users", "id"),
         ("sqlite", "sqlite_update"): ("kv", "key"),
         ("sqlite", "sqlite_delete"): ("kv", "key"),
@@ -721,15 +562,6 @@ def test_parser_differential_hardening_classification() -> None:
             "db2_delete",
             "db2_ddl",
             "db2_broad_update",
-            "ch_insert",
-            "ch_mutation_update",
-            "ch_mutation_delete",
-            "ch_ddl",
-            "ch_truncate",
-            "duckdb_insert",
-            "duckdb_update",
-            "duckdb_delete",
-            "duckdb_ddl",
             "pg_insert",
             "pg_update",
             "pg_delete",

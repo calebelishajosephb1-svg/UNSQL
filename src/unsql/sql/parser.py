@@ -32,17 +32,11 @@ SUPPORTED_DIALECTS = frozenset(
         "mysql",
         "mariadb",
         "oracle",
-        "duckdb",
         "mssql",
         "tsql",
         "sqlserver",
         "db2",
-        "clickhouse",
         "access",
-        "snowflake",
-        "aurora",
-        "aurora_postgres",
-        "aurora_mysql",
     }
 )
 
@@ -95,7 +89,6 @@ _NATIVE_COMMANDS = {
         r"(?:CREATE|DROP)\s+EXTENSION\b.*)\s*;?$",
         re.IGNORECASE | re.DOTALL,
     ),
-    "clickhouse": re.compile(r'^ALTER\s+TABLE\s+[\w.`"]+\s+(?:UPDATE|DELETE)\s+', re.IGNORECASE),
     "access": re.compile(r"^\s*(?:TRANSFORM|PARAMETERS)\b", re.IGNORECASE | re.DOTALL),
     "mysql": re.compile(
         r"^(?:CREATE\s+(?:OR\s+REPLACE\s+)?TABLE\b.*\bWITH\s+SYSTEM\s+VERSIONING\b.*|"
@@ -185,10 +178,6 @@ def _normalize_dialect(dialect: str) -> str:
     if d == "postgresql":
         d = "postgres"
     elif d == "mariadb":
-        d = "mysql"
-    elif d in ("aurora", "aurora_postgres", "aurora-postgresql"):
-        d = "postgres"
-    elif d in ("aurora_mysql", "aurora-mysql"):
         d = "mysql"
     elif d in ("mssql", "sqlserver"):
         d = "tsql"

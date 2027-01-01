@@ -59,7 +59,7 @@ _ONLY_TABLE = re.compile(
 
 
 def _physical_name(part: exp.Identifier, dialect: str) -> str:
-    if dialect in {"postgres", "oracle", "db2", "snowflake"}:
+    if dialect in {"postgres", "oracle", "db2"}:
         if part.args.get("quoted"):
             return part.name
         return part.name.lower() if dialect == "postgres" else part.name.upper()

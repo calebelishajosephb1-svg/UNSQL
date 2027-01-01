@@ -71,7 +71,7 @@ def build(app: Path) -> None:
             shutil.rmtree(path)
     extras = ["discovery", "xlsx", "mysql", "keyring"]
     if TARGET != "win32-arm64":
-        extras += ["postgres", "mssql", "duckdb", "clickhouse"]
+        extras += ["postgres", "mssql"]
         if TARGET != "darwin-x64":
             extras.append("oracle")
     if TARGET in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:

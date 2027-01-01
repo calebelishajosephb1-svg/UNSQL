@@ -195,7 +195,7 @@ func TestGoldenFramesRestrainedAesthetic(t *testing.T) {
 	m3.State = StateInFlight
 	m3.InFlightTurn = true
 	m3.ActiveTurnID = "turn_01HZX000000000000000000003"
-	m3.DatabaseName = "analytics.duckdb"
+	m3.DatabaseName = "analytics.sqlite"
 	v3 := m3.View().Content
 	if !strings.Contains(v3, "[STATUS: RUNNING turn turn_01HZX000000000000000000003]") {
 		t.Fatalf("frame 3 missing running status: %s", v3)

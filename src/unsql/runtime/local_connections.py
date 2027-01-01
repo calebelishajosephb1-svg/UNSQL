@@ -23,7 +23,6 @@ from unsql.engines.execution import ExecutionLimits
 
 _FILE_TYPES = {
     "sqlite": {".sqlite", ".sqlite3", ".db", ".db3"},
-    "duckdb": {".duckdb", ".ddb"},
     "access": {".accdb", ".mdb"},
 }
 _CATALOG_LIMIT = 200
@@ -82,7 +81,7 @@ class LocalConnections:
                 locator = record.get("file")
                 if locator:
                     engine = record["engine"]
-                    if engine not in {"sqlite", "duckdb", "access"}:
+                    if engine not in {"sqlite", "access"}:
                         raise ValueError("Invalid file profile")
                     if locator == ":memory:" and engine == "sqlite":
                         return self.open_adapter(locator)

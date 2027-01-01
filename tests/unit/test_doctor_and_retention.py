@@ -27,8 +27,6 @@ def test_doctor_diagnostics_collection(tmp_path: Path) -> None:
     sqlite = next(d for d in report.drivers if d.engine == "sqlite")
     assert sqlite.version == sqlite3.sqlite_version
     assert "postgres" in engine_names
-    assert "duckdb" in engine_names
-    assert "clickhouse" in engine_names
     assert "oracle" in engine_names
     assert "mssql" in engine_names
     assert "db2" in engine_names

@@ -18,7 +18,7 @@ Dependencies point inward toward `src/unsql/domain/` (enforced by `tests/contrac
 
 ## 2. Dialects and SQL Analysis (`src/unsql/sql/`)
 
-- **Parsing & Splitting (`parser.py`):** `sqlglot`-backed dialect parser (`SUPPORTED_DIALECTS`: `sqlite`, `postgres`, `mysql`, `mariadb`, `oracle`, `duckdb`, `mssql`/`tsql`/`sqlserver`, `db2`, `clickhouse`, `access`, `snowflake`). Handles multi-statement splitting, parameter extraction, and procedural block detection.
+- **Parsing & Splitting (`parser.py`):** `sqlglot`-backed dialect parser (`SUPPORTED_DIALECTS`: `sqlite`, `postgres`, `mysql`, `mariadb`, `oracle`, `mssql`/`tsql`/`sqlserver`, `db2`, `access`). Handles multi-statement splitting, parameter extraction, and procedural block detection.
 - **Static Analysis (`analyzer.py`, `db2_analyzer.py`, `outline_analyzer.py`):** Extracts statement kind, read/write/DDL/drop targets, CTE effects, dynamic SQL, transaction-control statements, and procedural outlines. `db2_analyzer.py` provides deny-by-default whitelist analysis for IBM Db2 where `sqlglot` lacks native dialect support.
 - **Procedural Lexers (`src/unsql/sql/lexers/`):** `base.py`, `plpgsql.py`, `plsql.py`, `sqlite_trigger.py` for procedural body inspection (advisory/deny-only per INV-16).
 - **Schema Validation (`validator.py`):** Validates referenced objects and columns against `SchemaSnapshot`, plus function/denied-construct TOML catalogs (`functions_*.toml`, `denied_*.toml`).
@@ -31,16 +31,12 @@ All adapters implement `EngineAdapter` (`base.py`) and declare explicit `EngineC
 |---|---|---|---|
 | **SQLite** | `sqlite.py` | `sqlite3` (stdlib) | `SQLITE_CAPABILITIES` (transactional DDL, savepoints, `qmark`/`named`) |
 | **PostgreSQL** | `postgres.py` (`PostgresEngineAdapter`) | `psycopg` (`psycopg[binary]`) | `POSTGRES_CAPABILITIES` (transactional DDL, savepoints, `numeric`, `plpgsql`) |
-| **Aurora** | Uses `PostgresEngineAdapter` / `MySqlEngineAdapter` | `psycopg` / `PyMySQL` | Aurora PostgreSQL & Aurora MySQL compatibility modes |
 | **MySQL** | `mysql.py` (`MySqlEngineAdapter`) | `PyMySQL` | `MYSQL_CAPABILITIES` (no transactional DDL, savepoints, `format`/`pyformat`) |
 | **MariaDB** | `mysql.py` (`MySqlEngineAdapter`) | `PyMySQL` | `MARIADB_CAPABILITIES` (no transactional DDL, savepoints, `format`/`pyformat`) |
 | **SQL Server** | `mssql.py` (`MssqlEngineAdapter`) | `pyodbc` (ODBC Driver 18) | `MSSQL_CAPABILITIES` (transactional DDL, savepoints, `qmark`) |
 | **Oracle** | `oracle.py` (`OracleEngineAdapter`) | `oracledb` (thin mode) | `ORACLE_CAPABILITIES` (no transactional DDL, `preview_rollback_safe=False`, `named`) |
 | **IBM Db2** | `db2.py` (`Db2EngineAdapter`) | `ibm_db` / `ibm_db_dbi` | `DB2_CAPABILITIES` (transactional DDL, savepoints, `qmark`) |
 | **Microsoft Access** | `access.py` (`AccessEngineAdapter`) | `pyodbc` (ACE/Jet ODBC) | `ACCESS_CAPABILITIES` (no transactional DDL, no savepoints, `qmark`) |
-| **Snowflake** | `snowflake.py` (`SnowflakeEngineAdapter`) | Static/surrogate (live connector pending) | `SNOWFLAKE_CAPABILITIES` (no transactional DDL, no savepoints, `qmark`/`numeric`) |
-
-*(Note: `clickhouse.py` and `duckdb.py` also exist in `src/unsql/engines/` from earlier roadmap phases.)*
 
 ## 4. Metadata, Introspection, and Connections
 

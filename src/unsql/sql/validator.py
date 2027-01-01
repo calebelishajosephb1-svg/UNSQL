@@ -130,8 +130,6 @@ def is_system_catalog_object(name: str) -> bool:
         "sysstat",
         "mysql",
         "performance_schema",
-        "snowflake",
-        "account_usage",
     }
     if low in system_schemas or base in system_schemas or schema_or_pkg in system_schemas:
         return True
@@ -162,8 +160,6 @@ def is_system_catalog_object(name: str) -> bool:
         "sysstat.",
         "mysql.",
         "performance_schema.",
-        "snowflake.",
-        "account_usage.",
     )
     if low.startswith(catalog_prefixes):
         return True

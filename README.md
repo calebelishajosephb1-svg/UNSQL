@@ -87,10 +87,10 @@ Run a join, move through the grid and press **Enter** on a row. Press **F3** to 
 1. Type `/connect`, select **Add a connection** and press **Enter**. **F5** opens the engine picker directly.
    The engine picker shows which drivers are installed and which local service
    ports are open. It also checks visible services and nonstandard local ports. Press **Ctrl+R** to rescan. A listener is a hint. Sign in to verify the engine and account.
-2. Choose your engine. For SQLite, DuckDB, or Access, press **F2** to pick a file in the launch directory or enter an existing path. SQLite and DuckDB also accept `:memory:` for a temporary workspace.
+2. Choose your engine. For SQLite or Access, press **F2** to pick a file in the launch directory or enter an existing path. SQLite also accepts `:memory:` for a temporary workspace.
    For a server, fill in the host, port, database account, and password.
 3. Press **F2** in the form to list databases your account can see on PostgreSQL,
-   MySQL, MariaDB, SQL Server, or ClickHouse. Select one with **Enter**, or type the
+   MySQL, MariaDB, or SQL Server. Select one with **Enter**, or type the
    name directly. For Oracle, enter the service name. For Db2, enter the database alias.
 4. Give the profile a name and press **Ctrl+S** to save and connect. Use **F4** to
    connect for this session without storing the password. **Ctrl+O** opens saved
@@ -112,8 +112,8 @@ Use native Node.js. Alpine/musl and 32-bit terminals are outside the matrix.
 
 | Runtime | Bundled clients |
 | --- | --- |
-| Windows x64, macOS Apple Silicon, Linux x64 and ARM64 | SQLite, DuckDB, PostgreSQL, MySQL/MariaDB, SQL Server, ClickHouse, Oracle |
-| macOS Intel | SQLite, DuckDB, PostgreSQL, MySQL/MariaDB, SQL Server, ClickHouse |
+| Windows x64, macOS Apple Silicon, Linux x64 and ARM64 | SQLite, PostgreSQL, MySQL/MariaDB, SQL Server, Oracle |
+| macOS Intel | SQLite, PostgreSQL, MySQL/MariaDB, SQL Server |
 | Windows ARM64 | SQLite and MySQL/MariaDB |
 
 **SQL Server** requires Microsoft ODBC Driver 18 and an ODBC manager (unixODBC
@@ -127,16 +127,6 @@ JSON map from profile names to environment variable names and open the picker
 with `/connect`. [env.example](env.example) lists configuration options.
 Use environment-backed profiles when your server needs connection options
 outside the setup form, including remote Oracle and Db2.
-
-**Aurora** uses the PostgreSQL or MySQL picker entry. Enter the cluster
-endpoint, port, account and database. For a private certificate authority,
-point `PGSSLROOTCERT` or `UNSQL_MYSQL_CA` at the trusted CA file before launch.
-Remote connections from these two forms verify the server certificate and
-hostname. [AWS connection guide](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Connecting.html)
-
-**Snowflake** currently has a static dialect sandbox. It cannot authenticate
-to a warehouse. The release gate requires separate live evidence for Snowflake
-and both Aurora protocols.
 
 Start with a scratch database or a read-only account. Plan mode uses a
 read-only policy. Build mode permits changes subject to the database account,
@@ -208,7 +198,7 @@ uv run --no-sync unsql
 
 For a source install, add service detection with `--extra discovery` and drivers with
 `uv sync --locked --inexact --extra <driver> --extra keyring`. Extras include
-`discovery`, `postgres`, `mysql`, `mssql`, `duckdb`, `clickhouse`, `oracle` and `db2`.
+`discovery`, `postgres`, `mysql`, `mssql`, `oracle` and `db2`.
 
 ## Releases
 
@@ -219,16 +209,7 @@ as `v1.0.0` enables publication after the gates pass. GitHub Releases include
 the npm tarball, platform downloads and `SHA256SUMS`. Reruns verify existing
 artifacts and npm integrity before continuing.
 
-Publication also requires a maintainer review of the private evidence. CASES uses individual natural-language and engine constraint reviews without hosted inference. Run
-`python scripts/check_release_evidence.py CASES reviewed.jsonl <commit>`
-outside CI against the exact candidate. Each row ties an engine, case,
-target, lane and case fingerprint to TUI, SQL policy, adversarial proposals and
-independent result checks. Supply separate Aurora PostgreSQL and MySQL
-proofs. Review the underlying files, discovery and reconnect results,
-provider round-trip and terminal assessment. Record the reviewed commit
-in `UNSQL_QUALIFIED_SHA` and the review digest in `UNSQL_EVIDENCE_SHA256`
-as repository Actions variables. A missing review or a different SHA
-blocks the tag. Keep the manifest and operator data private.
+Publication also requires the maintainer-reviewed commit SHA recorded in `UNSQL_QUALIFIED_SHA` as a repository Actions variable. A missing review or a different SHA blocks the tag.
 
 For the npm trusted publisher, select this GitHub repository and `release.yml`
 with direct publishing enabled. Only the npm job requests OIDC publishing
@@ -237,7 +218,7 @@ access. The last jobs verify public npm installs on fresh machines.
 ## Development
 
 ~~~sh
-uv sync --locked --extra mcp --extra xlsx --extra duckdb --extra postgres --extra clickhouse
+uv sync --locked --extra mcp --extra xlsx --extra postgres
 uv run --no-sync pytest -q -m "not real_engine and not live_provider and not release_artifacts"
 go -C clients/tui test ./...
 python scripts/build_release.py

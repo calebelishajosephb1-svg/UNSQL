@@ -21,13 +21,12 @@ def test_inventory_preserves_nonstandard_ports_without_confusing_driver_and_serv
     monkeypatch.setattr(
         discovery, "_inventory", lambda: ({"postgres": {5439}, "mariadb": {3306}}, {"oracle"})
     )
-    monkeypatch.setattr(discovery, "_listens", lambda port: port in {3306, 8123})
+    monkeypatch.setattr(discovery, "_listens", lambda port: port == 3306)
     monkeypatch.setattr(discovery, "_driver_status", lambda _engine, _driver: (True, ""))
     actual = {x["engine"]: x for x in discover_local()}
     assert actual["postgres"]["port"] == 5439 and actual["postgres"]["listener"]
     assert actual["mariadb"]["listener"] and not actual["mysql"]["listener"]
     assert actual["oracle"]["server_detected"] and not actual["oracle"]["listener"]
-    assert actual["clickhouse"]["listener"] and not actual["clickhouse"]["server_detected"]
     assert actual["sqlite"]["installed"]
 
 
@@ -132,7 +131,6 @@ def test_postgres_ca_can_only_fill_the_root_cert_property(monkeypatch):
     ("engine", "names"),
     [
         ("sqlite", ["cool stock.sqlite", "report.DB", "unit.db3"]),
-        ("duckdb", ["example.duckdb"]),
         ("access", ["test.accdb", "test.mdb"]),
     ],
 )
@@ -142,7 +140,7 @@ def test_browse_local_databases_is_explicit_shallow_and_does_not_open_files(
     monkeypatch.chdir(tmp_path)
     nested = tmp_path / "nested.db"
     nested.mkdir()
-    for file in ("cool stock.sqlite", "report.DB", "unit.db3", ".private.db", "example.duckdb",
+    for file in ("cool stock.sqlite", "report.DB", "unit.db3", ".private.db",
                  "test.accdb", "test.mdb", "sql.txt", "nested.db/excluded.db"):
         (tmp_path / file).touch()
     open_adapter = Mock()

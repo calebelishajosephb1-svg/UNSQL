@@ -331,7 +331,6 @@ scalar = [
     "vec_distance_euclidean",
     "xxh3",
     "xxh32",
-    "aurora_version",
 ]
 aggregate = [
     "any_value",

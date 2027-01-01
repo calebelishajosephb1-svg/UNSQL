@@ -96,11 +96,6 @@ def test_postgres_driver_input_does_not_become_a_public_identity():
         scratch.disconnect()
 
 
-def test_live_snowflake_locator_must_not_open_a_simulator():
-    with pytest.raises(ConfigurationError, match="live Snowflake"):
-        _create_default_adapter("snowflake://server/database")
-
-
 def test_setup_opens_trusted_picker_and_stops_before_planning(tmp_path):
     gateway = ExecutionGateway(_create_default_adapter(":memory:"))
     service = AppService(gateway=gateway, user_data_dir=tmp_path)

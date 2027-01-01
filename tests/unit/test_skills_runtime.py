@@ -73,11 +73,11 @@ def test_irrelevant_skills_are_not_loaded() -> None:
     manager = SkillManager()
     manager.register_skill(
         SkillManifest(
-            name="clickhouse_aggregations",
-            description="ClickHouse vectorized aggregations and engines",
-            tags=["clickhouse", "aggregates"],
-            engines=["clickhouse"],
-            body="Use SummingMergeTree for pre-aggregating metrics.",
+            name="oracle_analytics",
+            description="Oracle analytic window functions",
+            tags=["oracle", "analytics"],
+            engines=["oracle"],
+            body="Use LISTAGG for string aggregation.",
         )
     )
     manager.register_skill(
@@ -96,7 +96,7 @@ def test_irrelevant_skills_are_not_loaded() -> None:
         engine="postgresql",
     )
 
-    # Neither SQLite JSON nor ClickHouse aggregates match Postgres or query
+    # Neither SQLite JSON nor Oracle analytics match Postgres or query
     assert len(resolved) == 0
 
 

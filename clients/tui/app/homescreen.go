@@ -29,9 +29,9 @@ func formatEngineTarget(m Model) (string, color.Color, string) {
 
 	name := map[string]string{
 		"oracle": "Oracle", "sqlite": "SQLite", "postgres": "PostgreSQL",
-		"mysql": "MySQL", "mariadb": "MariaDB", "duckdb": "DuckDB",
-		"mssql": "SQL Server", "db2": "IBM Db2", "clickhouse": "ClickHouse",
-		"snowflake": "Snowflake", "access": "Microsoft Access",
+		"mysql": "MySQL", "mariadb": "MariaDB",
+		"mssql": "SQL Server", "db2": "IBM Db2",
+		"access": "Microsoft Access",
 	}[strings.ToLower(m.EngineName)]
 	if name == "" {
 		name = strings.TrimSpace(m.EngineName)

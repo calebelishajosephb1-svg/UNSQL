@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 # Allowed profiles across roadmap phases
-VALID_PROFILES = {"core", "mssql", "db2", "clickhouse"}
+VALID_PROFILES = {"core", "mssql", "db2"}
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_FILE = REPO_ROOT / "tests" / "docker" / "compose.yaml"

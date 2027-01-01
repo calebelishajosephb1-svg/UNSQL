@@ -71,8 +71,6 @@ def load_denied_constructs(dialect: str) -> DeniedConstructs:
         key = "tsql"
     elif normalized in ("db2", "ibm_db2", "db2luw"):
         key = "db2"
-    elif normalized in ("snowflake",):
-        key = "snowflake"
     else:
         key = normalized
 
@@ -708,8 +706,6 @@ class OutlineAnalyzer:
             return self._analyze_mysql(sql)
         if norm_dialect in ("db2", "ibm_db2", "db2luw"):
             return self._analyze_db2(sql)
-        if norm_dialect in ("snowflake",):
-            return self._analyze_snowflake(sql)
         if norm_dialect in ("mssql", "sqlserver", "tsql"):
             return self._analyze_tsql(sql)
 

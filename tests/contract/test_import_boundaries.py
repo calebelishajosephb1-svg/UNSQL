@@ -65,8 +65,6 @@ CONCRETE_ENGINES = {
     "oracle",
     "mssql",
     "db2",
-    "clickhouse",
-    "duckdb",
 }
 
 

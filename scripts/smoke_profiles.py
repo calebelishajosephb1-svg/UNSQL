@@ -28,7 +28,6 @@ from unsql.workflow.app_service import AppService
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {
     "core": ("postgres", "mysql", "mariadb"),
-    "clickhouse": ("clickhouse",),
     "mssql": ("mssql",),
     "db2": ("db2",),
 }

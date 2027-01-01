@@ -274,7 +274,7 @@ def test_split_preserves_comments_and_semicolons_inside_literals() -> None:
 
 @pytest.mark.parametrize(
     "dialect",
-    ["sqlite", "postgres", "mysql", "mariadb", "oracle", "mssql", "db2", "snowflake"],
+    ["sqlite", "postgres", "mysql", "mariadb", "oracle", "mssql", "db2", "access"],
 )
 def test_script_split_retains_literal_content_across_dialects(dialect: str) -> None:
     sql = "SELECT 'first;value' AS label; SELECT 'second' AS label"
@@ -370,17 +370,6 @@ def test_programmable_tokenizer_error_does_not_echo_source_in_traceback() -> Non
         parse_statement(sql, "sqlite")
     trace = "".join(traceback.format_exception(exc.type, exc.value, exc.tb))
     assert "syntheticprivatevalue" not in trace
-
-
-def test_function_analysis_does_not_log_unsupported_generator_arguments(caplog) -> None:
-    marker = "synthetic-private-payload"
-    statement = "SELECT LOG(5, 'synthetic-private-payload')"
-    with caplog.at_level(logging.DEBUG):
-        parsed = parse_statement(statement, dialect="clickhouse")
-        with pytest.raises(ValidationError, match="function identity") as exc:
-            analyze_statement(parsed, dialect="clickhouse")
-    assert marker not in str(exc.value)
-    assert marker not in caplog.text
 
 
 def test_unrenderable_qualified_function_is_not_downgraded_to_unqualified(monkeypatch) -> None:

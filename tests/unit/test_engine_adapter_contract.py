@@ -214,9 +214,8 @@ def test_sqlite_import_does_not_preload_optional_database_clients():
         [
             sys.executable, "-c",
             "import sys; from unsql.engines import SqliteEngineAdapter; "
-            "assert not {'unsql.engines.postgres', 'unsql.engines.oracle', "
-            "'unsql.engines.duckdb'}.intersection(sys.modules); "
-            "from unsql.engines import DuckDBEngineAdapter, PostgresEngineAdapter, OracleEngineAdapter",
+            "assert not {'unsql.engines.postgres', 'unsql.engines.oracle'}.intersection(sys.modules); "
+            "from unsql.engines import PostgresEngineAdapter, OracleEngineAdapter",
         ],
         check=True,
     )

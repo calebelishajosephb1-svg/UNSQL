@@ -109,17 +109,15 @@ def collect_doctor_report(base_data_dir: Path | None = None) -> DoctorReport:
     audit_dir = user_data / "audit"
     export_dir = user_data / "exports"
 
-    # 1. Driver diagnostics across all 10 engines
+    # 1. Driver diagnostics across all 8 engines
     drivers = [
         _check_driver("sqlite", "sqlite3"),
-        _check_driver("duckdb", "duckdb"),
         _check_driver("postgres", "psycopg"),
         _check_driver("managed_postgres", "psycopg"),
         _check_driver("mysql", "pymysql"),
         _check_driver("oracle", "oracledb"),
         _check_driver("mssql", "pyodbc"),
         _check_driver("db2", "ibm_db"),
-        _check_driver("clickhouse", "clickhouse_connect"),
     ]
 
     # 2. Directory checks

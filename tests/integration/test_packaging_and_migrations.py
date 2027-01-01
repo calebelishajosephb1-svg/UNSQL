@@ -144,7 +144,5 @@ def test_license_compliance_all_free_software() -> None:
     assert "oracle" in extras
     assert "mssql" in extras
     assert "db2" in extras
-    assert "clickhouse" in extras
-    assert "duckdb" in extras
     assert "mcp" in extras
     assert "keyring" in extras

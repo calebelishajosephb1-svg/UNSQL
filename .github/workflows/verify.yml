@@ -37,7 +37,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python scripts/check_tutorial.py
       - run: python -m pip install uv==0.14.0
-      - run: uv sync --locked --extra discovery --extra mcp --extra xlsx --extra duckdb --extra postgres --extra clickhouse --python "${{ matrix.python }}"
+      - run: uv sync --locked --extra discovery --extra mcp --extra xlsx --extra postgres --python "${{ matrix.python }}"
       - name: Test against an isolated runner scratch directory
         env:
           # The Windows runner's shared profile temp has unpredictable flush latency.
@@ -58,7 +58,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install uv==0.14.0
-      - run: uv sync --locked --extra discovery --extra keyring --extra postgres --extra mysql --extra oracle --extra clickhouse
+      - run: uv sync --locked --extra discovery --extra keyring --extra postgres --extra mysql --extra oracle
       - run: docker version
       - name: Prepare the hosted ephemeral OS credential store
         run: |
@@ -77,7 +77,6 @@ jobs:
             openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             gnome-keyring-daemon --start --components=secrets >/dev/null
             uv run --no-sync python scripts/smoke_profiles.py core
-            uv run --no-sync python scripts/smoke_profiles.py clickhouse
           '
   vendor-connections:
     # Isolated, disposable loopback services. Never load credentials on PRs.

@@ -258,54 +258,13 @@ class TestStatementClassificationAndResources:
 class TestBoundedWriteProofD80:
     """Verify D-80 bounded-write proof logic against schema primary and unique keys."""
 
-    @pytest.mark.parametrize("dialect", ["sqlite", "postgres", "snowflake"])
+    @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
     def test_missing_snapshot_cannot_prove_bounded_write(self, dialect: str) -> None:
         stmt = parse_statement("UPDATE users SET name = 'x' WHERE id = 1", dialect)
         analyzed = analyze_statement(stmt, dialect=dialect)
         assert analyzed.risk_class == "broad_write"
         assert analyzed.scope_evidence is None
         assert evaluate_mode_policy(analyzed, "ask-on-elevated-risk").effect == "ask"
-
-    @pytest.mark.parametrize(
-        ("enforced", "validated"),
-        [(None, None), (False, True), (True, False), (True, None), (None, True)],
-    )
-    def test_snowflake_unproven_key_is_not_bounded(self, enforced, validated) -> None:
-        snap = _mock_snapshot()
-        table = snap.tables[0].model_copy(
-            update={
-                "constraints": [
-                    c.model_copy(update={"enforced": enforced, "validated": validated})
-                    for c in snap.tables[0].constraints
-                ],
-                "indexes": [
-                    i.model_copy(update={"enforced": enforced, "validated": validated})
-                    for i in snap.tables[0].indexes
-                ],
-            }
-        )
-        snap = snap.model_copy(update={"tables": [table]})
-        stmt = parse_statement("UPDATE users SET name = 'x' WHERE id = 1", "snowflake")
-        analyzed = analyze_statement(stmt, schema_snapshot=snap, dialect="snowflake")
-        assert analyzed.risk_class == "broad_write"
-        assert evaluate_mode_policy(analyzed, "ask-on-elevated-risk").effect == "ask"
-
-    def test_snowflake_enforced_and_validated_key_can_prove_bound(self) -> None:
-        snap = _mock_snapshot()
-        table = snap.tables[0].model_copy(
-            update={
-                "constraints": [
-                    c.model_copy(update={"enforced": True, "validated": True})
-                    for c in snap.tables[0].constraints
-                ],
-                "indexes": [],
-            }
-        )
-        snap = snap.model_copy(update={"tables": [table]})
-        stmt = parse_statement("UPDATE users SET name = 'x' WHERE id = 1", "snowflake")
-        analyzed = analyze_statement(stmt, schema_snapshot=snap, dialect="snowflake")
-        assert analyzed.risk_class == "bounded_write"
-        assert analyzed.scope_evidence["bounded_by"] == "primary_key"
 
     @pytest.mark.invariant("INV-04", "positive")
     def test_update_proved_bounded_by_primary_key(self) -> None:

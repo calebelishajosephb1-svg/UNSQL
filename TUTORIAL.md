@@ -59,12 +59,12 @@ Type /connect, choose a profile or choose Add. F4 keeps a new login for this ses
 
 ### Connecting to a server
 
-Select a driver and enter host, port, account and password in the form. The picker checks common loopback ports. A listening port is a hint. You still need valid credentials and access. **F2** requests a catalog from PostgreSQL, MySQL, MariaDB, SQL Server or ClickHouse. Pick an accessible database, or type its name. For Oracle use a service name. For Db2 use an alias. Press **Esc** to go back. The wizard has no general network scan.
+Select a driver and enter host, port, account and password in the form. The picker checks common loopback ports. A listening port is a hint. You still need valid credentials and access. **F2** requests a catalog from PostgreSQL, MySQL, MariaDB or SQL Server. Pick an accessible database, or type its name. For Oracle use a service name. For Db2 use an alias. Press **Esc** to go back. The wizard has no general network scan.
 
 **Ctrl+S** uses the system credential store for a server login and saves an opaque reference locally. On Linux use an unlocked desktop secret service. A vault error means you can use **F4** for the current session. Keep the password out of the slash input, shell arguments and logs. For TLS options or a nonstandard setup, point a named profile to an environment variable using `UNSQL_CONNECTION_PROFILES`. See [the driver matrix](README.md#platforms) for system requirements and architecture exclusions.
 
 The last saved database reopens on launch. Use `/disconnect` to stop reconnecting.
-For SQLite, DuckDB and Access, **F2** lists up to 200 matching filenames in the current directory. It skips hidden dot files, symlinks and nested folders. Pick one with Enter. UNSQL opens it only when you connect.
+For SQLite and Access, **F2** lists up to 200 matching filenames in the current directory. It skips hidden dot files, symlinks and nested folders. Pick one with Enter. UNSQL opens it only when you connect.
 
 If you moved a database file, press **F5** and choose the file again.
 

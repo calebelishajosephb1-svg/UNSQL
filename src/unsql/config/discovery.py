@@ -22,7 +22,6 @@ SERVER_NAMES = {
     "mssql": ("sqlservr",),
     "oracle": ("tnslsnr",),
     "db2": ("db2sysc", "db2syscs"),
-    "clickhouse": ("clickhouse-server", "clickhouse"),
 }
 SERVICES = {
     "oracle": r"oracle.+tnslistener.*|oracleservice.+",
@@ -31,7 +30,6 @@ SERVICES = {
     "mysql": r"mysql\d*",
     "mariadb": r"mariadb\d*",
     "db2": r"db2(?:[-_ ].+)?",
-    "clickhouse": r"clickhouse-server",
 }
 
 

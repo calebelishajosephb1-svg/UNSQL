@@ -23,8 +23,6 @@ SUITES = {
     "sql-server": ("SQL Server", "MS", 210),
     "db2": ("IBM Db2", "DB", 199),
     "access": ("Microsoft Access", "AC", 186),
-    "snowflake": ("Snowflake", "SN", 1215),
-    "aurora": ("Amazon Aurora", "AU", 3157),
 }
 BLOCK = re.compile(
     r"^### ([A-Z]+-\d+) · ([^\n]+)\n\n> ([^\n]+)\n\n\*\*Check\.\*\* ([^\n]+)$",

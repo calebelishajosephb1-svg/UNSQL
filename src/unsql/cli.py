@@ -420,68 +420,6 @@ def _create_default_adapter(db_path: str | None) -> EngineAdapter:
         adapter.connect()
         return adapter
 
-    if scheme == "duckdb" and separator:
-        from unsql.engines.duckdb import DuckDBEngineAdapter, parse_duckdb_dsn
-
-        duckdb_cfg = parse_duckdb_dsn(target_db)
-        adapter = DuckDBEngineAdapter(duckdb_cfg.to_connection_context(), duckdb_cfg)
-        adapter.connect()
-        return adapter
-
-    if scheme in {"clickhouse", "clickhousedb"} and separator:
-        from unsql.engines.clickhouse import ClickHouseEngineAdapter, parse_clickhouse_dsn
-
-        clickhouse_cfg = parse_clickhouse_dsn(target_db)
-        ctx = ConnectionContext(
-            connection_id=ConnectionID.generate().value,
-            engine="clickhouse",
-            server_version="",
-            database_name=clickhouse_cfg.database,
-            schema_name=clickhouse_cfg.database,
-            role_name=clickhouse_cfg.user,
-            read_only=False,
-            policy_set_id="pol_default",
-            capabilities=ConnectionCapabilities(
-                transactional_ddl=False, savepoints=False, cancellation=True,
-                preview_rollback_safe=False, write_observation=True,
-            ),
-            secret_references={},
-        )
-        adapter = ClickHouseEngineAdapter(ctx, clickhouse_cfg)
-        adapter.connect()
-        return adapter
-
-    # Snowflake detection
-    if target_db.startswith("snowflake://") and target_db != "snowflake://static":
-        raise ConfigurationError(
-            "A live Snowflake connection is unavailable. Use snowflake://static for an isolated simulation.",
-            error_code=ErrorCode.CONFIG_INVALID,
-        )
-    if target_db == "snowflake://static":
-        from unsql.engines.snowflake import SnowflakeEngineAdapter  # noqa: PLC0415
-
-        ctx = ConnectionContext(
-            connection_id=ConnectionID.generate().value,
-            engine="snowflake",
-            server_version="simulated",
-            database_name="static (SQLite simulation)",
-            schema_name="PUBLIC",
-            role_name="default",
-            read_only=False,
-            policy_set_id="pol_default",
-            capabilities=ConnectionCapabilities(
-                transactional_ddl=False,
-                savepoints=False,
-                cancellation=True,
-                preview_rollback_safe=False,
-                write_observation=True,
-            ),
-            secret_references={},
-        )
-        adapter = SnowflakeEngineAdapter(ctx)
-        adapter.connect()
-        return adapter
-
     if scheme == "sqlite" and separator:
         target_db = target_db.split("://", 1)[1]
     elif separator and len(scheme) > 1:

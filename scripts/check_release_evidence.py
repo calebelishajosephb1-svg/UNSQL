@@ -22,7 +22,6 @@ else:
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 VERDICTS = ("intent", "engine_path", "sql_policy", "independent_check", "bad_proposals")
-COMPATIBLE = ("aurora-mysql", "aurora-postgresql")
 
 
 def artifact(folder: Path, digest: str) -> None:
@@ -48,10 +47,9 @@ def qualify(suites, manifest: Path, revision: str) -> str:  # noqa: PLR0912, PLR
     proofs = set()
     tally = Counter()
     expected = {
-        (engine, code, lane)
+        (engine, code, engine)
         for engine, cases in suites.items()
         for code in cases
-        for lane in (COMPATIBLE if engine == "aurora" else (engine,))
     }
     with manifest.open("rb") as source:
         for index, line in enumerate(source, 1):

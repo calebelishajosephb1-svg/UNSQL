@@ -26,9 +26,6 @@ from unsql.sql.parser import parse_statement
             "select",
             "read",
         ),
-        # Aurora (PostgreSQL and MySQL lanes)
-        ("aurora", "SELECT aurora_replica_status();", "select", "read"),
-        ("aurora_mysql", "SELECT aurora_version();", "select", "read"),
         # MySQL
         (
             "mysql",
@@ -81,10 +78,6 @@ from unsql.sql.parser import parse_statement
             "bounded_write",
         ),
         ("db2", "SELECT DAYS_BETWEEN(d2, d1), COMPARE_DECFLOAT(a, b) FROM mb_db_dec;", "select", "read"),
-        # Snowflake
-        ("snowflake", "SELECT * FROM t1 ASOF JOIN t2 MATCH_CONDITION (t1.ts >= t2.ts) ON t1.id = t2.id;", "select", "read"),
-        ("snowflake", "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn FROM t QUALIFY rn = 1;", "select", "read"),
-        ("snowflake", "SELECT t.id, f.value FROM mb_sn_var t, LATERAL FLATTEN(INPUT => t.arr, OUTER => TRUE) f;", "select", "read"),
         # Access
         ("access", "TRANSFORM SUM(amt) SELECT acct FROM mb_ac_x GROUP BY acct PIVOT mth IN ('Jan','Feb','Mar');", "select", "read"),
         ("access", "SELECT IIf(x > 0, 1, 0), Switch(x = 1, 'A', x = 2, 'B') FROM mb_ac_iif;", "select", "read"),
@@ -104,9 +97,7 @@ def test_native_dialect_constructs_supported(
     ("dialect", "sql"),
     [
         ("postgres", "SELECT aws_s3.table_import_from_s3('t','','','b','k','r');"),
-        ("aurora", "SELECT aws_lambda.invoke('arn:aws:lambda:us-east-1:123:function:fn', '{}');"),
         ("mysql", "SELECT GET_LOCK('mb_lock', 5);"),
-        ("snowflake", "SELECT SNOWFLAKE.CORTEX.COMPLETE('mixtral', 'hi');"),
         ("access", "SELECT MsgBox('hi') FROM mb_ac_x;"),
         ("sqlite", "SELECT sqlite_log(1, 'hi');"),
         ("mssql", "SELECT APPLOCK_TEST('public', 'res', 'Exclusive', 'Transaction');"),
@@ -131,14 +122,11 @@ def test_verifier_quote_identifier_all_engines() -> None:
 
     assert _quote_identifier("dbo.orders", "mssql") == "[dbo].[orders]"
     assert _quote_identifier("orders", "access") == "[orders]"
-    assert _quote_identifier("public.orders", "snowflake") == '"PUBLIC"."ORDERS"'
     assert _quote_identifier("hr.orders", "oracle") == '"HR"."ORDERS"'
     assert _quote_identifier("s1.orders", "db2") == '"S1"."ORDERS"'
     assert _quote_identifier("orders", "mysql") == "`orders`"
     assert _quote_identifier("orders", "mariadb") == "`orders`"
-    assert _quote_identifier("orders", "aurora_mysql") == "`orders`"
     assert _quote_identifier("orders", "postgres") == '"orders"'
-    assert _quote_identifier("orders", "aurora") == '"orders"'
     assert _quote_identifier("orders", "sqlite") == '"orders"'
 
 
@@ -155,6 +143,6 @@ def test_transaction_schema_projection_all_engines() -> None:
         triggers=[],
         routines=[],
     )
-    for dialect in ("sqlite", "postgres", "aurora", "mysql", "mariadb", "aurora_mysql", "mssql", "oracle", "db2", "access", "snowflake"):
+    for dialect in ("sqlite", "postgres", "mysql", "mariadb", "mssql", "oracle", "db2", "access"):
         proj = project_schema_after_statement(base, "CREATE TABLE mb_proj (id INT PRIMARY KEY, name VARCHAR(50));", dialect=dialect)
         assert any(t.name.lower() == "mb_proj" for t in proj.tables), f"Projection failed for {dialect}"

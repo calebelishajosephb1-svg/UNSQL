@@ -7,12 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 from unsql.engines.base import EngineAdapter, EngineHealth
 from unsql.engines.capabilities import (
-    DUCKDB_CAPABILITIES,
     MANAGED_POSTGRES_CAPABILITIES,
     MYSQL_CAPABILITIES,
     ORACLE_CAPABILITIES,
     POSTGRES_CAPABILITIES,
-    SNOWFLAKE_CAPABILITIES,
     SQLITE_CAPABILITIES,
     EngineCapabilities,
     ParameterStyle,
@@ -46,7 +44,6 @@ __all__ = [
     "DEFAULT_LIMITS",
     "DEFAULT_MAX_CELL_BYTES",
     "DEFAULT_MAX_ROWS",
-    "DUCKDB_CAPABILITIES",
     "HARD_MAX_CELL_BYTES",
     "HARD_MAX_ROWS",
     "MANAGED_POSTGRES_CAPABILITIES",
@@ -55,12 +52,8 @@ __all__ = [
     "POSTGRES_BOOTSTRAP_READONLY_STATEMENTS",
     "POSTGRES_BOOTSTRAP_STATEMENTS",
     "POSTGRES_CAPABILITIES",
-    "SNOWFLAKE_CAPABILITIES",
     "SQLITE_CAPABILITIES",
     "ConnectionGuidance",
-    "DuckDBConnectionConfig",
-    "DuckDBDiagnostics",
-    "DuckDBEngineAdapter",
     "EngineAdapter",
     "EngineCapabilities",
     "EngineHealth",
@@ -74,7 +67,6 @@ __all__ = [
     "SchemaDriftReport",
     "SqliteEngineAdapter",
     "detect_schema_drift",
-    "diagnose_duckdb_driver",
     "format_cell_value",
     "format_execution_rows",
     "generate_connection_guidance",
@@ -82,7 +74,6 @@ __all__ = [
     "generate_pg_restore_guidance",
     "generate_pgpass_entry",
     "introspect_sqlite",
-    "parse_duckdb_dsn",
     "parse_managed_pg_dsn",
     "parse_oracle_dsn",
 ]
@@ -91,13 +82,6 @@ __all__ = [
 # Importing the common engine contract must not initialize every optional
 # client library. Keep the public package-level imports for existing callers.
 if TYPE_CHECKING:
-    from unsql.engines.duckdb import (
-        DuckDBConnectionConfig,
-        DuckDBDiagnostics,
-        DuckDBEngineAdapter,
-        diagnose_duckdb_driver,
-        parse_duckdb_dsn,
-    )
     from unsql.engines.oracle import OracleEngineAdapter, parse_oracle_dsn
     from unsql.engines.postgres import (
         POSTGRES_BOOTSTRAP_READONLY_STATEMENTS,
@@ -109,11 +93,6 @@ if TYPE_CHECKING:
     )
 
 _OPTIONAL_ENGINES = {
-    "DuckDBConnectionConfig": "duckdb",
-    "DuckDBDiagnostics": "duckdb",
-    "DuckDBEngineAdapter": "duckdb",
-    "diagnose_duckdb_driver": "duckdb",
-    "parse_duckdb_dsn": "duckdb",
     "OracleEngineAdapter": "oracle",
     "parse_oracle_dsn": "oracle",
     "POSTGRES_BOOTSTRAP_READONLY_STATEMENTS": "postgres",

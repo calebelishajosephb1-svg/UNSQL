@@ -30,7 +30,6 @@ class EngineOption:
 
 ENGINES = {
     "sqlite": EngineOption("SQLite", "sqlite3"),
-    "duckdb": EngineOption("DuckDB", "duckdb"),
     "postgres": EngineOption(
         "PostgreSQL", "psycopg", 5432,
         "SELECT datname AS database_name FROM pg_catalog.pg_database "
@@ -52,16 +51,11 @@ ENGINES = {
         "WHERE state = 0 AND HAS_DBACCESS(name) = 1 ORDER BY name",
         "master",
     ),
-    "clickhouse": EngineOption(
-        "ClickHouse", "clickhouse_connect", 8123,
-        "SELECT name AS database_name FROM system.databases ORDER BY name",
-        "unsql_test_db",
-    ),
     "oracle": EngineOption("Oracle", "oracledb", 1521, initial_database="FREEPDB1"),
     "db2": EngineOption("IBM Db2", "ibm_db", 50000),
     "access": EngineOption("Microsoft Access", "pyodbc"),
 }
-_PROBE_PORTS = (5432, 3306, 3307, 1433, 8123, 1521, 50000)
+_PROBE_PORTS = (5432, 3306, 3307, 1433, 1521, 50000)
 _ALIAS = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}\Z")
 _HOST = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?\Z")
 _VAULT_SERVICE = "UNSQL database connections"
@@ -85,19 +79,15 @@ class ConnectionDraft(BaseModel):
         _require_driver(self.engine, option)
         database = self.database.strip()
         if not option.port:
-            if database == ":memory:" and self.engine in {"sqlite", "duckdb"}:
-                return "duckdb://" + database if self.engine == "duckdb" else database
+            if database == ":memory:" and self.engine == "sqlite":
+                return database
             path = Path(database).expanduser().resolve()
             if not database or not path.is_file():
                 raise ConnectionSetupError("Enter an existing database file, or use :memory: for a scratch session.")
-            if path.suffix.casefold() in {".duckdb", ".ddb"} and self.engine == "sqlite":
-                raise ConnectionSetupError("Select DuckDB for that file.")
             if self.engine == "access":
                 if path.suffix.lower() not in {".accdb", ".mdb"}:
                     raise ConnectionSetupError("Select an .accdb or .mdb file.")
                 return f"access://{path.as_posix()}"
-            if self.engine == "duckdb":
-                return "duckdb://" + str(path)
             if path.suffix.lower() in {".accdb", ".mdb"}:
                 raise ConnectionSetupError("Select Microsoft Access for that file.")
             return "sqlite://" + str(path)
@@ -139,9 +129,6 @@ class ConnectionDraft(BaseModel):
                 parameters += "&sslmode=verify-full&sslrootcert=" + quote(root, safe="")
         elif self.engine == "mssql" and not local:
             parameters = "?trust_server_certificate=false"
-        elif self.engine == "clickhouse" and not local:
-            port = self.port or 8443
-            parameters = "?secure=true"
         elif self.engine in {"mysql", "mariadb"} and not local:
             parameters = "?tls=verify-full"
         elif self.engine in {"oracle", "db2"} and not local:

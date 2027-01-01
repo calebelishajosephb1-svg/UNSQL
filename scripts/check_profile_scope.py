@@ -30,7 +30,7 @@ def provision(directory: Path, engine: str):
     """The test oracle owns synthetic identity markers. Never open operator files."""
     if engine == "access" and sys.platform != "win32":
         raise RuntimeError("Use the native Windows ACE provider for Access.")
-    ext = {"access": ".accdb", "sqlite": ".sqlite", "duckdb": ".duckdb"}[engine]
+    ext = {"access": ".accdb", "sqlite": ".sqlite"}[engine]
     targets = {name: directory / (name + ext) for name in ("db1", "db2", "db3")}
     for alias, path in targets.items():
         if path.exists():
@@ -64,13 +64,7 @@ try {
                 env=dict(os.environ, UNSQL_ACE_FIXTURE=str(path), UNSQL_PROBE_ALIAS=alias),
             )
         else:
-            if engine == "duckdb":
-                import duckdb  # noqa: PLC0415 - optional native engine
-
-                connect = duckdb.connect
-            else:
-                connect = sqlite3.connect
-            with closing(connect(str(path))) as conn:
+            with closing(sqlite3.connect(str(path))) as conn:
                 conn.execute("CREATE TABLE identity_probe (marker TEXT NOT NULL)")
                 conn.execute("INSERT INTO identity_probe VALUES (?)", (alias,))
                 conn.commit()
@@ -171,7 +165,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--engine", choices=("sqlite", "access", "duckdb"), default="sqlite")
+    parser.add_argument("--engine", choices=("sqlite", "access"), default="sqlite")
     args = parser.parse_args()
     logging.getLogger("sqlglot").setLevel(logging.ERROR)
     index = inventory(args.directory)
