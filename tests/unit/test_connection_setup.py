@@ -133,3 +133,63 @@ def test_credentials_are_not_model_names(monkeypatch):
     assert resolve_provider_for_model("test/local-model") is not None
     assert resolve_provider_for_model("sk-" + "x" * 40) is None
     assert resolve_provider_for_model("db://user@localhost") is None
+
+
+def test_oracle_privileged_user_and_driver_errors_are_specific_and_redacted() -> None:
+    from unsql.domain.errors import EngineError, ErrorCode
+    from unsql.domain.redaction import Redactor
+    from unsql.engines.oracle import parse_oracle_dsn
+    from unsql.uiserver.server import _format_connection_error
+
+    secret = sample("password", 24)
+    draft = ConnectionDraft(
+        engine="oracle",
+        host="localhost",
+        port=1521,
+        user="system",
+        database="FREEPDB1",
+        password=secret,
+    )
+    locator = draft.locator()
+    assert locator.endswith("/FREEPDB1")
+
+    with pytest.raises(EngineError) as exc_info:
+        parse_oracle_dsn(locator)
+    assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
+
+    redactor = Redactor()
+    redactor.add_secret(secret)
+    formatted_policy = _format_connection_error(exc_info.value, redactor)
+    assert "ERR_POLICY_DENIED" in formatted_policy
+    assert "system" in formatted_policy
+    assert secret not in formatted_policy
+
+    ora_exc = EngineError(
+        message=(
+            f"Oracle connection failed: ORA-01017: invalid credential for "
+            f"oracle://app_user:{secret}@localhost:1521/FREEPDB1\nTraceback: internal"
+        ),
+        error_code=ErrorCode.ENGINE_CONNECT_FAILED,
+    )
+    formatted_ora = _format_connection_error(ora_exc, redactor)
+    assert formatted_ora.startswith("ERR_ENGINE_CONNECT_FAILED (ORA-01017):")
+    assert secret not in formatted_ora
+    assert "Traceback" not in formatted_ora
+    assert "oracle://[REDACTED]@localhost:1521/FREEPDB1" in formatted_ora
+
+    app_draft = ConnectionDraft(
+        engine="oracle",
+        host="localhost",
+        port=1521,
+        user="app_user",
+        database="FREEPDB1",
+        password=secret,
+    )
+    cfg = parse_oracle_dsn(app_draft.locator())
+    assert cfg == {
+        "user": "app_user",
+        "password": secret,
+        "host": "localhost",
+        "port": 1521,
+        "service_name": "FREEPDB1",
+    }

@@ -26,7 +26,7 @@ from urllib.parse import quote
 from unsql import __version__
 from unsql.config.connections import ConnectionSetupError, discover_local
 from unsql.domain.contracts import AuditEvent, TurnResult
-from unsql.domain.errors import UnsqlError
+from unsql.domain.errors import ErrorCode, UnsqlError
 from unsql.domain.ids import TurnID, generate_id
 from unsql.domain.redaction import Redactor
 from unsql.events.bus import Event
@@ -61,6 +61,24 @@ from unsql.uiserver.protocol import (
 from unsql.workflow.app_service import AppService
 
 MAX_CLARIFICATION_LENGTH = 2000
+_URL_USERINFO_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/@:\s]+:[^/@\s]+@")
+_DRIVER_CODE_RE = re.compile(r"\b(?:ORA-\d{5}|DPY-\d{4}|SQL\d{4}[A-Z]?|PLS-\d{5}|TNS-\d{5})\b")
+
+
+def _format_connection_error(exc: Exception, redactor: Redactor) -> str:
+    """Return a credential-free, specific error message for TUI connection setup."""
+    if isinstance(exc, UnsqlError):
+        raw = str(exc.message or exc).splitlines()[0].strip()
+        sanitized = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", redactor.redact(raw))
+        sanitized = " ".join(sanitized.split())
+        if len(sanitized) > 220:
+            sanitized = sanitized[:217].rstrip() + "..."
+        code = str(exc.error_code)
+        driver_match = _DRIVER_CODE_RE.search(sanitized)
+        if driver_match and exc.error_code != ErrorCode.POLICY_DENIED:
+            return f"{code} ({driver_match.group(0)}): {sanitized}"
+        return f"{code}: {sanitized}" if sanitized else f"{code}: Connection failed."
+    return "Connection failed. Check the host, port, database and account permissions."
 MONTHLY_AMOUNT = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?")
 TARGET_ALIAS = re.compile(r"\bdb[0-9]+\b", re.IGNORECASE)
 _SWITCH = re.compile(
@@ -1025,8 +1043,8 @@ class UIServer:
                     reply(connected=True)
             except ConnectionSetupError as exc:
                 reply(message=str(exc))
-            except Exception:
-                reply(message="Connection failed. Check the host, port, database and account permissions.")
+            except Exception as exc:
+                reply(message=_format_connection_error(exc, self._redactor))
 
         worker = threading.Thread(target=work, name="uiserver-connection", daemon=True)
         if frame.action != "discover":
