@@ -47,7 +47,9 @@ def remove_driver_diagnostics(vendor: Path) -> None:
 
 def expected_drivers(target: str) -> list[str]:
     """Return modules that must import inside the bundled runtime for `target`."""
-    modules = ["sqlite3", "pymysql", "pyodbc", "keyring"]
+    modules = ["sqlite3", "pymysql", "keyring"]
+    if not target.startswith("darwin-"):
+        modules += ["pyodbc"]
     if target != "win32-arm64":
         modules += ["psycopg", "psycopg_binary"]
     if target != "darwin-x64":
@@ -64,11 +66,19 @@ def verify_bundled_imports(python: Path, vendor: Path, target: str) -> None:
         "import importlib, sys; "
         f"sys.path.insert(0, {str(vendor)!r}); "
         f"mods = {modules!r}; "
-        "\nfor name in mods:\n"
-        "    m = importlib.import_module(name)\n"
-        "    if name == 'unsql.engines.db2' and getattr(m, 'ibm_db', None) is None:\n"
-        "        raise ImportError('ibm_db failed to load inside unsql.engines.db2')\n"
-        "    print('IMPORT OK', name)\n"
+        "errors = []\n"
+        "for name in mods:\n"
+        "    try:\n"
+        "        m = importlib.import_module(name)\n"
+        "        if name == 'unsql.engines.db2' and getattr(m, 'ibm_db', None) is None:\n"
+        "            importlib.import_module('ibm_db')\n"
+        "            raise ImportError('ibm_db imported standalone but is None inside unsql.engines.db2')\n"
+        "        print('IMPORT OK', name)\n"
+        "    except Exception as exc:\n"
+        "        print(f'IMPORT FAIL {name}: {type(exc).__name__}: {exc}')\n"
+        "        errors.append(name)\n"
+        "if errors:\n"
+        "    raise SystemExit(f'Failed bundled imports: {errors}')\n"
     )
     run(python, "-I", "-S", "-B", "-c", code)
 

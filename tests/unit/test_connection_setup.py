@@ -12,6 +12,7 @@ from urllib.parse import quote
 import pytest
 
 from tests.samples import sample
+from unsql import __version__
 from unsql.cli import _create_default_adapter, run_cli
 from unsql.config.connections import ConnectionDraft, ConnectionSetupError
 from unsql.providers.adapters import OpenAICompatibleAdapter
@@ -50,7 +51,7 @@ def test_model_choice_survives_a_fresh_tui_core(tmp_path: Path, monkeypatch) -> 
     assert json.loads((tmp_path / "tui-model.json").read_text()) == adapter.model_name
     assert sample("password", 30) not in (tmp_path / "tui-model.json").read_text()
     fresh = run_core()
-    assert fresh[0]["server_version"] == "1.0.0"
+    assert fresh[0]["server_version"] == __version__
     assert fresh[-1]["active_model"] == adapter.model_name
 
 

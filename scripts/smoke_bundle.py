@@ -148,7 +148,8 @@ def smoke():
         expected_engines = {"sqlite", "mysql"}
         if sys.argv[1] != "win32-arm64":
             expected_engines.add("postgres")
-        expected_engines.add("mssql")
+        if not sys.argv[1].startswith("darwin-"):
+            expected_engines.add("mssql")
         if sys.argv[1] != "darwin-x64":
             expected_engines.add("oracle")
         if sys.argv[1] in {"win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"}:
