@@ -51,7 +51,7 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import ConfigurationError, EngineError, ErrorCode, PolicyError
 from unsql.domain.tickets import ExecutionTicket
-from unsql.engines.base import EngineAdapter, EngineHealth
+from unsql.engines.base import EngineAdapter, EngineHealth, PrivilegeInfo
 from unsql.engines.capabilities import MARIADB_CAPABILITIES, MYSQL_CAPABILITIES, EngineCapabilities
 from unsql.engines.execution import ExecutionLimits
 from unsql.engines.introspection import compute_sha256
@@ -110,13 +110,7 @@ def parse_mysql_dsn(dsn: str, allow_root: bool = False) -> MySQLConnectionConfig
         except Exception:
             password = ""
 
-    # Enforce refusal of privileged 'root' role (D-165)
-    env_allow = os.environ.get("UNSQL_TEST_ALLOW_ROOT", "").strip().lower() in ("1", "true", "yes")
-    if user.lower() == "root" and not (allow_root or env_allow):
-        raise PolicyError(
-            message="Refusing connection as privileged role 'root' on MySQL/MariaDB (D-165)",
-            error_code=ErrorCode.POLICY_DENIED,
-        )
+    # Privileged accounts (e.g. root) are allowed with session safety nets (replaces D-165).
 
     tls = parse_qs(parsed.query, keep_blank_values=True).get("tls", [])
     if tls and tls != ["verify-full"]:
@@ -346,21 +340,36 @@ class MySQLEngineAdapter(EngineAdapter):
             )
         return self._conn
 
+    def detect_privileges(self) -> PrivilegeInfo:
+        """Detect MySQL/MariaDB admin privileges from actual grants."""
+        roles: list[str] = []
+        if self._conn is not None:
+            admin_tokens = (
+                "ALL PRIVILEGES", "SUPER", "GRANT OPTION", "CREATE USER",
+                "SYSTEM_VARIABLES_ADMIN", "SHUTDOWN", "FILE", "DROP",
+            )
+            try:
+                cur = self._conn.cursor()
+                try:
+                    cur.execute("SHOW GRANTS FOR CURRENT_USER()")
+                    for row in cur.fetchall():
+                        text = str(row[0] if isinstance(row, (tuple, list)) else row).upper()
+                        if "ON *.*" not in text:
+                            continue
+                        for tok in admin_tokens:
+                            if tok in text and tok not in roles:
+                                roles.append(tok)
+                finally:
+                    with contextlib.suppress(Exception):
+                        cur.close()
+            except Exception:
+                pass
+        is_priv = bool(roles)
+        reason = f"MySQL/MariaDB privileged session ({', '.join(roles[:5])})" if is_priv else ""
+        return PrivilegeInfo(is_privileged=is_priv, roles=tuple(roles), reason=reason)
+
     def connect(self) -> None:
         """Establish connection to MySQL / MariaDB server."""
-        # Enforce refusal of privileged 'root' role (D-165)
-        user = self.config.user
-        env_allow = os.environ.get("UNSQL_TEST_ALLOW_ROOT", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-        if user.lower() == "root" and not env_allow:
-            raise PolicyError(
-                message="Refusing connection as privileged role 'root' on MySQL/MariaDB (D-165)",
-                error_code=ErrorCode.POLICY_DENIED,
-            )
-
         if pymysql is None:
             raise EngineError(
                 message=(

@@ -323,6 +323,9 @@ class UIServer:
             engine=conn_info["engine"],
             engine_version=conn_info["version"],
             database_user=conn_info["user"],
+            is_privileged=bool(getattr(self.app_service, "is_privileged", False)),
+            admin_roles=list(getattr(self.app_service, "admin_roles", ()) or ()),
+            admin_warning=str(getattr(self.app_service, "admin_warning", "") or ""),
         )
         self._send_frame(frame)
 
@@ -453,6 +456,9 @@ class UIServer:
             engine=conn_info["engine"],
             engine_version=conn_info["version"],
             database_user=conn_info["user"],
+            is_privileged=bool(getattr(self.app_service, "is_privileged", False)),
+            admin_roles=list(getattr(self.app_service, "admin_roles", ()) or ()),
+            admin_warning=str(getattr(self.app_service, "admin_warning", "") or ""),
         )
         self._handshake_completed = True
         self._send_frame(ack)
@@ -1040,7 +1046,12 @@ class UIServer:
                     with suppress(OSError):
                         local.remember(alias if save else None)
                     self._send_status()
-                    reply(connected=True)
+                    reply(
+                        connected=True,
+                        is_privileged=bool(getattr(service, "is_privileged", False)),
+                        admin_roles=list(getattr(service, "admin_roles", ()) or ()),
+                        admin_warning=str(getattr(service, "admin_warning", "") or ""),
+                    )
             except ConnectionSetupError as exc:
                 reply(message=str(exc))
             except Exception as exc:

@@ -124,7 +124,7 @@ MANAGED_POSTGRES_CAPABILITIES = EngineCapabilities(
     supported_languages=["sql", "plpgsql"],
     is_managed_service=True,
     session_state_persistent=False,  # Session settings fallback to per-transaction SET LOCAL
-    superuser_permitted=False,  # Superuser strictly refused on managed services (D-165)
+    superuser_permitted=True,  # Privileged accounts allowed with session safety nets (replaces D-165)
 )
 
 MYSQL_CAPABILITIES = EngineCapabilities(

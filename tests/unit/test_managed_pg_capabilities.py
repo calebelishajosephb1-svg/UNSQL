@@ -26,7 +26,7 @@ def test_managed_postgres_capabilities_truth() -> None:
     assert MANAGED_POSTGRES_CAPABILITIES.server_side_cursors is False  # pooled connection safety
     assert MANAGED_POSTGRES_CAPABILITIES.is_managed_service is True
     assert MANAGED_POSTGRES_CAPABILITIES.session_state_persistent is False
-    assert MANAGED_POSTGRES_CAPABILITIES.superuser_permitted is False
+    assert MANAGED_POSTGRES_CAPABILITIES.superuser_permitted is True
 
 
 def test_contrast_with_base_postgres_capabilities() -> None:
@@ -39,7 +39,7 @@ def test_contrast_with_base_postgres_capabilities() -> None:
     assert MANAGED_POSTGRES_CAPABILITIES.server_side_cursors is False
     assert MANAGED_POSTGRES_CAPABILITIES.is_managed_service is True
     assert MANAGED_POSTGRES_CAPABILITIES.session_state_persistent is False
-    assert MANAGED_POSTGRES_CAPABILITIES.superuser_permitted is False
+    assert MANAGED_POSTGRES_CAPABILITIES.superuser_permitted is True
 
 
 def test_capabilities_supports_and_require() -> None:
@@ -76,7 +76,7 @@ def test_detect_postgres_flavour_managed_non_super() -> None:
 
 
 def test_detect_postgres_flavour_refuses_superuser(monkeypatch: pytest.MonkeyPatch) -> None:
-    """detect_postgres_flavour refuses superuser role on managed target per D-165."""
+    """detect_postgres_flavour reports superuser role on managed target (replaces D-165 refusal)."""
     monkeypatch.delenv("UNSQL_TEST_ALLOW_SUPERUSER", raising=False)
 
     mock_conn = MagicMock()
@@ -90,7 +90,6 @@ def test_detect_postgres_flavour_refuses_superuser(monkeypatch: pytest.MonkeyPat
     ]
     mock_conn.cursor.return_value.__enter__.return_value = mock_cur
 
-    with pytest.raises(PolicyError) as exc_info:
-        detect_postgres_flavour(mock_conn)
-    assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
-    assert "Refused superuser role" in exc_info.value.message
+    flavour = detect_postgres_flavour(mock_conn)
+    assert flavour.is_superuser is True
+    assert flavour.user == "postgres"

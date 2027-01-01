@@ -59,15 +59,13 @@ def test_refuse_unencrypted_connection(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_refuse_superuser_role(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Connecting as superuser (postgres, root, superuser) is refused per D-165."""
+    """Connecting as superuser (postgres, root, superuser) is permitted with session safety nets (replaces D-165)."""
     monkeypatch.delenv("UNSQL_TEST_ALLOW_SUPERUSER", raising=False)
 
     for super_user in ("postgres", "root", "superuser"):
         dsn = f"postgresql://{super_user}:{sample('password', 65)}@ep-demo.neon.tech:5432/unsql_test_db?sslmode=require"
-        with pytest.raises(PolicyError) as exc_info:
-            parse_managed_pg_dsn(dsn)
-        assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
-        assert "Refused superuser role" in exc_info.value.message
+        cfg = parse_managed_pg_dsn(dsn)
+        assert cfg.user == super_user
 
 
 def test_refuse_non_test_or_production_database(monkeypatch: pytest.MonkeyPatch) -> None:

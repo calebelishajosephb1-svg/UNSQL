@@ -120,6 +120,9 @@ type Model struct {
 	ConnectionID  string
 	DatabaseName  string
 	DatabaseUser  string
+	IsPrivileged  bool
+	AdminRoles    []string
+	AdminWarning  string
 	EngineName    string
 	EngineVersion string
 	Mode          string // Two-axis: Workflow axis ("plan" vs "build")
@@ -1174,6 +1177,7 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		m.Grid.WorkflowMode = f.Mode
 		m.AccessLevel = f.AccessLevel
 		m.EngineName, m.EngineVersion, m.DatabaseUser = f.Engine, f.EngineVersion, f.DatabaseUser
+		m.IsPrivileged, m.AdminRoles, m.AdminWarning = f.IsPrivileged, f.AdminRoles, f.AdminWarning
 
 	case *protocol.StatusFrame:
 		if m.ConnectionID != "" &&
@@ -1206,6 +1210,7 @@ func (m *Model) handleCoreFrame(frame protocol.CoreFrame) {
 		}
 		if f.Engine != "" || f.DatabaseName == "(none)" {
 			m.EngineName, m.EngineVersion, m.DatabaseUser = f.Engine, f.EngineVersion, f.DatabaseUser
+		m.IsPrivileged, m.AdminRoles, m.AdminWarning = f.IsPrivileged, f.AdminRoles, f.AdminWarning
 		}
 
 		if f.ActiveTurnID != nil && *f.ActiveTurnID != "" {

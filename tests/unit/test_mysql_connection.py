@@ -54,13 +54,11 @@ def test_resolve_secret_reference_in_dsn(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_refuse_root_user_in_safe_mode() -> None:
-    """Refuse connections as root to protect host systems (D-165)."""
+    """Connecting as root is permitted with session safety nets (replaces D-165)."""
     dsn = f'mysql://root:{sample("password", 7)}@127.0.0.1:3306/test_db'
 
-    with pytest.raises(PolicyError) as exc_info:
-        parse_mysql_dsn(dsn, allow_root=False)
-
-    assert "privileged role 'root'" in str(exc_info.value).lower()
+    config = parse_mysql_dsn(dsn, allow_root=False)
+    assert config.user == "root"
 
 
 def test_allow_root_when_explicitly_flagged_for_test() -> None:

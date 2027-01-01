@@ -40,7 +40,7 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import ConfigurationError, EngineError, ErrorCode, PolicyError
 from unsql.domain.tickets import ExecutionTicket
-from unsql.engines.base import EngineAdapter, EngineHealth
+from unsql.engines.base import EngineAdapter, EngineHealth, PrivilegeInfo
 from unsql.engines.capabilities import DB2_CAPABILITIES, EngineCapabilities
 from unsql.engines.execution import ExecutionLimits
 from unsql.engines.introspection import compute_sha256
@@ -193,17 +193,7 @@ def parse_db2_dsn(dsn: str, *, allow_db2inst1: bool = False) -> Db2ConnectionCon
         except Exception:
             password = ""
 
-    # Refuse privileged 'db2inst1' login (D-165)
-    env_allow = os.environ.get("UNSQL_TEST_ALLOW_DB2INST1", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    if user.lower() == "db2inst1" and not (allow_db2inst1 or env_allow):
-        raise PolicyError(
-            message="Refusing connection as privileged role 'db2inst1' on IBM Db2 (D-165)",
-            error_code=ErrorCode.POLICY_DENIED,
-        )
+    # Privileged accounts (e.g. db2inst1) are allowed with session safety nets (replaces D-165).
 
     return Db2ConnectionConfig(
         host=host,
@@ -361,20 +351,32 @@ class Db2EngineAdapter(EngineAdapter):
         return self.conn
 
 
+    def detect_privileges(self) -> PrivilegeInfo:
+        """Detect IBM Db2 admin authorities from live catalog views."""
+        roles: list[str] = []
+        if self._conn is not None:
+            try:
+                cur = self._conn.cursor()
+                try:
+                    cur.execute(
+                        "SELECT AUTHORITY FROM TABLE(SYSPROC.AUTH_LIST_AUTHORITIES_FOR_AUTHID(SESSION_USER, 'U')) "
+                        "WHERE D_USER = 'Y' OR D_GROUP = 'Y' OR D_PUBLIC = 'Y'"
+                    )
+                    for row in cur.fetchall():
+                        auth = str(row[0]).strip().upper()
+                        if auth in {"SECADM", "DBADM", "ACCESSCTRL", "DATAACCESS", "SQLADM", "SYSADM"} and auth not in roles:
+                            roles.append(auth)
+                finally:
+                    with contextlib.suppress(Exception):
+                        cur.close()
+            except Exception:
+                pass
+        is_priv = bool(roles)
+        reason = f"IBM Db2 privileged session ({', '.join(roles)})" if is_priv else ""
+        return PrivilegeInfo(is_privileged=is_priv, roles=tuple(roles), reason=reason)
+
     def connect(self) -> None:
         """Establish connection to IBM Db2."""
-        user = self.config.user
-        env_allow = os.environ.get("UNSQL_TEST_ALLOW_DB2INST1", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-        if user.lower() == "db2inst1" and not env_allow:
-            raise PolicyError(
-                message="Refusing connection as privileged role 'db2inst1' on IBM Db2 (D-165)",
-                error_code=ErrorCode.POLICY_DENIED,
-            )
-
         if ibm_db_dbi is None:
             raise EngineError(
                 message="ibm_db / ibm_db_dbi driver is not installed",

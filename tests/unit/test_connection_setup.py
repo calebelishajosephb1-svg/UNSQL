@@ -154,13 +154,18 @@ def test_oracle_privileged_user_and_driver_errors_are_specific_and_redacted(monk
     locator = draft.locator()
     assert locator.endswith("/FREEPDB1")
 
-    with pytest.raises(EngineError) as exc_info:
-        parse_oracle_dsn(locator)
-    assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
+    sys_cfg = parse_oracle_dsn(locator)
+    assert sys_cfg["user"] == "system"
+    assert sys_cfg["service_name"] == "FREEPDB1"
+    assert sys_cfg["auth_mode"] == "normal"
 
+    policy_exc = EngineError(
+        message="Connection refused by session policy for user 'system'",
+        error_code=ErrorCode.POLICY_DENIED,
+    )
     redactor = Redactor()
     redactor.add_secret(secret)
-    formatted_policy = _format_connection_error(exc_info.value, redactor)
+    formatted_policy = _format_connection_error(policy_exc, redactor)
     assert "ERR_POLICY_DENIED" in formatted_policy
     assert "system" in formatted_policy
     assert secret not in formatted_policy
@@ -193,4 +198,5 @@ def test_oracle_privileged_user_and_driver_errors_are_specific_and_redacted(monk
         "host": "localhost",
         "port": 1521,
         "service_name": "FREEPDB1",
+        "auth_mode": "normal",
     }

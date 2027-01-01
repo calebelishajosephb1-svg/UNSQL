@@ -60,7 +60,10 @@ type CoreHelloAckFrame struct {
 	DatabaseName  string `json:"database_name"`
 	Engine        string `json:"engine,omitempty"`
 	EngineVersion string `json:"engine_version,omitempty"`
-	DatabaseUser  string `json:"database_user,omitempty"`
+	DatabaseUser  string   `json:"database_user,omitempty"`
+	IsPrivileged  bool     `json:"is_privileged,omitempty"`
+	AdminRoles    []string `json:"admin_roles,omitempty"`
+	AdminWarning  string   `json:"admin_warning,omitempty"`
 	Mode          string `json:"mode"`
 	AccessLevel   string `json:"access_level"`
 }
@@ -169,7 +172,10 @@ type StatusFrame struct {
 	DatabaseName  string  `json:"database_name"`
 	Engine        string  `json:"engine,omitempty"`
 	EngineVersion string  `json:"engine_version,omitempty"`
-	DatabaseUser  string  `json:"database_user,omitempty"`
+	DatabaseUser  string   `json:"database_user,omitempty"`
+	IsPrivileged  bool     `json:"is_privileged,omitempty"`
+	AdminRoles    []string `json:"admin_roles,omitempty"`
+	AdminWarning  string   `json:"admin_warning,omitempty"`
 	ActiveModel   string  `json:"active_model"`
 	ActiveTurnID  *string `json:"active_turn_id"`
 	StepSummary   *string `json:"step_summary"`

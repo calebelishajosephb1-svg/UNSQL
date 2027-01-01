@@ -51,7 +51,7 @@ from unsql.domain.contracts import (
 from unsql.domain.errors import ConfigurationError, EngineError, ErrorCode, PolicyError
 from unsql.domain.ids import ConnectionID
 from unsql.domain.tickets import ExecutionTicket
-from unsql.engines.base import EngineAdapter, EngineHealth
+from unsql.engines.base import EngineAdapter, EngineHealth, PrivilegeInfo
 from unsql.engines.capabilities import MANAGED_POSTGRES_CAPABILITIES, POSTGRES_CAPABILITIES
 from unsql.engines.execution import ExecutionLimits, unique_column_names
 from unsql.engines.introspection import compute_sha256
@@ -159,13 +159,7 @@ def detect_postgres_flavour(
             or (not is_super and ssl_in_use and host not in ("127.0.0.1", "localhost", ""))
         )
 
-        # 4. Superuser refusal on managed target per D-165
-        if is_managed and is_super and not os.environ.get("UNSQL_TEST_ALLOW_SUPERUSER"):
-            raise PolicyError(
-                f"Refused superuser role '{user}' on managed PostgreSQL per D-165.",
-                error_code=ErrorCode.POLICY_DENIED,
-                details={"user": user, "host": host},
-            )
+        # 4. Superuser accounts are permitted with session safety nets (replaces D-165)
 
         # 5. Session state persistence / pooler check
         pooler_detected = False
@@ -284,18 +278,7 @@ def parse_managed_pg_dsn(
             details={"sslmode": sslmode},
         )
 
-    # Validate non-superuser requirement (D-165)
-    env_allow_super = bool(os.environ.get("UNSQL_TEST_ALLOW_SUPERUSER"))
-    if (
-        not allow_superuser
-        and not env_allow_super
-        and user.lower() in ("postgres", "root", "superuser")
-    ):
-        raise PolicyError(
-            f"Refused superuser role '{user}' on managed PostgreSQL per D-165.",
-            error_code=ErrorCode.POLICY_DENIED,
-            details={"user": user},
-        )
+    # Superuser accounts are permitted with session safety nets (replaces D-165)
 
     # Validate dedicated test database requirement (D-165)
     env_allow_non_test = bool(os.environ.get("UNSQL_TEST_ALLOW_NON_TEST_DB"))
@@ -352,6 +335,33 @@ class PostgresEngineAdapter(EngineAdapter):
         self._savepoint_stack: list[str] = []
         self._is_managed: bool = bool(managed_flavour)
         self._flavour_info: PostgresFlavourInfo | None = None
+
+    def detect_privileges(self) -> PrivilegeInfo:
+        """Detect PostgreSQL admin privileges from pg_roles flags (not just username)."""
+        roles: list[str] = []
+        if self._conn is not None:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT rolsuper, rolcreaterole, rolcreatedb, rolbypassrls "
+                        "FROM pg_roles WHERE rolname = current_user"
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        values = (
+                            (row["rolsuper"], row["rolcreaterole"], row["rolcreatedb"], row["rolbypassrls"])
+                            if isinstance(row, dict)
+                            else row
+                        )
+                        flags = ("SUPERUSER", "CREATEROLE", "CREATEDB", "BYPASSRLS")
+                        for name, enabled in zip(flags, values, strict=False):
+                            if enabled:
+                                roles.append(name)
+            except Exception:
+                pass
+        is_priv = bool(roles)
+        reason = f"PostgreSQL privileged session ({', '.join(roles)})" if is_priv else ""
+        return PrivilegeInfo(is_privileged=is_priv, roles=tuple(roles), reason=reason)
 
     @property
     def raw_connection(self) -> psycopg.Connection[dict[str, Any]] | None:

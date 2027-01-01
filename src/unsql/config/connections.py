@@ -71,6 +71,7 @@ class ConnectionDraft(BaseModel):
     database: str = Field(default="", max_length=1024)
     alias: str = Field(default="", max_length=40)
     password: SecretStr = Field(default=SecretStr(""), max_length=1024)
+    auth_mode: str = Field(default="normal", max_length=16)
 
     def locator(self, *, for_catalog: bool = False) -> str:
         option = ENGINES.get(self.engine)
@@ -133,6 +134,12 @@ class ConnectionDraft(BaseModel):
             parameters = "?tls=verify-full"
         elif self.engine in {"oracle", "db2"} and not local:
             raise ConnectionSetupError("Use an environment-backed profile for this engine's remote TLS settings.")
+        if self.engine == "oracle":
+            mode = self.auth_mode.strip().lower() or "normal"
+            if mode not in {"normal", "sysdba", "sysoper"}:
+                raise ConnectionSetupError("Choose Oracle connection mode: normal, sysdba, or sysoper.")
+            if mode != "normal":
+                parameters = (parameters + "&" if parameters else "?") + f"mode={mode}"
         return f"{self.engine}://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{quote(database, safe='')}{parameters}"
 
 

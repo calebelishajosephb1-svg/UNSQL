@@ -232,6 +232,29 @@ class AppService:
         self.active_profile = alias
         self.orchestrator.reset_connection_state()
         self.last_turn = None
+        self.admin_writes_unlocked = False
+        is_priv = False
+        roles: tuple[str, ...] = ()
+        reason = ""
+        if hasattr(candidate, "detect_privileges"):
+            with contextlib.suppress(Exception):
+                priv = candidate.detect_privileges()
+                is_priv = bool(getattr(priv, "is_privileged", False))
+                roles = tuple(getattr(priv, "roles", ()) or ())
+                reason = str(getattr(priv, "reason", "") or "")
+        self.is_privileged = is_priv
+        self.admin_roles = roles
+        self.admin_warning = (
+            f"ADMIN session ({', '.join(roles[:5])}). Starts read-only; every write/DDL requires manual approval."
+            if is_priv
+            else ""
+        )
+        if reason and self.admin_warning:
+            self.admin_warning = f"{reason}. Starts read-only; every write/DDL requires manual approval."
+        if is_priv:
+            # Safety net #2: always reset privileged sessions to read-only on connect/reconnect.
+            self.mode_manager.set_workflow_mode("plan")
+            self.mode_manager.set_policy_mode("read-only")
 
     def get_status(self) -> TwoAxisStatus:
         """Compute live two-axis status line facts (D-115)."""
@@ -434,7 +457,12 @@ class AppService:
                 command_name="/mode",
             )
         if target_mode in ("read-only", "ask-on-mutation", "ask-on-elevated-risk"):
+            if getattr(self, "is_privileged", False) and target_mode == "ask-on-elevated-risk":
+                # Safety net #3: privileged sessions never skip manual approval for writes/DDL.
+                target_mode = "ask-on-mutation"
             self.mode_manager.set_policy_mode(target_mode)  # type: ignore[arg-type]
+            if getattr(self, "is_privileged", False):
+                self.admin_writes_unlocked = target_mode != "read-only"
             status = self.get_status()
             return CommandResult(
                 success=True,

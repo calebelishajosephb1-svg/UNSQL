@@ -169,6 +169,7 @@ class ConnectionSetupFrame(BaseModel):
     type: Literal["connection_setup"] = "connection_setup"
     action: Literal["discover", "browse", "connect", "save"]
     draft: ConnectionDraft | None = None
+    confirm_admin: bool = False
 
 
 class ProviderSetupFrame(BaseModel):
@@ -232,6 +233,9 @@ class CoreHelloAckFrame(BaseModel):
     engine: str = ""
     engine_version: str = ""
     database_user: str = ""
+    is_privileged: bool = False
+    admin_roles: list[str] = Field(default_factory=list)
+    admin_warning: str = ""
 
 
 class EventFrame(BaseModel):
@@ -314,6 +318,9 @@ class StatusFrame(BaseModel):
     engine: str = ""
     engine_version: str = ""
     database_user: str = ""
+    is_privileged: bool = False
+    admin_roles: list[str] = Field(default_factory=list)
+    admin_warning: str = ""
 
 
 class ErrorFrame(BaseModel):

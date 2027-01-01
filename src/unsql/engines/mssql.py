@@ -44,7 +44,7 @@ from unsql.domain.contracts import (
 )
 from unsql.domain.errors import ConfigurationError, EngineError, ErrorCode, PolicyError
 from unsql.domain.tickets import ExecutionTicket
-from unsql.engines.base import EngineAdapter, EngineHealth
+from unsql.engines.base import EngineAdapter, EngineHealth, PrivilegeInfo
 from unsql.engines.capabilities import MSSQL_CAPABILITIES, EngineCapabilities
 from unsql.engines.execution import ExecutionLimits
 from unsql.engines.introspection import compute_sha256
@@ -148,13 +148,7 @@ def parse_mssql_dsn(dsn: str, *, allow_sa: bool = False) -> MSSQLConnectionConfi
         except Exception:
             password = ""
 
-    # Refuse privileged 'sa' login (D-165)
-    env_allow = os.environ.get("UNSQL_TEST_ALLOW_SA", "").strip().lower() in ("1", "true", "yes")
-    if user.lower() == "sa" and not (allow_sa or env_allow):
-        raise PolicyError(
-            message="Refusing connection as privileged role 'sa' on SQL Server (D-165)",
-            error_code=ErrorCode.POLICY_DENIED,
-        )
+    # Privileged accounts (e.g. sa) are allowed with session safety nets (replaces D-165).
 
     return MSSQLConnectionConfig(
         host=host,
@@ -303,20 +297,36 @@ class MSSQLEngineAdapter(EngineAdapter):
             )
         return self._conn
 
+    def detect_privileges(self) -> PrivilegeInfo:
+        """Detect SQL Server admin roles from actual server/database role membership."""
+        roles: list[str] = []
+        if self._conn is not None:
+            checks = (
+                ("sysadmin", "SELECT IS_SRVROLEMEMBER('sysadmin')"),
+                ("securityadmin", "SELECT IS_SRVROLEMEMBER('securityadmin')"),
+                ("serveradmin", "SELECT IS_SRVROLEMEMBER('serveradmin')"),
+                ("db_owner", "SELECT IS_MEMBER('db_owner')"),
+            )
+            try:
+                cur = self._conn.cursor()
+                try:
+                    for role_name, sql in checks:
+                        with contextlib.suppress(Exception):
+                            cur.execute(sql)
+                            row = cur.fetchone()
+                            if row and row[0] == 1:
+                                roles.append(role_name)
+                finally:
+                    with contextlib.suppress(Exception):
+                        cur.close()
+            except Exception:
+                pass
+        is_priv = bool(roles)
+        reason = f"SQL Server privileged session ({', '.join(roles)})" if is_priv else ""
+        return PrivilegeInfo(is_privileged=is_priv, roles=tuple(roles), reason=reason)
+
     def connect(self) -> None:
         """Establish connection to SQL Server via ODBC Driver 18."""
-        user = self.config.user
-        env_allow = os.environ.get("UNSQL_TEST_ALLOW_SA", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-        if user.lower() == "sa" and not env_allow:
-            raise PolicyError(
-                message="Refusing connection as privileged role 'sa' on SQL Server (D-165)",
-                error_code=ErrorCode.POLICY_DENIED,
-            )
-
         if pyodbc is None:
             raise EngineError(
                 message=(

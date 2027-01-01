@@ -19,6 +19,16 @@ from unsql.engines.execution import ExecutionLimits
 
 
 @dataclass(frozen=True)
+class PrivilegeInfo:
+    """Actual database privilege status detected from live roles/authorities."""
+
+    is_privileged: bool = False
+    roles: tuple[str, ...] = ()
+    reason: str = ""
+    auth_mode: str = "normal"
+
+
+@dataclass(frozen=True)
 class EngineHealth:
     """Outcome of an active engine health check probe."""
 
@@ -51,6 +61,10 @@ class EngineAdapter(ABC):
     def capabilities(self) -> EngineCapabilities:
         """Return explicit engine capabilities (INV-09)."""
         return self._capabilities
+
+    def detect_privileges(self) -> PrivilegeInfo:
+        """Detect privileged/admin status from actual roles/authorities (replaces D-165)."""
+        return PrivilegeInfo(is_privileged=False, roles=(), reason="", auth_mode="normal")
 
     def verify_ticket(
         self,

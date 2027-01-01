@@ -50,14 +50,12 @@ def test_resolve_secret_reference_in_dsn(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_refuse_db2inst1_login_in_safe_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Connecting as 'db2inst1' without UNSQL_TEST_ALLOW_DB2INST1=1 fails closed (D-165)."""
+    """Connecting as 'db2inst1' is permitted with session safety nets (replaces D-165)."""
     monkeypatch.delenv("UNSQL_TEST_ALLOW_DB2INST1", raising=False)
     dsn = f'db2://db2inst1:{sample("punctuation", 1)}@127.0.0.1:50000/unsqldb'
 
-    with pytest.raises(PolicyError) as exc_info:
-        parse_db2_dsn(dsn)
-    assert "db2inst1" in str(exc_info.value).lower()
-    assert "d-165" in str(exc_info.value).lower()
+    config = parse_db2_dsn(dsn)
+    assert config.user == "db2inst1"
 
 
 def test_allow_db2inst1_with_explicit_test_flag(monkeypatch: pytest.MonkeyPatch) -> None:

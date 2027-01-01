@@ -20,7 +20,7 @@ import logging
 import re
 import time
 from typing import Any, Literal
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 try:
     import oracledb
@@ -47,7 +47,7 @@ from unsql.domain.contracts import (
 from unsql.domain.errors import EngineError, ErrorCode
 from unsql.domain.redaction import Redactor
 from unsql.domain.tickets import ExecutionTicket
-from unsql.engines.base import EngineAdapter, EngineHealth
+from unsql.engines.base import EngineAdapter, EngineHealth, PrivilegeInfo
 from unsql.engines.capabilities import ORACLE_CAPABILITIES
 from unsql.engines.execution import (
     DEFAULT_LIMITS,
@@ -62,7 +62,30 @@ ORACLE_BOOTSTRAP_STATEMENTS: tuple[str, ...] = (
     "BEGIN DBMS_APPLICATION_INFO.SET_MODULE('UNSQL', 'core'); END;",
 )
 
-FORBIDDEN_ORACLE_USERS = {"SYS", "SYSTEM", "SYSDBA", "SYSOPER"}
+_ORACLE_PRIVILEGED_ROLES = {
+    "DBA",
+    "SYSDBA",
+    "SYSOPER",
+    "PDB_DBA",
+    "CDB_DBA",
+    "IMP_FULL_DATABASE",
+    "EXP_FULL_DATABASE",
+    "DATAPUMP_IMP_FULL_DATABASE",
+    "DATAPUMP_EXP_FULL_DATABASE",
+}
+_ORACLE_PRIVILEGED_SYSPRIVS = {
+    "ALTER SYSTEM",
+    "ALTER DATABASE",
+    "CREATE USER",
+    "ALTER USER",
+    "DROP USER",
+    "GRANT ANY PRIVILEGE",
+    "GRANT ANY ROLE",
+    "DROP ANY TABLE",
+    "SYSDBA",
+    "SYSOPER",
+}
+_ORACLE_AUTH_MODES = {"normal", "sysdba", "sysoper"}
 _NAMED_PARAM_PATTERN = re.compile(r":([a-zA-Z0-9_]+)")
 MAX_DBMS_OUTPUT_BYTES = 64 * 1024
 
@@ -90,6 +113,7 @@ def parse_oracle_dsn(  # noqa: PLR0912
     host: str = "localhost"
     port: int = 1521
     service_name: str = "FREEPDB1"
+    auth_mode: str = "normal"
 
     if clean_dsn.startswith("oracle://"):
         parsed = urlparse(clean_dsn)
@@ -99,6 +123,16 @@ def parse_oracle_dsn(  # noqa: PLR0912
         port = parsed.port or 1521
         path = unquote(parsed.path.lstrip("/"))
         service_name = path or "FREEPDB1"
+        if parsed.query:
+            params = parse_qs(parsed.query)
+            raw_mode = (params.get("mode") or params.get("auth_mode") or [""])[0].strip().lower()
+            if raw_mode in _ORACLE_AUTH_MODES:
+                auth_mode = raw_mode
+            elif raw_mode:
+                raise EngineError(
+                    f"Unsupported Oracle connection mode '{raw_mode}'. Use normal, sysdba, or sysoper.",
+                    error_code=ErrorCode.CONFIG_INVALID,
+                )
     elif "@" in clean_dsn:
         user_part, target_part = clean_dsn.split("@", 1)
         if ":" in user_part:
@@ -130,14 +164,9 @@ def parse_oracle_dsn(  # noqa: PLR0912
     elif password.startswith(("env:", "keyring:")):
         password = resolve_secret_reference(password)
 
-    # Reject privileged accounts fail-closed per D-163, D-165, AGENTS.md rule 8
-    if user.upper() in FORBIDDEN_ORACLE_USERS:
-        raise EngineError(
-            f"Connection refused: Connecting as privileged user '{user}' is strictly forbidden "
-            "(D-163, D-165, AGENTS.md rule 8). Connect as a dedicated non-privileged test user.",
-            error_code=ErrorCode.POLICY_DENIED,
-            details={"user": user, "forbidden": sorted(FORBIDDEN_ORACLE_USERS)},
-        )
+    # Privileged accounts (SYS, SYSTEM, SYSDBA, SYSOPER) are allowed with session safety nets (replaces D-165).
+    if auth_mode == "normal" and user.upper() == "SYS":
+        auth_mode = "sysdba"
 
     return {
         "user": user,
@@ -145,6 +174,7 @@ def parse_oracle_dsn(  # noqa: PLR0912
         "host": host,
         "port": port,
         "service_name": service_name,
+        "auth_mode": auth_mode,
     }
 
 
@@ -163,6 +193,40 @@ class OracleEngineAdapter(EngineAdapter):
         self._in_transaction: bool = False
         self._savepoint_stack: list[str] = []
         self._parsed_config = config
+
+    def detect_privileges(self) -> PrivilegeInfo:
+        """Detect Oracle admin status from active session roles/privileges and auth mode."""
+        cfg = self._parsed_config or {}
+        auth_mode = str(cfg.get("auth_mode") or "normal").lower()
+        roles: list[str] = []
+        if auth_mode in {"sysdba", "sysoper"}:
+            roles.append(auth_mode.upper())
+        if self._conn is not None:
+            cur = self._conn.cursor()
+            try:
+                with contextlib.suppress(Exception):
+                    cur.execute("SELECT SYS_CONTEXT('USERENV', 'ISDBA') FROM DUAL")
+                    row = cur.fetchone()
+                    if row and str(row[0]).upper() == "TRUE" and "ISDBA" not in roles:
+                        roles.append("ISDBA")
+                with contextlib.suppress(Exception):
+                    cur.execute("SELECT ROLE FROM SESSION_ROLES")
+                    for (role_name,) in cur.fetchall():
+                        r = str(role_name).upper()
+                        if r in _ORACLE_PRIVILEGED_ROLES and r not in roles:
+                            roles.append(r)
+                with contextlib.suppress(Exception):
+                    cur.execute("SELECT PRIVILEGE FROM SESSION_PRIVS")
+                    for (priv_name,) in cur.fetchall():
+                        p = str(priv_name).upper()
+                        if p in _ORACLE_PRIVILEGED_SYSPRIVS and p not in roles:
+                            roles.append(p)
+            finally:
+                with contextlib.suppress(Exception):
+                    cur.close()
+        is_priv = bool(roles)
+        reason = f"Oracle privileged session ({', '.join(roles[:5])})" if is_priv else ""
+        return PrivilegeInfo(is_privileged=is_priv, roles=tuple(roles), reason=reason, auth_mode=auth_mode)
 
     @property
     def raw_connection(self) -> oracledb.Connection | None:
@@ -190,14 +254,20 @@ class OracleEngineAdapter(EngineAdapter):
             )
 
         cfg = self._get_config()
+        auth_mode = str(cfg.get("auth_mode") or "normal").lower()
+        connect_kwargs: dict[str, Any] = {
+            "user": cfg["user"],
+            "password": cfg["password"],
+            "host": cfg["host"],
+            "port": cfg["port"],
+            "service_name": cfg["service_name"],
+        }
+        if auth_mode == "sysdba":
+            connect_kwargs["mode"] = oracledb.AUTH_MODE_SYSDBA
+        elif auth_mode == "sysoper":
+            connect_kwargs["mode"] = oracledb.AUTH_MODE_SYSOPER
         try:
-            self._conn = oracledb.connect(
-                user=cfg["user"],
-                password=cfg["password"],
-                host=cfg["host"],
-                port=cfg["port"],
-                service_name=cfg["service_name"],
-            )
+            self._conn = oracledb.connect(**connect_kwargs)
             self._conn.autocommit = not self.context.read_only
 
             # Session tagging per D-130, D-134

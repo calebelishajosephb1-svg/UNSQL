@@ -47,6 +47,12 @@ func (m Model) workspaceFrame(width, height int, title string, body, dock []stri
 	if m.AccessLevel != "" {
 		identity += "  /  " + m.AccessLevel
 	}
+	if m.IsPrivileged {
+		identity += "  /  ADMIN"
+		if len(m.AdminRoles) > 0 {
+			identity += " (" + strings.Join(m.AdminRoles, ",") + ")"
+		}
+	}
 	footer := ends(StyleMuted.Render(displayCell(identity)), StyleMuted.Render("UNSQL v"+displayCell(m.ServerVersion)), inner)
 	available := max(0, height-4-len(dock))
 	if len(body) > available {

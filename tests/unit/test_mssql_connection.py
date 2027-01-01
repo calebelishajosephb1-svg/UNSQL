@@ -50,14 +50,12 @@ def test_resolve_secret_reference_in_dsn(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_refuse_sa_login_in_safe_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Connecting as 'sa' without UNSQL_TEST_ALLOW_SA=1 fails closed with PolicyError (D-165)."""
+    """Connecting as 'sa' is permitted with session safety nets (replaces D-165)."""
     monkeypatch.delenv("UNSQL_TEST_ALLOW_SA", raising=False)
     dsn = f'mssql://sa:{sample("punctuation", 1)}@127.0.0.1:1433/master'
 
-    with pytest.raises(PolicyError) as exc_info:
-        parse_mssql_dsn(dsn)
-    assert "sa" in str(exc_info.value).lower()
-    assert "d-165" in str(exc_info.value).lower()
+    config = parse_mssql_dsn(dsn)
+    assert config.user == "sa"
 
 
 def test_allow_sa_with_explicit_test_flag(monkeypatch: pytest.MonkeyPatch) -> None:
