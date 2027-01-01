@@ -135,12 +135,13 @@ def test_credentials_are_not_model_names(monkeypatch):
     assert resolve_provider_for_model("db://user@localhost") is None
 
 
-def test_oracle_privileged_user_and_driver_errors_are_specific_and_redacted() -> None:
+def test_oracle_privileged_user_and_driver_errors_are_specific_and_redacted(monkeypatch) -> None:
     from unsql.domain.errors import EngineError, ErrorCode
     from unsql.domain.redaction import Redactor
     from unsql.engines.oracle import parse_oracle_dsn
     from unsql.uiserver.server import _format_connection_error
 
+    monkeypatch.setattr("unsql.config.connections._require_driver", lambda *_args: None)
     secret = sample("password", 24)
     draft = ConnectionDraft(
         engine="oracle",
