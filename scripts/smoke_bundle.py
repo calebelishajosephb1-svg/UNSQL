@@ -157,6 +157,13 @@ def smoke():
         missing = sorted(e for e in expected_engines if not installed.get(e))
         assert not missing, f"Missing expected bundled drivers on {sys.argv[1]}: {missing} (doctor={installed})"
         print("PASS bundled driver import check:", sorted(expected_engines), flush=True)
+        from live_tui_matrix import exercise_engine, make_spec
+
+        live_db = base / "live_matrix.sqlite"
+        live_db.touch()
+        live_res = exercise_engine([str(cli), "ui-server"], make_spec("sqlite", database=str(live_db)))
+        assert live_res["status"] == "pass", f"Packaged UI-server SQLite CRUD failed: {live_res}"
+        print("PASS packaged UI-server SQLite CRUD+approval:", live_res["steps"], flush=True)
         result = run(cli,"run","--db",":memory:","SELECT 6 * 7 AS answer;")
         assert re.search(r"\b42\b",result), result
         print("PASS global install, runtime startup and SQLite result 42", flush=True)

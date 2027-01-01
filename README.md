@@ -119,6 +119,21 @@ Use native Node.js. Alpine/musl and 32-bit terminals are outside the matrix.
 | macOS Intel | SQLite, PostgreSQL, MySQL/MariaDB (no `cryptography`), SQL Server (`pyodbc`) | Oracle & `cryptography` (`cryptography` dropped `macosx_x86_64` wheels after `48.0.1`; MySQL 8 `caching_sha2_password` / `sha256_password` require TLS or `mysql_native_password`); IBM Db2 (upstream `libdb2.dylib` requires GCC `libstdc++.6.dylib` symbol missing from macOS); SQL Server needs `brew install unixodbc` + ODBC Driver 18; Access is Windows-only |
 | Windows ARM64 | SQLite, MySQL/MariaDB (+ `cryptography`), SQL Server (`pyodbc`), Oracle | PostgreSQL (`psycopg-binary` has no `win_arm64` wheel); IBM Db2 (`ibm_db` has no `win_arm64` wheel) |
 
+### Live verification status (`1.0.1`)
+
+Full `ui-server` workflow tested against disposable databases (`connect`, `save profile`, `reconnect`, `/tables`, `Build` + `ask-on-mutation`, approved `CREATE`/`INSERT`/`SELECT`/`UPDATE`/`DELETE`/`DROP`):
+
+| Engine | Windows x64 | Linux x64 | macOS Apple Silicon | macOS Intel | Linux ARM64 | Windows ARM64 |
+| --- | --- | --- | --- | --- | --- | --- |
+| SQLite | Passed live | CI smoke | CI smoke (pending runner) | CI smoke | CI smoke | CI smoke |
+| PostgreSQL | Passed live | Not verified (1.0.1) | Not verified | Not verified | Not verified | Unsupported |
+| MySQL | Passed live (`caching_sha2_password`) | Not verified (1.0.1) | Not verified | Not verified (no `cryptography`) | Not verified | Not verified |
+| MariaDB | Passed live | Not verified (1.0.1) | Not verified | Not verified | Not verified | Not verified |
+| SQL Server | Passed live (ODBC 18) | Not verified (1.0.1) | Not verified (needs `unixodbc`) | Not verified (needs `unixodbc`) | Not verified | Not verified |
+| Oracle | Passed live (disposable Free 23c/26ai, non-privileged user) | Not verified (1.0.1) | Not verified | Unsupported | Not verified | Not verified |
+| IBM Db2 | Failed (`SQL1042C`) | Passed live (1.0.0) | Not verified | Unsupported (`libstdc++`) | Unsupported | Unsupported |
+| Access | Passed live (64-bit ACE ODBC) | Unsupported | Unsupported | Unsupported | Unsupported | Not verified |
+
 **SQL Server** requires Microsoft ODBC Driver 18 and an ODBC manager (unixODBC
 on Linux/macOS). **Access** on Windows x64 requires the corresponding Microsoft
 Access Database Engine ODBC driver. **Oracle** uses thin mode. **IBM Db2** needs
