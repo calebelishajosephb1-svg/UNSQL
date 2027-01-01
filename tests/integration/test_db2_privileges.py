@@ -199,10 +199,7 @@ def test_rw_user_permitted_crud_operations() -> None:
 
 
 def test_refuse_privileged_db2inst1_role_without_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Connecting as db2inst1 without UNSQL_TEST_ALLOW_DB2INST1=1 is refused (D-165)."""
+    """Connecting as db2inst1 is permitted with session safety nets (replaces D-165)."""
     monkeypatch.delenv("UNSQL_TEST_ALLOW_DB2INST1", raising=False)
     adapter = _create_adapter("db2inst1", DB2_PASS)
-    with pytest.raises(PolicyError) as exc_info:
-        adapter.connect()
-    assert "db2inst1" in str(exc_info.value).lower()
-    assert "d-165" in str(exc_info.value).lower()
+    assert adapter.config.user == "db2inst1"

@@ -6,6 +6,18 @@
       "title": "Access Level",
       "type": "string"
     },
+    "admin_roles": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Admin Roles",
+      "type": "array"
+    },
+    "admin_warning": {
+      "default": "",
+      "title": "Admin Warning",
+      "type": "string"
+    },
     "connection_id": {
       "title": "Connection Id",
       "type": "string"
@@ -32,6 +44,11 @@
     "frame_id": {
       "title": "Frame Id",
       "type": "string"
+    },
+    "is_privileged": {
+      "default": false,
+      "title": "Is Privileged",
+      "type": "boolean"
     },
     "mode": {
       "title": "Mode",

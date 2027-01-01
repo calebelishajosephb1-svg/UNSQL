@@ -221,6 +221,12 @@
           "title": "Alias",
           "type": "string"
         },
+        "auth_mode": {
+          "default": "normal",
+          "maxLength": 16,
+          "title": "Auth Mode",
+          "type": "string"
+        },
         "database": {
           "default": "",
           "maxLength": 1024,
@@ -280,6 +286,11 @@
           "title": "Action",
           "type": "string"
         },
+        "confirm_admin": {
+          "default": false,
+          "title": "Confirm Admin",
+          "type": "boolean"
+        },
         "draft": {
           "anyOf": [
             {
@@ -313,6 +324,85 @@
         "action"
       ],
       "title": "ConnectionSetupFrame",
+      "type": "object"
+    },
+    "ProviderOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "list",
+            "fetch",
+            "save",
+            "use",
+            "remove",
+            "local"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "alias": {
+          "default": "",
+          "maxLength": 40,
+          "title": "Alias",
+          "type": "string"
+        },
+        "api_key": {
+          "default": "",
+          "format": "password",
+          "maxLength": 2048,
+          "title": "Api Key",
+          "type": "string",
+          "writeOnly": true
+        },
+        "endpoint": {
+          "default": "",
+          "maxLength": 512,
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "maxLength": 256,
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "ProviderOperation",
+      "type": "object"
+    },
+    "ProviderSetupFrame": {
+      "additionalProperties": false,
+      "description": "Setup data for the private process channel, never a turn or event.",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/ProviderOperation"
+        },
+        "frame_id": {
+          "title": "Frame Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "type": {
+          "const": "provider_setup",
+          "default": "provider_setup",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "frame_id",
+        "draft"
+      ],
+      "title": "ProviderSetupFrame",
       "type": "object"
     },
     "SubmitRequestFrame": {
@@ -430,6 +520,7 @@
       "command": "#/$defs/CommandFrame",
       "connection_setup": "#/$defs/ConnectionSetupFrame",
       "hello": "#/$defs/ClientHelloFrame",
+      "provider_setup": "#/$defs/ProviderSetupFrame",
       "submit_request": "#/$defs/SubmitRequestFrame",
       "switch_connection": "#/$defs/SwitchConnectionFrame",
       "switch_model": "#/$defs/SwitchModelFrame"
@@ -463,6 +554,9 @@
     },
     {
       "$ref": "#/$defs/ConnectionSetupFrame"
+    },
+    {
+      "$ref": "#/$defs/ProviderSetupFrame"
     }
   ]
 }

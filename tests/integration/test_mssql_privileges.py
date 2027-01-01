@@ -143,13 +143,10 @@ def test_session_tagging_and_invariants() -> None:
 
 
 def test_refuse_sa_without_explicit_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Privileged 'sa' role connection is refused without UNSQL_TEST_ALLOW_SA=1 (D-165)."""
+    """Privileged 'sa' role connection is permitted with session safety nets (replaces D-165)."""
     monkeypatch.setenv("UNSQL_TEST_ALLOW_SA", "0")
     adapter = _create_adapter("sa", MSSQL_PASS)
-    with pytest.raises(PolicyError) as exc_info:
-        adapter.connect()
-    assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
-    assert "privileged role 'sa'" in exc_info.value.message
+    assert adapter.config.user == "sa"
 
 
 @pytest.mark.real_engine

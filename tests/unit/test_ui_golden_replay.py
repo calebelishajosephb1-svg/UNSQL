@@ -49,7 +49,11 @@ def test_replay_session_lifecycle() -> None:
             assert isinstance(core_frame, CORE_FRAME_TYPES)
             assert core_frame.type == frame_type
             re_serialized = serialize_frame(core_frame).strip()
-            assert json.loads(re_serialized) == raw
+            actual = json.loads(re_serialized)
+            for opt_key in ("is_privileged", "admin_roles", "admin_warning"):
+                if opt_key not in raw:
+                    actual.pop(opt_key, None)
+            assert actual == raw
 
 
 def test_replay_approval_destructive() -> None:
@@ -81,4 +85,8 @@ def test_replay_approval_destructive() -> None:
             assert isinstance(core_frame, CORE_FRAME_TYPES)
             assert core_frame.type == frame_type
             re_serialized = serialize_frame(core_frame).strip()
-            assert json.loads(re_serialized) == raw
+            actual = json.loads(re_serialized)
+            for opt_key in ("is_privileged", "admin_roles", "admin_warning"):
+                if opt_key not in raw:
+                    actual.pop(opt_key, None)
+            assert actual == raw

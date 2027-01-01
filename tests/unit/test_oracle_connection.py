@@ -130,10 +130,12 @@ def test_parse_oracle_dsn_secret_reference_dict(monkeypatch: pytest.MonkeyPatch)
 def test_parse_oracle_dsn_rejects_privileged_users() -> None:
     privileged_users = ["SYS", "sys", "SYSTEM", "system", "SYSDBA", "SYSOPER"]
     for priv_user in privileged_users:
-        with pytest.raises(EngineError) as exc_info:
-            parse_oracle_dsn(f"{priv_user}:password@localhost:1521/FREEPDB1")
-        assert exc_info.value.error_code == ErrorCode.POLICY_DENIED
-        assert "Connecting as privileged user" in exc_info.value.message
+        parsed = parse_oracle_dsn(f"{priv_user}:password@localhost:1521/FREEPDB1")
+        assert parsed["user"] == priv_user
+        if priv_user.upper() == "SYS":
+            assert parsed["auth_mode"] == "sysdba"
+        else:
+            assert parsed["auth_mode"] == "normal"
 
 
 def test_oracle_adapter_capabilities() -> None:

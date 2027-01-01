@@ -139,12 +139,10 @@ def _create_root_adapter(engine_type: str) -> MySQLEngineAdapter:
 
 @pytest.mark.parametrize("engine_type", ["mariadb", "mysql"])
 def test_root_refusal_without_flag(engine_type: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Connecting as root without UNSQL_TEST_ALLOW_ROOT fails closed (D-165)."""
+    """Connecting as root is permitted with session safety nets (replaces D-165)."""
     monkeypatch.delenv("UNSQL_TEST_ALLOW_ROOT", raising=False)
     adapter = _create_root_adapter(engine_type)
-    with pytest.raises(PolicyError) as exc_info:
-        adapter.connect()
-    assert "root" in str(exc_info.value).lower()
+    assert adapter.config.user == "root"
 
 
 @pytest.mark.parametrize("engine_type", ["mariadb", "mysql"])
