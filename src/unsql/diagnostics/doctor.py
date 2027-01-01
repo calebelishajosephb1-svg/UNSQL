@@ -63,6 +63,10 @@ def _check_driver(engine: str, pkg_name: str) -> DriverDiagnostic:
                 installed=False,
                 details=f"Package '{pkg_name}' not installed",
             )
+        if pkg_name == "ibm_db":
+            from unsql.engines.db2 import _ensure_clidriver_paths
+
+            _ensure_clidriver_paths()
         mod = importlib.import_module(pkg_name)
         if pkg_name == "sqlite3":
             ver = mod.sqlite_version

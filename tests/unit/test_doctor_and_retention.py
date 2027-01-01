@@ -154,3 +154,24 @@ def test_telemetry_configuration_and_zero_network_calls() -> None:
         text = format_doctor_report(report)
         assert len(text) > 0
         assert len(network_calls) == 0, f"Unexpected outbound network calls: {network_calls}"
+
+
+def test_doctor_registers_db2_clidriver_paths_before_import(monkeypatch) -> None:
+    """Windows doctor checks must register bundled clidriver DLL paths before importing ibm_db."""
+    from types import SimpleNamespace
+
+    from unsql.diagnostics.doctor import _check_driver
+
+    events: list[str] = []
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: object() if name == "ibm_db" else None)
+    monkeypatch.setattr(
+        "unsql.engines.db2._ensure_clidriver_paths",
+        lambda: events.append("clidriver"),
+    )
+    monkeypatch.setattr(
+        "importlib.import_module",
+        lambda name: (events.append(f"import:{name}"), SimpleNamespace(__version__="3.3.0"))[1],
+    )
+    diag = _check_driver("db2", "ibm_db")
+    assert diag.installed is True
+    assert events == ["clidriver", "import:ibm_db"]
