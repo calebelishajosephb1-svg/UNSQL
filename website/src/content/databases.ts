@@ -39,13 +39,17 @@ export const databases: Database[] = [
     name: "SQL Server",
     family: "server",
     note: "Needs an ODBC driver and an ODBC manager.",
-    prerequisite: "Microsoft ODBC Driver 18, plus unixODBC on Linux and macOS.",
+    prerequisite: "Microsoft ODBC Driver 18, plus unixODBC on Linux and macOS (brew install unixodbc).",
   },
-  { name: "Oracle", family: "server", note: "Thin mode. Enter the service name. Not bundled on macOS Intel (no current cryptography macosx_x86_64 wheel). Screenshots were captured on Oracle 23." },
+  {
+    name: "Oracle",
+    family: "server",
+    note: "Thin mode. Enter the service name. Supports SYSDBA/SYSOPER modes and admin accounts (SYS, SYSTEM) with role detection, read-only start, and ADMIN badge. Not bundled on macOS Intel (no current cryptography macosx_x86_64 wheel).",
+  },
   {
     name: "Db2",
     family: "server",
-    note: "Enter the database alias. Not bundled on Windows ARM64, Linux ARM64, or macOS Intel (upstream libdb2.dylib requires GCC libstdc++). Live-tested on Linux only; Windows connection not verified.",
+    note: "Enter the database alias. Does not work on Windows x64 in 1.0.1 (SQL1042C, open issue). Live-tested on Linux only (1.0.0). Not bundled on Windows ARM64, Linux ARM64, or macOS Intel (upstream libdb2.dylib requires GCC libstdc++).",
     prerequisite: "IBM CLI runtime. From source, install the IBM driver with the db2 extra.",
   },
   {
